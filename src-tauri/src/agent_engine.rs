@@ -3644,7 +3644,10 @@ pub(crate) fn execute_tool_with_runtime(
                     matched_fuzzy = true;
                     format!("{}{}{}", &text[..start], replacement, &text[end..])
                 } else {
-                    return Err(format!("Target text not found in {rel}. Tip: call read_file with startLine/endLine to verify exact text, or call edit_file with startLine/endLine and replacement."));
+                    let hint = find_nearest_line_hint(&text, target_str)
+                        .map(|n| format!(" (first line of target appears near L{n})"))
+                        .unwrap_or_default();
+                    return Err(format!("Target text not found in {rel}{hint}. Tip: call read_file with startLine/endLine to verify exact text, or call edit_file with startLine/endLine and replacement."));
                 }
             } else if count == 0 {
                 return Err(format!("Target text not found in {rel}. Tip: call read_file with startLine/endLine to verify exact text and whitespace before retrying."));
@@ -5021,7 +5024,7 @@ pub(crate) fn extract_xml_tool_calls(text: &str) -> (String, Vec<ToolCall>) {
                 };
                 calls.push(ToolCall {
                     id: format!("xml_{idx}"),
-                    name,
+                    name: normalize_tool_name_alias(&name).to_string(),
                     args,
                 });
                 cleaned.push_str(&rest[..open_pos]);
@@ -5349,6 +5352,9 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     calls = extracted;
                 }
             }
+            if text.contains("<think>") || text.contains("<reasoning>") {
+                text = strip_leaked_think_blocks(&text);
+            }
             let has_output = !text.trim().is_empty() || !calls.is_empty();
             check_finish_reason(
                 protocol,
@@ -5441,6 +5447,9 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     calls = extracted;
                 }
             }
+            if text.contains("<think>") || text.contains("<reasoning>") {
+                text = strip_leaked_think_blocks(&text);
+            }
             let has_output = !text.trim().is_empty() || !calls.is_empty();
             check_finish_reason(
                 protocol,
@@ -5530,6 +5539,9 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     text = cleaned;
                     calls = extracted;
                 }
+            }
+            if text.contains("<think>") || text.contains("<reasoning>") {
+                text = strip_leaked_think_blocks(&text);
             }
             let has_output = !text.trim().is_empty() || !calls.is_empty();
             check_finish_reason(
@@ -6726,6 +6738,29 @@ fn sleep_cancellable(duration: Duration, cancelled: &AtomicBool) -> bool {
     !cancelled.load(Ordering::Relaxed)
 }
 
+pub(crate) fn strip_leaked_think_blocks(text: &str) -> String {
+    let mut out = text.to_string();
+    for (open, close) in [("<think>", "</think>"), ("<reasoning>", "</reasoning>")] {
+        while let Some(start) = out.find(open) {
+            let after = start + open.len();
+            let Some(rel_end) = out[after..].find(close) else {
+                break;
+            };
+            let end = after + rel_end + close.len();
+            out.replace_range(start..end, "");
+        }
+    }
+    out.trim().to_string()
+}
+
+pub(crate) fn find_nearest_line_hint(text: &str, target: &str) -> Option<usize> {
+    let first = target.lines().map(str::trim).find(|l| !l.is_empty())?;
+    text.lines()
+        .enumerate()
+        .find(|(_, line)| line.trim().contains(first))
+        .map(|(i, _)| i + 1)
+}
+
 pub(crate) fn normalize_tool_name_alias(name: &str) -> &str {
     match name {
         "read" | "cat" | "view_file" | "open_file" => "read_file",
@@ -6741,10 +6776,25 @@ pub(crate) fn normalize_tool_name_alias(name: &str) -> &str {
 }
 
 fn normalize_tool_call_args(tool_name: &str, args: &mut Value) {
+    if args.is_null() {
+        *args = json!({});
+        return;
+    }
     let Some(map) = args.as_object_mut() else {
         return;
     };
-    let mut alias = |target: &str, keys: &[&str]| {
+    fn alias_any(map: &mut serde_json::Map<String, Value>, target: &str, keys: &[&str]) {
+        if map.contains_key(target) {
+            return;
+        }
+        for k in keys {
+            if let Some(v) = map.remove(*k) {
+                map.insert(target.to_string(), v);
+                return;
+            }
+        }
+    }
+    fn alias(map: &mut serde_json::Map<String, Value>, target: &str, keys: &[&str]) {
         if map.contains_key(target) {
             return;
         }
@@ -6755,25 +6805,63 @@ fn normalize_tool_call_args(tool_name: &str, args: &mut Value) {
                 return;
             }
         }
-    };
+    }
     match tool_name {
         "read_file" | "write_file" | "edit_file" | "list_dir" | "create_dir" | "delete_file" => {
-            alias("path", &["file_path", "filepath", "file", "dir", "directory"]);
+            alias(map, "path", &["file_path", "filepath", "file", "dir", "directory"]);
+            if let Some(Value::String(p)) = map.get_mut("path") {
+                let cleaned = p
+                    .trim()
+                    .trim_matches('`')
+                    .trim_matches('"')
+                    .trim_matches('\'')
+                    .trim();
+                let cleaned = cleaned.strip_prefix("./").unwrap_or(cleaned);
+                if cleaned != p.as_str() {
+                    *p = cleaned.to_string();
+                }
+            }
             if tool_name == "write_file" {
-                alias("content", &["text", "contents"]);
+                alias(map, "content", &["text", "contents"]);
+            }
+            if tool_name == "read_file" {
+                alias_any(map, "startLine", &["start_line"]);
+                alias_any(map, "endLine", &["end_line"]);
+                alias_any(map, "outlineOnly", &["outline_only"]);
+            }
+            if tool_name == "list_dir" {
+                alias_any(map, "maxDepth", &["max_depth"]);
             }
             if tool_name == "edit_file" {
-                alias("target", &["old_string", "old_str", "oldText", "old_text", "search"]);
-                alias("replacement", &["new_string", "new_str", "newText", "new_text", "replace"]);
+                alias(map, "target", &["old_string", "old_str", "oldText", "old_text", "search"]);
+                alias(map, "replacement", &["new_string", "new_str", "newText", "new_text", "replace"]);
+                alias_any(map, "replaceAll", &["replace_all"]);
+                alias_any(map, "startLine", &["start_line"]);
+                alias_any(map, "endLine", &["end_line"]);
+                alias_any(map, "dryRun", &["dry_run"]);
             }
         }
-        "run_command" => alias("command", &["cmd", "script"]),
-        "bg_start" => alias("command", &["cmd", "script"]),
-        "glob_files" => {
-            alias("pattern", &["glob"]);
-            alias("path", &["dir", "directory"]);
+        "apply_patch" => alias_any(map, "dryRun", &["dry_run"]),
+        "run_command" | "bg_start" => {
+            alias(map, "command", &["cmd", "script"]);
+            if let Some(Value::String(c)) = map.get_mut("command") {
+                let trimmed = c.trim_start();
+                if let Some(stripped) = trimmed.strip_prefix("$ ") {
+                    *c = stripped.to_string();
+                }
+            }
         }
-        "search_text" => alias("query", &["pattern", "regex", "text"]),
+        "glob_files" => {
+            alias(map, "pattern", &["glob"]);
+            alias(map, "path", &["dir", "directory"]);
+        }
+        "search_text" => {
+            alias(map, "query", &["pattern", "regex", "text"]);
+            alias_any(map, "symbolsOnly", &["symbols_only"]);
+            alias_any(map, "caseInsensitive", &["case_insensitive"]);
+            alias_any(map, "maxResults", &["max_results"]);
+            alias_any(map, "contextLines", &["context_lines"]);
+        }
         _ => {}
     }
 }
@@ -10258,6 +10346,8 @@ pub struct ModelHarnessProfile {
     pub prefer_parallel_reads: bool,
     pub max_tools_per_turn: usize,
     pub supports_reasoning_effort: bool,
+    pub recommended_context_bytes: usize,
+    pub free_model_optimized: bool,
     pub prompt_hint: &'static str,
 }
 
@@ -10270,6 +10360,8 @@ pub fn resolve_model_harness_profile(provider: &str, model: &str) -> ModelHarnes
             prefer_parallel_reads: true,
             max_tools_per_turn: 8,
             supports_reasoning_effort: true,
+            recommended_context_bytes: 120_000,
+            free_model_optimized: false,
             prompt_hint: "Batch independent file reads in parallel; keep edits minimal and exact.",
         }
     } else if m.starts_with("gpt-")
@@ -10284,6 +10376,8 @@ pub fn resolve_model_harness_profile(provider: &str, model: &str) -> ModelHarnes
             prefer_parallel_reads: true,
             max_tools_per_turn: 8,
             supports_reasoning_effort: true,
+            recommended_context_bytes: 120_000,
+            free_model_optimized: false,
             prompt_hint: "Inspect first, apply focused edits, and verify with the smallest test command.",
         }
     } else if m.contains("gemini") || p.contains("google") {
@@ -10292,6 +10386,8 @@ pub fn resolve_model_harness_profile(provider: &str, model: &str) -> ModelHarnes
             prefer_parallel_reads: true,
             max_tools_per_turn: 6,
             supports_reasoning_effort: true,
+            recommended_context_bytes: 120_000,
+            free_model_optimized: false,
             prompt_hint: "Keep tool arguments strictly typed and confirm exact paths before editing.",
         }
     } else {
@@ -10300,6 +10396,8 @@ pub fn resolve_model_harness_profile(provider: &str, model: &str) -> ModelHarnes
             prefer_parallel_reads: false,
             max_tools_per_turn: 4,
             supports_reasoning_effort: false,
+            recommended_context_bytes: 48_000,
+            free_model_optimized: true,
             prompt_hint: "Perform one focused tool call at a time and keep edits small.",
         }
     }
@@ -14394,5 +14492,65 @@ mod tests {
         let mut cmd_args = json!({ "script": "cargo test" });
         normalize_tool_call_args("run_command", &mut cmd_args);
         assert_eq!(cmd_args["command"], "cargo test");
+    }
+
+    #[test]
+    fn strip_leaked_think_blocks_removes_think_and_reasoning_tags() {
+        let raw = "<think>internal plan</think>\nFinal answer.<reasoning>extra</reasoning>";
+        assert_eq!(strip_leaked_think_blocks(raw), "Final answer.");
+    }
+
+    #[test]
+    fn normalize_tool_call_args_fixes_snake_case_backticks_and_dollar_prefix() {
+        let mut edit_args = json!({
+            "path": "`./src/lib.rs`",
+            "start_line": 10,
+            "end_line": 12,
+            "dry_run": true
+        });
+        normalize_tool_call_args("edit_file", &mut edit_args);
+        assert_eq!(edit_args["path"], "src/lib.rs");
+        assert_eq!(edit_args["startLine"], 10);
+        assert_eq!(edit_args["endLine"], 12);
+        assert_eq!(edit_args["dryRun"], true);
+
+        let mut cmd_args = json!({ "command": "  $ cargo check" });
+        normalize_tool_call_args("run_command", &mut cmd_args);
+        assert_eq!(cmd_args["command"], "cargo check");
+
+        let mut null_args = json!(null);
+        normalize_tool_call_args("list_dir", &mut null_args);
+        assert_eq!(null_args, json!({}));
+    }
+
+    #[test]
+    fn edit_file_miss_reports_nearest_line_hint() {
+        let dir = temp_repo("edit_line_hint");
+        fs::write(dir.join("a.rs"), "line1\nfn target_fn() {\n    let a = 1;\n}\n").unwrap();
+        let out = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "elh1".into(),
+                name: "edit_file".into(),
+                args: json!({
+                    "path": "a.rs",
+                    "target": "fn target_fn() {\n    let WRONG = 9;\n}",
+                    "replacement": "fn target_fn() {}"
+                }),
+            },
+        );
+        assert!(!out.ok);
+        assert!(out.output.contains("near L2"), "{}", out.output);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_xml_tool_calls_normalizes_aliased_names() {
+        let raw = "<tool_call>{\"name\":\"bash\",\"arguments\":{\"command\":\"ls\"}}</tool_call>";
+        let (_, calls) = extract_xml_tool_calls(raw);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "run_command");
     }
 }
