@@ -1,3 +1,6 @@
+use base64::Engine;
+use chacha20poly1305::aead::{Aead, KeyInit};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -14,6 +17,8 @@ const MAX_VAULT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_VAULT_ENTRIES: usize = 128;
 const MAX_SECRET_BYTES: usize = 16 * 1024;
 const KEYCHAIN_SERVICE: &str = "kova-agent";
+
+const VAULT_ENC_PREFIX: &str = "enc:v1:";
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -135,6 +140,108 @@ fn write_vault(path: &Path, map: &BTreeMap<String, VaultEntry>) -> Result<(), St
         let _ = fs::remove_file(&tmp);
         format!("Vault atomic rename failed: {e}")
     })
+}
+
+fn vault_key_path() -> Result<PathBuf, String> {
+    let base = dirs::config_dir().ok_or_else(|| "Unable to locate config dir".to_string())?;
+    Ok(base.join("kova-agent").join(".vault.key"))
+}
+
+fn load_or_create_vault_key_at(key_path: &Path) -> Result<[u8; 32], String> {
+    match fs::symlink_metadata(key_path) {
+        Ok(m) => {
+            if m.file_type().is_symlink() || !m.is_file() {
+                return Err("Vault key path is not a regular file".into());
+            }
+            let mut buf = Vec::new();
+            File::open(key_path)
+                .map_err(|e| format!("Failed opening vault key: {e}"))?
+                .take(65)
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("Failed reading vault key: {e}"))?;
+            let key: [u8; 32] = buf.try_into().map_err(|_| "Vault key has invalid length".to_string())?;
+            Ok(key)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if let Some(parent) = key_path.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("Failed creating config dir: {e}"))?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+                }
+            }
+            let mut key = [0u8; 32];
+            getrandom::getrandom(&mut key).map_err(|e| format!("RNG failure: {e}"))?;
+            let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = key_path.with_extension(format!("tmp-{}-{seq}", std::process::id()));
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut f = opts.open(&tmp).map_err(|e| format!("Failed creating vault key: {e}"))?;
+            if let Err(e) = f.write_all(&key).and_then(|_| f.sync_all()) {
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("Vault key write failed: {e}"));
+            }
+            drop(f);
+            if let Err(e) = fs::rename(&tmp, key_path) {
+                let _ = fs::remove_file(&tmp);
+                // Lost a race with another writer: use theirs.
+                if let Ok(m) = fs::read(key_path) {
+                    if let Ok(k) = <[u8; 32]>::try_from(m) {
+                        return Ok(k);
+                    }
+                }
+                return Err(format!("Vault key rename failed: {e}"));
+            }
+            Ok(key)
+        }
+        Err(e) => Err(format!("Failed inspecting vault key: {e}")),
+    }
+}
+
+fn encrypt_vault_value(key: &[u8; 32], plaintext: &str) -> Result<String, String> {
+    let mut nonce = [0u8; 12];
+    getrandom::getrandom(&mut nonce).map_err(|e| format!("RNG failure: {e}"))?;
+    let ct = ChaCha20Poly1305::new(key.into())
+        .encrypt(Nonce::from_slice(&nonce), plaintext.as_bytes())
+        .map_err(|_| "Vault encryption failed".to_string())?;
+    let mut blob = nonce.to_vec();
+    blob.extend_from_slice(&ct);
+    Ok(format!(
+        "{VAULT_ENC_PREFIX}{}",
+        base64::engine::general_purpose::STANDARD.encode(blob)
+    ))
+}
+
+fn decrypt_vault_value(key: &[u8; 32], stored: &str) -> Result<String, String> {
+    let Some(b64) = stored.strip_prefix(VAULT_ENC_PREFIX) else {
+        return Ok(stored.to_string());
+    };
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .map_err(|_| "Vault entry is not valid base64".to_string())?;
+    if bytes.len() <= 12 {
+        return Err("Vault entry too short".into());
+    }
+    let (nonce, ct) = bytes.split_at(12);
+    let pt = ChaCha20Poly1305::new(key.into())
+        .decrypt(Nonce::from_slice(nonce), ct)
+        .map_err(|_| "Vault entry failed authentication".to_string())?;
+    String::from_utf8(pt).map_err(|_| "Vault entry is not UTF-8".to_string())
+}
+
+#[allow(dead_code)]
+pub(crate) fn redact_secret_values(text: &str, secrets: &[&str]) -> String {
+    let mut out = text.to_string();
+    for s in secrets.iter().filter(|s| s.len() >= 6) {
+        out = out.replace(*s, "[REDACTED]");
+    }
+    out
 }
 
 fn detect_keychain_backend() -> Option<&'static str> {
@@ -301,6 +408,9 @@ pub(crate) fn read_secret_internal(name: &str) -> Option<String> {
         StorageKind::FileVault => {
             if entry.value.is_empty() {
                 None
+            } else if entry.value.starts_with(VAULT_ENC_PREFIX) {
+                let key = load_or_create_vault_key_at(&vault_key_path().ok()?).ok()?;
+                decrypt_vault_value(&key, &entry.value).ok()
             } else {
                 Some(entry.value.clone())
             }
@@ -412,7 +522,7 @@ pub(crate) fn write_secret_internal(name: &str, value: &str) -> Result<SecretMet
         if detect_keychain_backend().is_some() && keychain_store(name, value).is_ok() {
             (StorageKind::OsKeychain, String::new())
         } else {
-            (StorageKind::FileVault, value.to_string())
+            (StorageKind::FileVault, encrypt_vault_value(&load_or_create_vault_key_at(&vault_key_path()?)?, value)?)
         };
 
     let storage_str = storage_label(&storage);
@@ -475,6 +585,28 @@ fn secrets_delete_blocking(lock: State<'_, SecretVaultLock>, name: String) -> Re
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn aead_vault_encrypt_decrypt_roundtrip_legacy_fallback_and_tamper_detection() {
+        let key = [7u8; 32];
+        let a = encrypt_vault_value(&key, "sk-secret-value").unwrap();
+        let b = encrypt_vault_value(&key, "sk-secret-value").unwrap();
+        assert!(a.starts_with(VAULT_ENC_PREFIX));
+        assert!(!a.contains("sk-secret-value"));
+        assert_ne!(a, b);
+        assert_eq!(decrypt_vault_value(&key, &a).unwrap(), "sk-secret-value");
+        assert_eq!(decrypt_vault_value(&key, "legacy-plain").unwrap(), "legacy-plain");
+        assert!(decrypt_vault_value(&[8u8; 32], &a).is_err());
+        let mut t = a.clone();
+        t.push('A');
+        assert!(decrypt_vault_value(&key, &t).is_err());
+        assert_eq!(redact_secret_values("x sk-secret-value y", &["sk-secret-value", "ab"]), "x [REDACTED] y");
+        let dir = std::env::temp_dir().join(format!("kova-vk-{}", std::process::id()));
+        let kp = dir.join(".vault.key");
+        let k1 = load_or_create_vault_key_at(&kp).unwrap();
+        assert_eq!(k1, load_or_create_vault_key_at(&kp).unwrap());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 

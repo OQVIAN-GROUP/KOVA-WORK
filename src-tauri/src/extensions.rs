@@ -967,6 +967,34 @@ pub(crate) fn call_enabled_mcp_tool(
         return Err(format!("MCP server '{sid}' is disabled"));
     }
     let secret = server.secret_name.as_deref().and_then(read_secret_internal);
+    let first = call_mcp_once(&server, &sid, &tname, &arguments, secret.as_deref());
+    match first {
+        Err(e) if is_transient_mcp_error(&e) => {
+            #[cfg(test)]
+            thread::sleep(Duration::from_millis(5));
+            #[cfg(not(test))]
+            thread::sleep(Duration::from_millis(300));
+            call_mcp_once(&server, &sid, &tname, &arguments, secret.as_deref())
+        }
+        other => other,
+    }
+}
+
+fn is_transient_mcp_error(err: &str) -> bool {
+    let l = err.to_ascii_lowercase();
+    ["timed out", "timeout", "connection", "502", "503", "504", "broken pipe", "unexpected eof", "reset by peer"]
+        .iter()
+        .any(|p| l.contains(p))
+}
+
+fn call_mcp_once(
+    server: &McpServer,
+    sid: &str,
+    tname: &str,
+    arguments: &Value,
+    secret: Option<&str>,
+) -> Result<String, String> {
+    let secret = secret.map(str::to_string);
     let raw_out = match server.transport {
         McpTransport::Stdio => {
             let cmd = validate_mcp_command(server.command.as_deref().unwrap_or(""))?;
@@ -980,6 +1008,7 @@ pub(crate) fn call_enabled_mcp_tool(
             if let Some(ref s) = secret {
                 command.env("KOVA_MCP_SECRET", s);
             }
+            crate::governor::configure_process_group(&mut command);
             let mut child = command
                 .spawn()
                 .map_err(|e| format!("Failed spawning MCP server '{cmd}': {e}"))?;
@@ -1017,8 +1046,7 @@ pub(crate) fn call_enabled_mcp_tool(
             let _ = stdin.flush();
             let matched = wait_mcp_response(&rx, 2, deadline);
             drop(stdin);
-            let _ = child.kill();
-            let _ = child.wait();
+            crate::governor::kill_process_tree(&mut child);
             let val = matched.ok_or_else(|| format!("MCP server '{sid}' timed out calling '{tname}'"))?;
             format_mcp_call_result(&val)?
         }
@@ -1389,6 +1417,15 @@ pub fn plugin_bundle_remove(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn mcp_transient_error_classifier_matches_network_and_rejects_auth_errors() {
+        assert!(is_transient_mcp_error("MCP server 'x' timed out calling 'y'"));
+        assert!(is_transient_mcp_error("HTTP 503 Service Unavailable"));
+        assert!(is_transient_mcp_error("Connection reset by peer"));
+        assert!(!is_transient_mcp_error("Unknown MCP server: x"));
+        assert!(!is_transient_mcp_error("HTTP 401 Unauthorized"));
+    }
+
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 

@@ -3,7 +3,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -46,6 +47,97 @@ pub struct AuditEntry {
     pub action: String,
     pub actor: String,
     pub detail: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prev_hash: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_hash: Option<String>,
+}
+
+const GENESIS_HASH: &str = "genesis";
+
+fn compute_entry_hash(prev_hash: &str, entry: &AuditEntry) -> String {
+    let material = format!(
+        "{prev_hash}|{}|{}|{}|{}|{}|{}",
+        entry.id,
+        entry.timestamp_ms,
+        entry.category,
+        entry.action,
+        entry.actor,
+        serde_json::to_string(&entry.detail).unwrap_or_default()
+    );
+    Sha256::digest(material.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn read_last_entry_hash(path: &Path) -> String {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return GENESIS_HASH.to_string();
+    };
+    raw.lines()
+        .rev()
+        .find(|l| !l.trim().is_empty())
+        .and_then(|l| serde_json::from_str::<AuditEntry>(l).ok())
+        .and_then(|e| e.entry_hash)
+        .unwrap_or_else(|| GENESIS_HASH.to_string())
+}
+
+fn chain_entry(path: &Path, mut entry: AuditEntry) -> AuditEntry {
+    let prev = read_last_entry_hash(path);
+    entry.entry_hash = Some(compute_entry_hash(&prev, &entry));
+    entry.prev_hash = Some(prev);
+    entry
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditChainVerification {
+    pub valid: bool,
+    pub checked: usize,
+    pub broken_at: Option<String>,
+    pub head_hash: String,
+}
+
+pub fn verify_audit_chain(entries: &[AuditEntry]) -> AuditChainVerification {
+    let mut expected_prev = GENESIS_HASH.to_string();
+    let mut started = false;
+    let mut checked = 0usize;
+    for e in entries {
+        if e.entry_hash.is_none() && !started {
+            continue;
+        }
+        started = true;
+        let ok = e.prev_hash.as_deref() == Some(expected_prev.as_str())
+            && e.entry_hash.as_deref() == Some(compute_entry_hash(&expected_prev, e).as_str());
+        if !ok {
+            return AuditChainVerification {
+                valid: false,
+                checked,
+                broken_at: Some(e.id.clone()),
+                head_hash: expected_prev,
+            };
+        }
+        checked += 1;
+        expected_prev = e.entry_hash.clone().unwrap_or_default();
+    }
+    AuditChainVerification { valid: true, checked, broken_at: None, head_hash: expected_prev }
+}
+
+#[tauri::command]
+pub fn audit_verify_chain(lock: State<'_, AuditLock>) -> Result<AuditChainVerification, String> {
+    let _g = lock.0.lock().map_err(|_| "audit lock poisoned")?;
+    let path = audit_path()?;
+    if !path.exists() {
+        return Ok(verify_audit_chain(&[]));
+    }
+    let file = File::open(path).map_err(|e| format!("audit open failed: {e}"))?;
+    let entries: Vec<AuditEntry> = BufReader::new(file)
+        .lines()
+        .map_while(Result::ok)
+        .filter_map(|l| serde_json::from_str::<AuditEntry>(&l).ok())
+        .collect();
+    Ok(verify_audit_chain(&entries))
 }
 
 fn truncate_jsonl_tail(raw: &str, max_bytes: usize) -> &str {
@@ -81,7 +173,10 @@ pub(crate) fn record_event(category: &str, action: &str, actor: &str, detail: Va
         action: truncate_str(action, 128),
         actor: truncate_str(actor, 64),
         detail,
+        prev_hash: None,
+        entry_hash: None,
     };
+    let entry = chain_entry(&path, entry);
     let Ok(line) = serde_json::to_string(&entry) else {
         return;
     };
@@ -124,8 +219,11 @@ pub fn audit_append(
         action: truncate_str(act, 128),
         actor: truncate_str(actor.as_deref().unwrap_or("system"), 64),
         detail: detail_val,
+        prev_hash: None,
+        entry_hash: None,
     };
     let path = audit_path()?;
+    let entry = chain_entry(&path, entry);
     let line = serde_json::to_string(&entry).map_err(|e| e.to_string())?;
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
@@ -226,6 +324,33 @@ pub fn audit_stats(lock: State<'_, AuditLock>) -> Result<AuditStats, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn audit_hash_chain_verifies_valid_and_detects_tampering() {
+        let mk = |id: &str, d: Value| AuditEntry {
+            id: id.into(), timestamp_ms: 1, category: "c".into(), action: "a".into(),
+            actor: "x".into(), detail: d, prev_hash: None, entry_hash: None,
+        };
+        let legacy = mk("old", json!({}));
+        let mut chain = vec![legacy];
+        let mut prev = GENESIS_HASH.to_string();
+        for i in 0..3 {
+            let mut e = mk(&format!("e{i}"), json!({"n": i}));
+            e.entry_hash = Some(compute_entry_hash(&prev, &e));
+            e.prev_hash = Some(prev.clone());
+            prev = e.entry_hash.clone().unwrap();
+            chain.push(e);
+        }
+        let v = verify_audit_chain(&chain);
+        assert!(v.valid && v.checked == 3 && v.head_hash == prev);
+        let mut t = chain.clone();
+        t[2].detail = json!({"n": 99});
+        let v = verify_audit_chain(&t);
+        assert!(!v.valid && v.broken_at.as_deref() == Some("e1"));
+        let mut t2 = chain.clone();
+        t2[3].prev_hash = Some("bogus".into());
+        assert!(!verify_audit_chain(&t2).valid);
+    }
+
     use super::*;
     use std::time::Instant;
 
@@ -239,6 +364,8 @@ mod tests {
                 action: "lease_claim".into(),
                 actor: "a".into(),
                 detail: json!({}),
+                prev_hash: None,
+                entry_hash: None,
             },
             AuditEntry {
                 id: "2".into(),
@@ -247,6 +374,8 @@ mod tests {
                 action: "handoff".into(),
                 actor: "a".into(),
                 detail: json!({}),
+                prev_hash: None,
+                entry_hash: None,
             },
             AuditEntry {
                 id: "3".into(),
@@ -255,6 +384,8 @@ mod tests {
                 action: "start".into(),
                 actor: "b".into(),
                 detail: json!({}),
+                prev_hash: None,
+                entry_hash: None,
             },
         ];
         let stats = summarize_entries(&entries);
