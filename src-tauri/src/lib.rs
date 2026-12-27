@@ -180,6 +180,8 @@ pub fn run() {
             governor::harness_budget_check,
             governor::harness_contrastive_select,
             governor::harness_cli_status,
+            governor::governor_policy_get,
+            governor::governor_policy_set,
             context::ox_repo_map,
             context::ox_trim_output,
             context::ox_read_slice,

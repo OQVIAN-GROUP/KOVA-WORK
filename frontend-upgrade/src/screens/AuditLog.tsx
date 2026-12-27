@@ -6,9 +6,10 @@ import {
   filterAuditEntries,
   formatAuditTimestamp,
   parseAuditList,
+  parseAuditChainVerification,
   parseAuditStats,
 } from '../audit';
-import type { AuditEntry, AuditStats } from '../audit';
+import type { AuditChainVerification, AuditEntry, AuditStats } from '../audit';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
 import OpsPreviewGrid from './OpsPreviewGrid';
@@ -27,6 +28,8 @@ export default function AuditLog() {
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState('');
   const [notice, setNotice] = useState('');
+  const [chainStatus, setChainStatus] = useState<AuditChainVerification | null>(null);
+  const [verifyingChain, setVerifyingChain] = useState(false);
 
   const loadGate = useRef(0);
   const exportGate = useRef(false);
@@ -67,6 +70,19 @@ export default function AuditLog() {
     ...Object.keys(stats?.byCategory ?? {}),
   ])).sort((a, b) => a.localeCompare(b));
   const filtered = filterAuditEntries(entries, category === 'all' ? null : category);
+
+  async function handleVerifyChain() {
+    if (!available || verifyingChain) return;
+    setVerifyingChain(true);
+    try {
+      const raw = await invoke<unknown>('audit_verify_chain');
+      setChainStatus(parseAuditChainVerification(raw));
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setVerifyingChain(false);
+    }
+  }
 
   async function handleExport() {
     if (!available || exportGate.current) return;
@@ -122,10 +138,16 @@ export default function AuditLog() {
           <h1>Audit log</h1>
           <p>Review recorded audit events and export them as JSONL. Audit entries are never mutated from this screen.</p>
         </div>
-        <button type="button" className="ops-btn" disabled={!available || loading} onClick={() => void load()}>
-          <Icon name="activity" size={15} />
-          {loading ? 'Refreshing…' : 'Refresh'}
-        </button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button type="button" className="ops-btn" disabled={!available || verifyingChain} onClick={() => void handleVerifyChain()}>
+            <Icon name="activity" size={15} />
+            {verifyingChain ? 'Verifying…' : 'Verify chain'}
+          </button>
+          <button type="button" className="ops-btn" disabled={!available || loading} onClick={() => void load()}>
+            <Icon name="activity" size={15} />
+            {loading ? 'Refreshing…' : 'Refresh'}
+          </button>
+        </div>
       </header>
 
       {!available ? (
@@ -147,6 +169,18 @@ export default function AuditLog() {
                 Retry
               </button>
             </div>
+          )}
+
+          {chainStatus && (
+            chainStatus.valid ? (
+              <div className="ops-note" role="status">
+                Chain intact · {chainStatus.checked} hashed entries · head {chainStatus.headHash.slice(0, 12)}
+              </div>
+            ) : (
+              <div className="ops-alert" role="alert">
+                <span>Chain broken at {chainStatus.brokenAt ?? 'unknown'} ({chainStatus.checked} checked)</span>
+              </div>
+            )
           )}
 
           {stats && (

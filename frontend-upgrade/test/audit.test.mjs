@@ -78,3 +78,13 @@ test('audit filters and filenames are defensive', () => {
   assert.doesNotThrow(() => mod.buildExportFilename(Number.NaN));
   assert.match(mod.buildExportFilename(Number.NaN), /^audit-.*\.jsonl$/);
 });
+
+test('parseAuditChainVerification validates shape', () => {
+  const ok = mod.parseAuditChainVerification({ valid: true, checked: 3, brokenAt: null, headHash: 'abc' });
+  assert.deepEqual(ok, { valid: true, checked: 3, brokenAt: null, headHash: 'abc' });
+  const broken = mod.parseAuditChainVerification({ valid: false, checked: 1, brokenAt: 'e2', headHash: 'x' });
+  assert.equal(broken.brokenAt, 'e2');
+  assert.throws(() => mod.parseAuditChainVerification({ valid: 'yes' }), /malformed audit chain/i);
+  assert.throws(() => mod.parseAuditChainVerification(null), /malformed audit chain/i);
+  assert.throws(() => mod.parseAuditChainVerification({ valid: true, checked: -1, brokenAt: null, headHash: '' }), /malformed audit chain/i);
+});

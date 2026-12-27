@@ -1027,6 +1027,79 @@ impl Default for IntentContract {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IntentPolicyConfig {
+    pub sandbox_enabled: bool,
+    pub allow_network: bool,
+    pub max_file_writes: Option<usize>,
+    pub denied_paths: Vec<String>,
+    pub denied_command_patterns: Vec<String>,
+}
+
+impl Default for IntentPolicyConfig {
+    fn default() -> Self {
+        let c = IntentContract::default();
+        Self {
+            sandbox_enabled: false,
+            allow_network: true,
+            max_file_writes: None,
+            denied_paths: c.denied_paths,
+            denied_command_patterns: c.denied_command_patterns,
+        }
+    }
+}
+
+impl IntentPolicyConfig {
+    pub fn to_contract(&self, goal: String) -> IntentContract {
+        IntentContract {
+            goal,
+            allow_network: self.allow_network,
+            max_file_writes: self.max_file_writes,
+            denied_paths: self.denied_paths.clone(),
+            denied_command_patterns: self.denied_command_patterns.clone(),
+            ..IntentContract::default()
+        }
+    }
+}
+
+fn intent_policy_path() -> Result<std::path::PathBuf, String> {
+    Ok(hive_root()?.join("intent_policy.json"))
+}
+
+pub(crate) fn load_intent_policy_internal() -> IntentPolicyConfig {
+    let Ok(path) = intent_policy_path() else {
+        return IntentPolicyConfig::default();
+    };
+    read_json_capped(&path, MAX_JSON_BYTES, json!({}))
+        .ok()
+        .and_then(|v| serde_json::from_value::<IntentPolicyConfig>(v).ok())
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn governor_policy_get(lock: State<'_, GovernorLock>) -> Result<IntentPolicyConfig, String> {
+    let _g = lock.0.lock().map_err(|_| "governor lock poisoned")?;
+    Ok(load_intent_policy_internal())
+}
+
+#[tauri::command]
+pub fn governor_policy_set(
+    lock: State<'_, GovernorLock>,
+    policy: IntentPolicyConfig,
+) -> Result<IntentPolicyConfig, String> {
+    if policy.denied_paths.len() > 64 || policy.denied_command_patterns.len() > 64 {
+        return Err("Too many policy patterns (max 64 each)".into());
+    }
+    if policy.max_file_writes == Some(0) {
+        return Err("maxFileWrites must be at least 1 or unset".into());
+    }
+    let _g = lock.0.lock().map_err(|_| "governor lock poisoned")?;
+    let value = serde_json::to_value(&policy).map_err(|e| e.to_string())?;
+    write_json_atomic(&intent_policy_path()?, &value, MAX_JSON_BYTES)?;
+    Ok(policy)
+}
+
 fn path_matches_pattern(raw_path: &str, pattern: &str) -> bool {
     let mut norm = raw_path.replace('\\', "/");
     while let Some(rest) = norm.strip_prefix("./") {
@@ -1302,6 +1375,19 @@ fn harness_cli_status_blocking() -> Vec<CliStatus> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn intent_policy_config_converts_to_contract_and_preserves_defaults() {
+        let d = IntentPolicyConfig::default();
+        assert!(!d.sandbox_enabled && d.allow_network && d.max_file_writes.is_none());
+        let c = d.to_contract("g".into());
+        assert_eq!(c, IntentContract { goal: "g".into(), ..IntentContract::default() });
+        let p = IntentPolicyConfig { allow_network: false, max_file_writes: Some(3), ..IntentPolicyConfig::default() };
+        let c = p.to_contract("x".into());
+        assert!(!c.allow_network && c.max_file_writes == Some(3));
+        let v: IntentPolicyConfig = serde_json::from_value(serde_json::to_value(&p).unwrap()).unwrap();
+        assert_eq!(v, p);
+    }
+
     #[test]
     fn intent_contract_blocks_sensitive_paths_and_dangerous_commands() {
         let c = IntentContract::default();

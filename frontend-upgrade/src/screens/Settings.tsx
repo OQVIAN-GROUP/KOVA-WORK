@@ -81,6 +81,22 @@ export interface SettingsProps {
   onBack?: () => void;
 }
 
+interface IntentPolicy {
+  sandboxEnabled: boolean;
+  allowNetwork: boolean;
+  maxFileWrites: number | null;
+  deniedPaths: string[];
+  deniedCommandPatterns: string[];
+}
+
+const DEFAULT_INTENT_POLICY: IntentPolicy = {
+  sandboxEnabled: false,
+  allowNetwork: true,
+  maxFileWrites: null,
+  deniedPaths: ['.env', '.env.*', '.git/config', '.git/hooks/', '.ssh/', 'id_rsa', 'id_ed25519', '*.pem', '*.key'],
+  deniedCommandPatterns: ['git push --force', 'git push -f', 'git reset --hard', 'rm -rf /', 'rm -rf ~', 'chmod 777', 'sudo '],
+};
+
 function CapabilitiesSheet({
   onBotEnabledChange,
 }: {
@@ -91,6 +107,33 @@ function CapabilitiesSheet({
   const [promptCfg, setPromptCfg] = useState<SystemPromptConfig>(() => loadSystemPromptConfig());
   const [promptErr, setPromptErr] = useState('');
   const mdInputRef = useRef<HTMLInputElement>(null);
+  const policyAvailable = isTauri();
+  const [policy, setPolicy] = useState<IntentPolicy>(DEFAULT_INTENT_POLICY);
+  const [policyNotice, setPolicyNotice] = useState('');
+  const [policyError, setPolicyError] = useState('');
+
+  useEffect(() => {
+    if (!policyAvailable) return;
+    let cancelled = false;
+    invoke<IntentPolicy>('governor_policy_get')
+      .then((p) => { if (!cancelled) setPolicy({ ...DEFAULT_INTENT_POLICY, ...p }); })
+      .catch((e) => { if (!cancelled) setPolicyError(String(e)); });
+    return () => { cancelled = true; };
+  }, [policyAvailable]);
+
+  async function savePolicy(next: IntentPolicy) {
+    setPolicy(next);
+    setPolicyError('');
+    setPolicyNotice('');
+    try {
+      const saved = await invoke<IntentPolicy>('governor_policy_set', { policy: next });
+      setPolicy({ ...DEFAULT_INTENT_POLICY, ...saved });
+      setPolicyNotice('Saved');
+    } catch (e) {
+      setPolicyError(String(e));
+    }
+  }
+
   const groups: CapabilityGroup[] = ['Workbench', 'Agent & Tools', 'Interface'];
 
   function updatePromptCfg(next: SystemPromptConfig) {
@@ -201,6 +244,89 @@ function CapabilitiesSheet({
           </ul>
         </section>
       ))}
+
+      <section className="sp-sheet" aria-label="Safety and intent contract">
+        <div className="sp-sheet-head">
+          <div>
+            <h2>Safety &amp; intent contract</h2>
+            <p>Runtime guardrails enforced on every tool call, even in Bypass mode.</p>
+          </div>
+          <button
+            type="button"
+            className="sp-btn"
+            disabled={!policyAvailable}
+            onClick={() => void savePolicy(DEFAULT_INTENT_POLICY)}
+          >
+            Reset defaults
+          </button>
+        </div>
+        <ul className="sp-rows">
+          <li className="sp-row">
+            <div className="sp-row-label">
+              <label className="sp-row-title" htmlFor="sp-policy-sandbox">Linux bwrap sandbox</label>
+              <p className="sp-row-desc">Isolate run_command with bubblewrap (read-only root, writable repo only; Linux only, falls back if bwrap is absent).</p>
+            </div>
+            <div className="sp-row-control">
+              <SwitchControl
+                id="sp-policy-sandbox"
+                checked={policy.sandboxEnabled}
+                label="Linux bwrap sandbox"
+                onChange={(v) => { if (policyAvailable) void savePolicy({ ...policy, sandboxEnabled: v }); }}
+              />
+            </div>
+          </li>
+          <li className="sp-row">
+            <div className="sp-row-label">
+              <label className="sp-row-title" htmlFor="sp-policy-network">Allow network tools</label>
+              <p className="sp-row-desc">Permit web_search, web_fetch, and browser tools during runs.</p>
+            </div>
+            <div className="sp-row-control">
+              <SwitchControl
+                id="sp-policy-network"
+                checked={policy.allowNetwork}
+                label="Allow network tools"
+                onChange={(v) => { if (policyAvailable) void savePolicy({ ...policy, allowNetwork: v }); }}
+              />
+            </div>
+          </li>
+          <li className="sp-row">
+            <div className="sp-row-label">
+              <label className="sp-row-title" htmlFor="sp-policy-writes">File write approval limit</label>
+              <p className="sp-row-desc">Force manual approval after N file mutations in a single run (leave blank for unlimited).</p>
+            </div>
+            <div className="sp-row-control">
+              <input
+                id="sp-policy-writes"
+                type="number"
+                min={1}
+                placeholder="Unlimited"
+                disabled={!policyAvailable}
+                defaultValue={policy.maxFileWrites ?? ''}
+                key={policy.maxFileWrites ?? 'none'}
+                style={{ width: 96 }}
+                onBlur={(e) => {
+                  const raw = e.target.value.trim();
+                  const n = raw === '' ? null : Math.max(1, Math.floor(Number(raw)));
+                  if (n !== null && !Number.isFinite(n)) return;
+                  if (n !== policy.maxFileWrites) void savePolicy({ ...policy, maxFileWrites: n });
+                }}
+              />
+            </div>
+          </li>
+          <li className="sp-row">
+            <div className="sp-row-label">
+              <span className="sp-row-title">Active guardrails</span>
+              <p className="sp-row-desc">
+                Protected paths: {policy.deniedPaths.slice(0, 5).join(', ')}{policy.deniedPaths.length > 5 ? ` +${policy.deniedPaths.length - 5} more` : ''}.
+                {' '}Blocked commands: {policy.deniedCommandPatterns.slice(0, 4).join(', ')}{policy.deniedCommandPatterns.length > 4 ? ` +${policy.deniedCommandPatterns.length - 4} more` : ''}.
+              </p>
+            </div>
+          </li>
+        </ul>
+        {!policyAvailable && <p className="sp-row-desc" style={{ padding: '0 16px 12px' }}>Open the desktop app to edit runtime policy.</p>}
+        {policyNotice && <p className="sp-row-desc" role="status" style={{ padding: '0 16px 12px' }}>{policyNotice}</p>}
+        {policyError && <p className="sp-row-desc" role="alert" style={{ padding: '0 16px 12px' }}>{policyError}</p>}
+      </section>
 
       <section className="sp-sheet" aria-label="Notifications and toasts">
         <div className="sp-sheet-head">

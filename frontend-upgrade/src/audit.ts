@@ -116,3 +116,25 @@ export function buildExportFilename(now: number = Date.now()): string {
   const safe = date.toISOString().replace(/[:.]/g, '-');
   return `audit-${safe}.jsonl`;
 }
+
+export type AuditChainVerification = {
+  valid: boolean;
+  checked: number;
+  brokenAt: string | null;
+  headHash: string;
+};
+
+export const MALFORMED_AUDIT_CHAIN = 'The backend returned a malformed audit chain verification.';
+
+export function parseAuditChainVerification(value: unknown): AuditChainVerification {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(MALFORMED_AUDIT_CHAIN);
+  const v = value as Record<string, unknown>;
+  const brokenAt = v.brokenAt ?? null;
+  if (
+    typeof v.valid !== 'boolean' ||
+    typeof v.checked !== 'number' || !Number.isSafeInteger(v.checked) || v.checked < 0 ||
+    (brokenAt !== null && typeof brokenAt !== 'string') ||
+    typeof v.headHash !== 'string'
+  ) throw new Error(MALFORMED_AUDIT_CHAIN);
+  return { valid: v.valid, checked: v.checked, brokenAt, headHash: v.headHash };
+}
