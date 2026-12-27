@@ -947,3 +947,52 @@
   }
 }
 
+
+/* Compact runtime health pill (#321) */
+.ops-runtime-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--ops-line);
+  border-radius: var(--ops-pill);
+  background: var(--ops-surface);
+  color: var(--ops-muted);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ops-runtime-pill i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ops-muted);
+}
+
+.ops-runtime-pill[data-state="live"] {
+  border-color: var(--ops-success-line);
+  background: var(--ops-success-bg);
+  color: var(--ops-success);
+}
+
+.ops-runtime-pill[data-state="live"] i {
+  background: var(--ops-success);
+}
+
+.ops-runtime-pill[data-state="warn"] {
+  border-color: var(--ops-warning-line);
+  background: var(--ops-warning-bg);
+  color: var(--ops-warning);
+}
+
+.ops-runtime-pill[data-state="warn"] i {
+  background: var(--ops-warning);
+}
+
+.ops-runtime-pill[data-state="off"] {
+  border-color: var(--ops-line);
+  background: var(--ops-soft);
+  color: var(--ops-muted);
+}

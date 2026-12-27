@@ -258,6 +258,7 @@ export default function KovaWorkRun({
   onOpenKit,
   kitsEnabled = true,
   onActiveChange,
+  onEngineSessionChange,
 }: {
   workspaceId?: string;
   chatSessionId?: string | null;
@@ -288,6 +289,7 @@ export default function KovaWorkRun({
   onOpenKit?: (kit: KitItem) => void;
   kitsEnabled?: boolean;
   onActiveChange?: (active: boolean) => void;
+  onEngineSessionChange?: (sessionId: string | null) => void;
 }) {
   const available = isTauri();
   const [repoCwd, setRepoCwd] = useState('');
@@ -332,6 +334,13 @@ export default function KovaWorkRun({
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
   const [showJumpDown, setShowJumpDown] = useState(false);
   const sessionIdRef = useRef<string | null>(null);
+  const onEngineSessionChangeRef = useRef(onEngineSessionChange);
+  onEngineSessionChangeRef.current = onEngineSessionChange;
+  const setEngineSession = useCallback((next: string | null) => {
+    if (sessionIdRef.current === next) return;
+    sessionIdRef.current = next;
+    onEngineSessionChangeRef.current?.(next);
+  }, []);
   const prevStopRef = useRef(stopSignal ?? 0);
   const prevCompactRef = useRef(compactSignal ?? 0);
   const emittedKitTurnsRef = useRef(new Set<string>());
@@ -404,7 +413,7 @@ export default function KovaWorkRun({
       cancelActiveRunIfAny();
       clearPendingPersist();
       setTurns([]);
-      sessionIdRef.current = null;
+      setEngineSession(null);
       hydratedSessionRef.current = null;
       return;
     }
@@ -413,7 +422,7 @@ export default function KovaWorkRun({
         cancelActiveRunIfAny();
         flushPersist();
         setTurns([]);
-        sessionIdRef.current = null;
+        setEngineSession(null);
         hydratedSessionRef.current = null;
       }
       return;
@@ -429,7 +438,7 @@ export default function KovaWorkRun({
     cancelActiveRunIfAny();
     const saved = loadSessionTurns(scopeKey, chatSessionId);
     setTurns(saved.turns);
-    sessionIdRef.current = saved.engineSessionId;
+    setEngineSession(saved.engineSessionId ?? null);
     hydratedSessionRef.current = targetKey;
 
     if (saved.turns.length === 0 && available && !pendingPrompt.trim()) {
@@ -479,7 +488,7 @@ export default function KovaWorkRun({
             }
           }
           if (recovered.length > 0 && hydratedSessionRef.current === targetKey) {
-            sessionIdRef.current = match.id;
+            setEngineSession(match.id);
             setTurns(recovered);
             clearPendingPersist();
             saveSessionTurns(scopeKey, chatSessionId, match.id, recovered);
@@ -640,7 +649,7 @@ export default function KovaWorkRun({
     const prompt = buildResumePrompt(interruptedRun);
     const savedRepo = interruptedRun.repoCwd.trim();
     const target = savedRepo || repoCwd.trim();
-    sessionIdRef.current = interruptedRun.sessionId;
+    setEngineSession(interruptedRun.sessionId);
     if (savedRepo) setRepoCwd(savedRepo);
     setInterruptedRun(null);
     if (!target) {
@@ -722,7 +731,7 @@ export default function KovaWorkRun({
             void invoke('engine_run_cancel', { runId: handle.runId }).catch(() => {});
             return;
           }
-          sessionIdRef.current = handle.sessionId;
+          setEngineSession(handle.sessionId);
           startingTurnIdRef.current = null;
           setStartingTurnId(null);
           const nextRun: ActiveRun = { runId: handle.runId, turnId: id, mode: 'engine' };
@@ -1111,7 +1120,7 @@ export default function KovaWorkRun({
       cancelActiveRunIfAny();
     }
     void revertBackendSession(index, target)?.catch(() => {});
-    if (index === 0) sessionIdRef.current = null;
+    if (index === 0) setEngineSession(null);
     setTurns(prev => prev.slice(0, index));
     onRevertPrompt(stripContextHints(target.prompt));
   }
@@ -1178,7 +1187,7 @@ export default function KovaWorkRun({
       }
     }
     if (seq !== startSeqRef.current) return;
-    if (index === 0) sessionIdRef.current = null;
+    if (index === 0) setEngineSession(null);
     setEditingIdx(null);
     setEditDraft('');
     setTurns(prev => prev.slice(0, index));
