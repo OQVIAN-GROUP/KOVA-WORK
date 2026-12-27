@@ -5456,7 +5456,10 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
                 tool_args_errors,
-                cache_read_tokens: 0,
+                cache_read_tokens: u
+                    .and_then(|x| x.get("cachedContentTokenCount"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
                 cache_creation_tokens: 0,
                 incomplete: None,
             })
@@ -5551,8 +5554,14 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
                 tool_args_errors,
-                cache_read_tokens: 0,
-                cache_creation_tokens: 0,
+                cache_read_tokens: u
+                    .and_then(|x| x.get("cache_read_input_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                cache_creation_tokens: u
+                    .and_then(|x| x.get("cache_creation_input_tokens"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
                 incomplete: None,
             })
         }
@@ -5644,7 +5653,14 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
                 tool_args_errors,
-                cache_read_tokens: 0,
+                cache_read_tokens: u
+                    .and_then(|x| {
+                        x.get("prompt_tokens_details")
+                            .and_then(|d| d.get("cached_tokens"))
+                            .or_else(|| x.get("prompt_cache_hit_tokens"))
+                    })
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
                 cache_creation_tokens: 0,
                 incomplete: None,
             })
@@ -14675,5 +14691,48 @@ mod tests {
         assert!(!out.ok, "expected binary edit refusal, got ok: {}", out.output);
         assert!(out.output.contains("binary"), "unexpected output: {}", out.output);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_turn_response_extracts_prompt_cache_tokens_all_providers() {
+        let gem = json!({
+            "candidates": [{ "content": { "parts": [{ "text": "ok" }] }, "finishReason": "STOP" }],
+            "usageMetadata": { "promptTokenCount": 100, "candidatesTokenCount": 10, "cachedContentTokenCount": 75 }
+        });
+        let r_gem = parse_turn_response(ApiProtocol::Gemini, &gem.to_string()).unwrap();
+        assert_eq!(r_gem.cache_read_tokens, 75);
+        assert_eq!(r_gem.cache_creation_tokens, 0);
+
+        let ant = json!({
+            "content": [{ "type": "text", "text": "ok" }],
+            "stop_reason": "end_turn",
+            "usage": {
+                "input_tokens": 50,
+                "output_tokens": 12,
+                "cache_read_input_tokens": 400,
+                "cache_creation_input_tokens": 120
+            }
+        });
+        let r_ant = parse_turn_response(ApiProtocol::Anthropic, &ant.to_string()).unwrap();
+        assert_eq!(r_ant.cache_read_tokens, 400);
+        assert_eq!(r_ant.cache_creation_tokens, 120);
+
+        let oai = json!({
+            "choices": [{ "message": { "content": "ok" }, "finish_reason": "stop" }],
+            "usage": {
+                "prompt_tokens": 200,
+                "completion_tokens": 20,
+                "prompt_tokens_details": { "cached_tokens": 128 }
+            }
+        });
+        let r_oai = parse_turn_response(ApiProtocol::OpenAiCompat, &oai.to_string()).unwrap();
+        assert_eq!(r_oai.cache_read_tokens, 128);
+
+        let ds = json!({
+            "choices": [{ "message": { "content": "ok" }, "finish_reason": "stop" }],
+            "usage": { "prompt_tokens": 200, "completion_tokens": 20, "prompt_cache_hit_tokens": 64 }
+        });
+        let r_ds = parse_turn_response(ApiProtocol::OpenAiCompat, &ds.to_string()).unwrap();
+        assert_eq!(r_ds.cache_read_tokens, 64);
     }
 }
