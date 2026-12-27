@@ -7,6 +7,18 @@ import { formatCompactUsage, type WorkbenchWidthMode } from './workbenchLogic';
 import { TRUSTED_REPOS_CHANGED_EVENT } from './pickFolder';
 import { RELAY_MAX_BODY } from './relayChat';
 import type { ReportTask } from './reportTasks';
+import {
+  cancelAllRuns,
+  evictMcpPool,
+  getRuntimeHealth,
+  getSandboxStatus,
+  pruneCheckpoints,
+  resetAllBreakers,
+  stopAllBgProcs,
+  type RuntimeHealth,
+  type SandboxStatus,
+} from './engineRuntimeIpc';
+import { formatSandboxLabel, summarizeRuntimeHealth } from './runtimeStatusLogic';
 import './kova-status-panel.css';
 import './kova-workbench.css';
 
@@ -111,6 +123,7 @@ export default function KovaStatusPanel({
     context: true,
     extensions: true,
     progress: true,
+    runtime: true,
     folder: true,
   });
   const [cache, setCache] = useState<CacheStats | null>(null);
@@ -119,6 +132,9 @@ export default function KovaStatusPanel({
   const [skillDraftCount, setSkillDraftCount] = useState<number | null>(null);
   const [mcpCounts, setMcpCounts] = useState<{ total: number; enabled: number } | null>(null);
   const [bundleCounts, setBundleCounts] = useState<{ plugins: number; skills: number } | null>(null);
+  const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealth | null>(null);
+  const [sandboxStatus, setSandboxStatus] = useState<SandboxStatus | null>(null);
+  const [runtimeNotice, setRuntimeNotice] = useState('');
   const [trustedRoot, setTrustedRoot] = useState('');
   const [statusErr, setStatusErr] = useState('');
   const [loading, setLoading] = useState(available);
@@ -131,7 +147,7 @@ export default function KovaStatusPanel({
 
   const loadLiveStatus = useCallback(async (): Promise<boolean> => {
     if (!available) return true;
-    const [cacheRes, relayRes, streamRes, skillsRes, mcpRes, bundlesRes, reposRes] = await Promise.allSettled([
+    const [cacheRes, relayRes, streamRes, skillsRes, mcpRes, bundlesRes, reposRes, healthRes, sandboxRes] = await Promise.allSettled([
       invoke<CacheStats>('ox_cache_stats'),
       invoke<RelayStatus>('relay_status'),
       invoke<EventStreamStatus>('event_stream_status'),
@@ -139,6 +155,8 @@ export default function KovaStatusPanel({
       invoke<Array<{ enabled?: boolean }>>('mcp_server_list'),
       invoke<Array<{ kind?: string; enabled?: boolean }>>('plugin_bundle_list'),
       invoke<string[]>('harness_trusted_repos_list'),
+      getRuntimeHealth(),
+      getSandboxStatus(),
     ]);
     if (!mountedRef.current) return true;
     let failures = 0;
@@ -164,6 +182,8 @@ export default function KovaStatusPanel({
     if (reposRes.status === 'fulfilled' && Array.isArray(reposRes.value)) {
       setTrustedRoot(reposRes.value[0] ?? '');
     } else failures += 1;
+    if (healthRes.status === 'fulfilled') setRuntimeHealth(healthRes.value);
+    if (sandboxRes.status === 'fulfilled') setSandboxStatus(sandboxRes.value);
     setStatusErr(failures > 0 ? `${failures} status check${failures === 1 ? '' : 's'} unavailable` : '');
     setLoading(false);
     return failures < 7;
@@ -205,7 +225,7 @@ export default function KovaStatusPanel({
       ? 'Checking'
       : `${(bundleCounts?.skills ?? 0) > 0 ? `${bundleCounts!.skills} active · ` : ''}${skillDraftCount ?? 0} draft${(skillDraftCount ?? 0) === 1 ? '' : 's'}`;
 
-  function toggleSection(key: 'context' | 'extensions' | 'progress' | 'folder') {
+  function toggleSection(key: 'context' | 'extensions' | 'progress' | 'runtime' | 'folder') {
     setSectionsOpen(prev => ({ ...prev, [key]: !prev[key] }));
   }
 
@@ -491,6 +511,116 @@ export default function KovaStatusPanel({
                     <span>{!available ? 'Preview' : loading ? 'Checking' : stream?.running ? `${stream.buffered} buf` : 'Offline'}</span>
                   </span>
                 </div>
+              </div>
+            )}
+          </div>
+
+          {/* Runtime & Safety section */}
+          <div className="ksp-group" data-open={sectionsOpen.runtime ? 'true' : 'false'}>
+            <button
+              type="button"
+              className="ksp-group-head"
+              aria-expanded={sectionsOpen.runtime}
+              onClick={() => toggleSection('runtime')}
+            >
+              <Icon name="activity" size={11} strokeWidth={1.7} />
+              <span>Runtime &amp; Safety</span>
+              <span className="ksp-group-meta">
+                {!available ? 'Preview' : summarizeRuntimeHealth(runtimeHealth).label}
+              </span>
+              <Icon name="chevron-down" size={10} strokeWidth={2} className="ksp-chevron" />
+            </button>
+            {sectionsOpen.runtime && (
+              <div className="ksp-group-body">
+                <div className="ksp-row">
+                  <span className="ksp-row-key"><span>Active runs</span></span>
+                  <span className="ksp-row-val">{runtimeHealth ? runtimeHealth.activeRuns : '—'}</span>
+                </div>
+                <div className="ksp-row">
+                  <span className="ksp-row-key"><span>Bg processes</span></span>
+                  <span className="ksp-row-val">{runtimeHealth ? runtimeHealth.backgroundProcs : '—'}</span>
+                </div>
+                <div className="ksp-row">
+                  <span className="ksp-row-key"><span>Warm MCP</span></span>
+                  <span className="ksp-row-val">{runtimeHealth ? runtimeHealth.warmMcpSessions : '—'}</span>
+                </div>
+                <div className="ksp-row">
+                  <span className="ksp-row-key"><span>Open breakers</span></span>
+                  <span className="ksp-row-val">{runtimeHealth ? runtimeHealth.openBreakers.length : '—'}</span>
+                </div>
+                <div className="ksp-row">
+                  <span className="ksp-row-key"><span>OS sandbox</span></span>
+                  <span className="ksp-row-val">{available ? formatSandboxLabel(sandboxStatus) : 'Preview'}</span>
+                </div>
+                <div className="ksp-row" style={{ flexWrap: 'wrap', gap: 4 }}>
+                  <button
+                    type="button"
+                    disabled={!available || !runtimeHealth || runtimeHealth.openBreakers.length === 0}
+                    onClick={async () => {
+                      try {
+                        const r = await resetAllBreakers();
+                        setRuntimeNotice(`Reset ${r.reset} breaker(s)`);
+                        await loadLiveStatus();
+                      } catch (e) { setRuntimeNotice(String(e)); }
+                    }}
+                  >
+                    Reset breakers
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!available || !runtimeHealth || runtimeHealth.backgroundProcs === 0}
+                    onClick={async () => {
+                      try {
+                        const r = await stopAllBgProcs();
+                        setRuntimeNotice(`Stopped ${r.stopped} bg proc(s)`);
+                        await loadLiveStatus();
+                      } catch (e) { setRuntimeNotice(String(e)); }
+                    }}
+                  >
+                    Stop bg
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!available || !runtimeHealth || runtimeHealth.warmMcpSessions === 0}
+                    onClick={async () => {
+                      try {
+                        const r = await evictMcpPool();
+                        setRuntimeNotice(`Evicted ${r.evicted} MCP session(s)`);
+                        await loadLiveStatus();
+                      } catch (e) { setRuntimeNotice(String(e)); }
+                    }}
+                  >
+                    Evict MCP
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!available}
+                    onClick={async () => {
+                      try {
+                        const r = await pruneCheckpoints(20, trustedRoot || undefined);
+                        setRuntimeNotice(`Pruned ${r.pruned} checkpoint(s), kept ${r.kept}`);
+                      } catch (e) { setRuntimeNotice(String(e)); }
+                    }}
+                  >
+                    Prune cps
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!available || !runtimeHealth || runtimeHealth.activeRuns === 0}
+                    onClick={async () => {
+                      try {
+                        await cancelAllRuns();
+                        setRuntimeNotice('Cancelled all active runs');
+                        await loadLiveStatus();
+                      } catch (e) { setRuntimeNotice(String(e)); }
+                    }}
+                  >
+                    Stop all
+                  </button>
+                </div>
+                {runtimeNotice && (
+                  <p className="ksp-mcp-note">{runtimeNotice}</p>
+                )}
               </div>
             )}
           </div>
