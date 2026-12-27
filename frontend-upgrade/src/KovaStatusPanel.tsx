@@ -15,6 +15,7 @@ import {
   getEngineDoctorReport,
   getRuntimeHealth,
   getSandboxStatus,
+  getSessionStats,
   listBgProcs,
   listMemories,
   pruneCheckpoints,
@@ -24,7 +25,9 @@ import {
   type MemoryEntrySummary,
   type RuntimeHealth,
   type SandboxStatus,
+  type SessionStatsSummary,
 } from './engineRuntimeIpc';
+import { formatSessionChainBadge, parseSessionStats } from './enginePanelLogic';
 import { formatSandboxLabel, summarizeRuntimeHealth } from './runtimeStatusLogic';
 import './kova-status-panel.css';
 import './kova-workbench.css';
@@ -110,6 +113,8 @@ export default function KovaStatusPanel({
   onToggleWorkbench,
   onOpenSettings,
   onOpenExtensions,
+  sessionId,
+  onOpenMemory,
 }: {
   workspace: 'company' | 'personal';
   engineProvider: string;
@@ -127,6 +132,8 @@ export default function KovaStatusPanel({
   onToggleWorkbench: () => void;
   onOpenSettings: () => void;
   onOpenExtensions?: () => void;
+  sessionId?: string | null;
+  onOpenMemory?: () => void;
 }) {
   const available = isTauri();
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -134,6 +141,7 @@ export default function KovaStatusPanel({
   const open = popover === 'context';
   const mcpOpen = popover === 'mcp';
   const [sectionsOpen, setSectionsOpen] = useState({
+    session: true,
     context: true,
     extensions: true,
     progress: true,
@@ -152,6 +160,10 @@ export default function KovaStatusPanel({
   const [bgProcs, setBgProcs] = useState<BgProcSummary[]>([]);
   const [memories, setMemories] = useState<MemoryEntrySummary[]>([]);
   const [runtimeNotice, setRuntimeNotice] = useState('');
+  const [sessionStats, setSessionStats] = useState<SessionStatsSummary | null>(null);
+  const [sessionStatsError, setSessionStatsError] = useState('');
+  const [sessionStatsLoading, setSessionStatsLoading] = useState(false);
+  const sessionStatsSeqRef = useRef(0);
   const [trustedRoot, setTrustedRoot] = useState('');
   const [statusErr, setStatusErr] = useState('');
   const [loading, setLoading] = useState(available);
@@ -210,6 +222,35 @@ export default function KovaStatusPanel({
     return failures < 7;
   }, [available]);
 
+  const loadSessionStats = useCallback(async () => {
+    const seq = ++sessionStatsSeqRef.current;
+    if (!available || !sessionId) {
+      setSessionStats(null);
+      setSessionStatsError('');
+      setSessionStatsLoading(false);
+      return;
+    }
+    setSessionStatsLoading(true);
+    setSessionStatsError('');
+    try {
+      const raw = await getSessionStats(sessionId);
+      if (seq !== sessionStatsSeqRef.current) return;
+      setSessionStats(parseSessionStats(raw));
+    } catch (reason) {
+      if (seq !== sessionStatsSeqRef.current) return;
+      setSessionStats(null);
+      setSessionStatsError(String(reason));
+    } finally {
+      if (seq === sessionStatsSeqRef.current) setSessionStatsLoading(false);
+    }
+  }, [available, sessionId]);
+
+  useEffect(() => {
+    if (!open || !available || !sessionId) return;
+    void loadSessionStats();
+    return () => { sessionStatsSeqRef.current += 1; };
+  }, [open, available, sessionId, loadSessionStats]);
+
   useVisibilityPoll(loadLiveStatus, {
     intervalMs: 15_000,
     maxBackoffMs: 120_000,
@@ -246,7 +287,9 @@ export default function KovaStatusPanel({
       ? 'Checking'
       : `${(bundleCounts?.skills ?? 0) > 0 ? `${bundleCounts!.skills} active · ` : ''}${skillDraftCount ?? 0} draft${(skillDraftCount ?? 0) === 1 ? '' : 's'}`;
 
-  function toggleSection(key: 'context' | 'extensions' | 'progress' | 'runtime' | 'memories' | 'folder') {
+  const chainBadge = formatSessionChainBadge(sessionStats);
+
+  function toggleSection(key: 'session' | 'context' | 'extensions' | 'progress' | 'runtime' | 'memories' | 'folder') {
     setSectionsOpen(prev => ({ ...prev, [key]: !prev[key] }));
   }
 
@@ -354,6 +397,74 @@ export default function KovaStatusPanel({
           </div>
 
           <div className="ksp-body" id="kova-session-box">
+          {/* Session stats & hash-chain integrity */}
+          <div className="ksp-group" data-open={sectionsOpen.session ? 'true' : 'false'}>
+            <button
+              type="button"
+              className="ksp-group-head"
+              aria-expanded={sectionsOpen.session}
+              onClick={() => toggleSection('session')}
+            >
+              <Icon name="list" size={11} strokeWidth={1.7} />
+              <span>Session</span>
+              <span className="ksp-group-meta" data-state={sessionId ? chainBadge.state : undefined}>
+                {!sessionId ? '—' : sessionStats ? chainBadge.label : sessionStatsError ? 'Error' : 'Loading'}
+              </span>
+              <Icon name="chevron-down" size={10} strokeWidth={2} className="ksp-chevron" />
+            </button>
+            {sectionsOpen.session && (
+              <div className="ksp-group-body">
+                {!available ? (
+                  <p className="ksp-mcp-note">Open the desktop app to inspect session stats and hash-chain integrity.</p>
+                ) : !sessionId ? (
+                  <p className="ksp-mcp-note">No engine session yet. Send a prompt to start one.</p>
+                ) : sessionStatsError ? (
+                  <p className="ksp-mcp-note" role="alert">Session stats unavailable: {sessionStatsError}</p>
+                ) : sessionStats ? (
+                  <>
+                    <div className="ksp-row">
+                      <span className="ksp-row-key"><span>Title</span></span>
+                      <span className="ksp-row-val" title={sessionStats.title}>{sessionStats.title || 'Untitled'}</span>
+                    </div>
+                    <div className="ksp-row">
+                      <span className="ksp-row-key"><span>Events</span></span>
+                      <span className="ksp-row-val">{sessionStats.totalEvents}</span>
+                    </div>
+                    <div className="ksp-row">
+                      <span className="ksp-row-key"><span>Turns</span></span>
+                      <span className="ksp-row-val">{sessionStats.userTurns} user · {sessionStats.assistantTurns} assistant</span>
+                    </div>
+                    <div className="ksp-row">
+                      <span className="ksp-row-key"><span>Tool calls</span></span>
+                      <span className="ksp-row-val">
+                        {sessionStats.toolCalls}
+                        {sessionStats.failedToolCalls > 0 ? ` (${sessionStats.failedToolCalls} failed)` : ''}
+                      </span>
+                    </div>
+                    <div className="ksp-row">
+                      <span className="ksp-row-key"><span>Hash chain</span></span>
+                      <span className="ksp-status" data-state={chainBadge.state}>
+                        <i aria-hidden="true" />
+                        <span>{chainBadge.label}</span>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="ksp-toggle-side"
+                      disabled={sessionStatsLoading}
+                      onClick={() => void loadSessionStats()}
+                    >
+                      <span>{sessionStatsLoading ? 'Refreshing…' : 'Refresh stats'}</span>
+                      <Icon name="activity" size={11} strokeWidth={1.7} />
+                    </button>
+                  </>
+                ) : (
+                  <p className="ksp-mcp-note">Loading session stats…</p>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Context section */}
           <div className="ksp-group" data-open={sectionsOpen.context ? 'true' : 'false'}>
             <button
@@ -589,7 +700,7 @@ export default function KovaStatusPanel({
                     onClick={async () => {
                       try {
                         const r = await resetAllBreakers();
-                        setRuntimeNotice(`Reset ${r.reset} breaker(s)`);
+                        setRuntimeNotice(`Reset ${r} breaker(s)`);
                         await loadLiveStatus();
                       } catch (e) { setRuntimeNotice(String(e)); }
                     }}
@@ -624,10 +735,11 @@ export default function KovaStatusPanel({
                   </button>
                   <button
                     type="button"
-                    disabled={!available}
+                    disabled={!available || !trustedRoot}
                     onClick={async () => {
+                      if (!trustedRoot || !window.confirm(`Permanently prune older checkpoints in ${trustedRoot}, keeping the newest 20?`)) return;
                       try {
-                        const r = await pruneCheckpoints(20, trustedRoot || undefined);
+                        const r = await pruneCheckpoints(20, trustedRoot);
                         setRuntimeNotice(`Pruned ${r.pruned} checkpoint(s), kept ${r.kept}`);
                       } catch (e) { setRuntimeNotice(String(e)); }
                     }}
@@ -751,6 +863,12 @@ export default function KovaStatusPanel({
             )}
           </div>
 
+          {onOpenMemory && (
+            <button type="button" className="ksp-toggle-side" onClick={() => { setPopover('none'); onOpenMemory(); }}>
+              <span>Memory browser</span>
+              <Icon name="database" size={11} strokeWidth={1.7} />
+            </button>
+          )}
           <button type="button" className="ksp-toggle-side" onClick={onToggleWorkbench}>
             <span>{workbenchOpen ? 'Hide right panel' : 'Open right panel'}</span>
             <PanelRightIcon size={12} filled={workbenchOpen} />
