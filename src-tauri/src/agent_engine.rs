@@ -5988,7 +5988,6 @@ fn canonical_fallback_provider_id(raw: &str) -> String {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn file_bytes_sha256(path: &Path) -> Option<String> {
     use sha2::{Digest, Sha256};
     let bytes = fs::read(path).ok()?;
@@ -7052,6 +7051,7 @@ where
     let mut file_writes_count: usize = 0;
     let mut auto_checkpoint_taken = false;
     let mut file_hash_history: HashMap<String, Vec<String>> = HashMap::new();
+    let mut read_file_hashes: HashMap<PathBuf, String> = HashMap::new();
     let mut saw_untrusted_data = false;
     let mut last_event_seq: Option<i64> = opts
         .last_event_seq
@@ -7566,6 +7566,31 @@ where
                     }
                 }
                 (pre, true)
+            } else if tc.name == "edit_file"
+                && tc
+                    .args
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .and_then(|rel| resolve_contained_path(repo_root, rel, false).ok())
+                    .is_some_and(|p| {
+                        read_file_hashes
+                            .get(&p)
+                            .is_some_and(|prev| file_bytes_sha256(&p).as_deref() != Some(prev.as_str()))
+                    })
+            {
+                (
+                    ToolOutcome {
+                        call_id: tc.id.clone(),
+                        name: tc.name.clone(),
+                        summary: summarize_tool_call(tc),
+                        ok: false,
+                        output: "File was modified externally since last read_file; call read_file again before editing.".into(),
+                        running: false,
+                        change: None,
+                        duration_ms: Some(0),
+                    },
+                    false,
+                )
             } else if tc.name == "ask_user" {
                 let question = cap_utf8(
                     tc.args
@@ -7651,6 +7676,18 @@ where
                     &mut approve,
                 )
             };
+            if executed
+                && outcome.ok
+                && matches!(tc.name.as_str(), "read_file" | "write_file" | "edit_file")
+            {
+                if let Some(rel) = tc.args.get("path").and_then(Value::as_str) {
+                    if let Ok(p) = resolve_contained_path(repo_root, rel, false) {
+                        if let Some(h) = file_bytes_sha256(&p) {
+                            read_file_hashes.insert(p, h);
+                        }
+                    }
+                }
+            }
             if executed
                 && outcome.ok
                 && matches!(

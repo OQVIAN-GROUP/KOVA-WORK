@@ -572,7 +572,9 @@ fn handle_request(
             &json!({
                 "ok": true,
                 "service": "kova-daemon",
-                "version": env!("CARGO_PKG_VERSION")
+                "version": env!("CARGO_PKG_VERSION"),
+                "warmMcpSessions": crate::extensions::warm_mcp_pool_count(),
+                "openBreakers": crate::governor::open_breaker_ids().len(),
             })
             .to_string(),
         );

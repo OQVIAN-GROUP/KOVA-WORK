@@ -176,6 +176,7 @@ pub fn run() {
             governor::harness_breaker_status,
             governor::harness_breaker_record,
             governor::harness_breaker_reset,
+            governor::harness_breaker_reset_all,
             governor::harness_reflection_add,
             governor::harness_reflection_search,
             governor::harness_budget_check,

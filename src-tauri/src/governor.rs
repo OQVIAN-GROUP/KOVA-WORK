@@ -397,6 +397,16 @@ pub fn harness_breaker_record(
 }
 
 #[tauri::command]
+pub fn harness_breaker_reset_all(lock: State<'_, GovernorLock>) -> Result<usize, String> {
+    let _g = lock.0.lock().unwrap_or_else(|e| e.into_inner());
+    let _file_guard = breaker_file_lock();
+    let map = read_breakers()?;
+    let cleared = map.len();
+    write_breakers(&Default::default())?;
+    Ok(cleared)
+}
+
+#[tauri::command]
 pub fn harness_breaker_reset(
     lock: State<'_, GovernorLock>,
     agent_id: String,
