@@ -597,4 +597,38 @@ mod tests {
         assert_eq!(job_title.chars().count(), MAX_TITLE_CHARS);
         assert_eq!(job_body.chars().count(), 20_000);
     }
+
+    #[test]
+    fn priority_ordering_and_retry_exhaustion_work() {
+        let dir = std::env::temp_dir().join(format!("kova-jobq-prio-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let conn = open_jobs_db(&dir.join("jobs.db")).unwrap();
+
+        let low = enqueue_in_conn(&conn, "company", "low", "p", 50, 1, None).unwrap();
+        let hi1 = enqueue_in_conn(&conn, "company", "hi1", "p", 10, 1, None).unwrap();
+        let hi2 = enqueue_in_conn(&conn, "company", "hi2", "p", 10, 1, None).unwrap();
+
+        let c1 = claim_next_in_conn(&conn, "company", "a1").unwrap().unwrap();
+        assert_eq!(c1.id, hi1.id);
+        let c2 = claim_next_in_conn(&conn, "company", "a1").unwrap().unwrap();
+        assert_eq!(c2.id, hi2.id);
+        let c3 = claim_next_in_conn(&conn, "company", "a1").unwrap().unwrap();
+        assert_eq!(c3.id, low.id);
+
+        // First failure requeues (attempts=1 <= max_retries=1).
+        let f1 = fail_in_conn(&conn, "company", c1.id, "transient").unwrap();
+        assert_eq!(f1.status, "queued");
+        assert_eq!(f1.attempts, 1);
+
+        // Second claim + failure exhausts retries -> terminal failed.
+        let c1_retry = claim_next_in_conn(&conn, "company", "a2").unwrap().unwrap();
+        assert_eq!(c1_retry.id, hi1.id);
+        assert_eq!(c1_retry.attempts, 2);
+        let f2 = fail_in_conn(&conn, "company", c1_retry.id, "fatal").unwrap();
+        assert_eq!(f2.status, "failed");
+        assert_eq!(f2.last_error.as_deref(), Some("fatal"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
