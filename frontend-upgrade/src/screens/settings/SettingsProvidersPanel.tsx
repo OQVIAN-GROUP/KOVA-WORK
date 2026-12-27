@@ -136,6 +136,26 @@ export default function SettingsProvidersPanel() {
     }
   }
 
+  async function launchCliLogin(item: ProviderStatus) {
+    if (!available || busyId) return;
+    setBusyId(item.id);
+    setError('');
+    setNotice('');
+    try {
+      await invoke('providers_launch_cli_login', { id: item.id });
+      setNotice(`Launched sign-in for ${item.label}. Finish in your browser — KOVA will refresh when you return.`);
+      const onReturn = () => {
+        void loadProviders();
+        window.dispatchEvent(new CustomEvent(PROVIDERS_CHANGED_EVENT, { detail: { id: item.id } }));
+      };
+      window.addEventListener('focus', onReturn, { once: true });
+    } catch (reason) {
+      setError(String(reason));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   async function submitCustom(event: FormEvent) {
     event.preventDefault();
     if (!available || busyId) return;
@@ -208,6 +228,18 @@ export default function SettingsProvidersPanel() {
                 </div>
 
                 <div className="sp-row-control sp-control-inline">
+                  {available && item.loginCommand && (item.authMethod === 'subscription' || item.authMethod === 'oauth') && (
+                    <button
+                      type="button"
+                      className="sp-btn"
+                      disabled={busyId !== null || !item.cliInstalled}
+                      title={!item.cliInstalled ? `Install ${item.cliBin ?? 'CLI'} on PATH first` : `Launch ${item.loginCommand}`}
+                      onClick={() => void launchCliLogin(item)}
+                    >
+                      Sign in
+                    </button>
+                  )}
+
                   {item.loginCommand && (
                     <button
                       type="button"

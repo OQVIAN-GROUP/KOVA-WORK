@@ -1069,6 +1069,44 @@ pub async fn providers_test(app: tauri::AppHandle, id: String) -> Result<Provide
     crate::util::run_blocking(move || providers_test_blocking(app.state::<ProvidersLock>(), app.state::<SecretVaultLock>(), id)).await
 }
 
+pub(crate) fn allowlisted_cli_login_spec(provider_id: &str) -> Option<(&'static str, &'static [&'static str])> {
+    match provider_id {
+        "codex-sub" => Some(("codex", &["login"])),
+        "claude-sub" => Some(("claude", &["auth", "login"])),
+        "gemini-sub" => Some(("gemini", &[])),
+        "opencode-sub" => Some(("opencode", &["auth", "login"])),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+pub async fn providers_launch_cli_login(id: String) -> Result<Value, String> {
+    let clean_id = id.trim().to_string();
+    let (bin, args) = allowlisted_cli_login_spec(&clean_id)
+        .ok_or_else(|| "This provider does not support 1-click CLI login".to_string())?;
+    crate::util::run_blocking(move || {
+        if !cli_on_path(bin) {
+            return Err(format!(
+                "'{bin}' CLI is not installed on PATH. Install it first, then click Sign in."
+            ));
+        }
+        no_window(Command::new(bin))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("Failed to launch '{bin}' login: {e}"))?;
+        let command = format!("{bin} {}", args.join(" ")).trim().to_string();
+        Ok(json!({
+            "started": true,
+            "providerId": clean_id,
+            "command": command,
+        }))
+    })
+    .await
+}
+
 fn providers_test_blocking(
     lock: State<'_, ProvidersLock>,
     vault_lock: State<'_, SecretVaultLock>,
@@ -2668,5 +2706,16 @@ mod tests {
         ));
         assert!(!is_optional_global_catalog_skip(false, "Missing API key"));
         assert!(!is_optional_global_catalog_skip(false, "Token Harbor model list failed (401 Unauthorized)"));
+    }
+
+    #[test]
+    fn allowlisted_cli_login_spec_permits_only_known_subscription_providers() {
+        assert_eq!(allowlisted_cli_login_spec("codex-sub"), Some(("codex", &["login"][..])));
+        assert_eq!(allowlisted_cli_login_spec("claude-sub"), Some(("claude", &["auth", "login"][..])));
+        assert_eq!(allowlisted_cli_login_spec("gemini-sub"), Some(("gemini", &[][..])));
+        assert_eq!(allowlisted_cli_login_spec("opencode-sub"), Some(("opencode", &["auth", "login"][..])));
+        assert!(allowlisted_cli_login_spec("openai-api").is_none());
+        assert!(allowlisted_cli_login_spec("custom-evil").is_none());
+        assert!(allowlisted_cli_login_spec("").is_none());
     }
 }

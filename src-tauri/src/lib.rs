@@ -226,6 +226,7 @@ pub fn run() {
             providers::providers_upsert_custom,
             providers::providers_remove_custom,
             providers::providers_test,
+            providers::providers_launch_cli_login,
             providers::providers_fetch_models,
             providers::providers_fetch_catalog,
             agent_exec::agent_run_start,
