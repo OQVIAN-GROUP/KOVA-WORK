@@ -378,6 +378,100 @@ pub fn list_sessions(conn: &Connection, workspace_id: &str) -> Result<Vec<Sessio
     Ok(out)
 }
 
+pub fn rename_session(
+    conn: &Connection,
+    session_id: &str,
+    title: &str,
+) -> Result<SessionSummary, String> {
+    let clean: String = title
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(80)
+        .collect();
+    if clean.is_empty() {
+        return Err("Session title cannot be empty".into());
+    }
+    let now = now_epoch_ms();
+    let changed = conn
+        .execute(
+            "UPDATE agent_sessions SET title = ?1, updated_at_ms = ?2 WHERE id = ?3",
+            params![clean, now, session_id],
+        )
+        .map_err(|e| format!("Update failed: {e}"))?;
+    if changed == 0 {
+        return Err(format!("Unknown session: {session_id}"));
+    }
+    get_session(conn, session_id)
+}
+
+pub fn delete_session(conn: &Connection, session_id: &str) -> Result<bool, String> {
+    conn.execute(
+        "DELETE FROM agent_events WHERE session_id = ?1",
+        params![session_id],
+    )
+    .map_err(|e| format!("Delete events failed: {e}"))?;
+    let changed = conn
+        .execute(
+            "DELETE FROM agent_sessions WHERE id = ?1",
+            params![session_id],
+        )
+        .map_err(|e| format!("Delete session failed: {e}"))?;
+    Ok(changed > 0)
+}
+
+pub fn search_sessions(
+    conn: &Connection,
+    workspace_id: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<SessionSummary>, String> {
+    let ws = validate_ws(workspace_id)?;
+    let q = query.trim();
+    if q.is_empty() {
+        return list_sessions(conn, &ws);
+    }
+    let pattern = format!("%{}%", q.to_lowercase());
+    let cap = limit.clamp(1, 50) as i64;
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT s.id, s.workspace_id, s.title, s.repo_cwd, s.provider_id, s.model,
+                    s.head_seq, s.forked_from_session_id, s.forked_from_seq,
+                    s.created_at_ms, s.updated_at_ms
+             FROM agent_sessions s
+             LEFT JOIN agent_events e ON e.session_id = s.id
+             WHERE s.workspace_id = ?1
+               AND (LOWER(s.title) LIKE ?2 OR LOWER(e.payload_json) LIKE ?2)
+             ORDER BY s.updated_at_ms DESC
+             LIMIT ?3",
+        )
+        .map_err(|e| format!("Prepare failed: {e}"))?;
+    let rows = stmt
+        .query_map(params![ws, pattern, cap], |r| {
+            Ok(SessionSummary {
+                id: r.get(0)?,
+                workspace_id: r.get(1)?,
+                title: r.get(2)?,
+                repo_cwd: r.get(3)?,
+                provider_id: r.get(4)?,
+                model: r.get(5)?,
+                head_seq: r.get(6)?,
+                forked_from_session_id: r.get(7)?,
+                forked_from_seq: r.get(8)?,
+                created_at_ms: r.get(9)?,
+                updated_at_ms: r.get(10)?,
+            })
+        })
+        .map_err(|e| format!("Query failed: {e}"))?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item.map_err(|e| format!("Row decode failed: {e}"))?);
+    }
+    Ok(out)
+}
+
 pub fn list_events(conn: &Connection, session_id: &str) -> Result<Vec<SessionEvent>, String> {
     let mut stmt = conn
         .prepare(

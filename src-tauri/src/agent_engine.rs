@@ -11,8 +11,9 @@
 
 use crate::agent_exec::{parse_sse_data_line, ApiProtocol};
 use crate::agent_store::{
-    append_event, create_session, get_session, list_events, recall_memories_context, save_memory,
-    search_memories, AgentStoreState,
+    append_event, create_session, delete_session, get_session, list_events,
+    recall_memories_context, rename_session, save_memory, search_memories, search_sessions,
+    AgentStoreState, SessionSummary,
 };
 use crate::extensions::{
     build_session_extensions_context, build_skills_prompt_context, call_enabled_mcp_tool,
@@ -9058,6 +9059,116 @@ pub(crate) fn compact_engine_session_inner(
     }))
 }
 
+pub(crate) fn export_session_md_inner(
+    store: &AgentStoreState,
+    session_id: &str,
+) -> Result<String, String> {
+    let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
+    let sess = get_session(&conn, session_id)?;
+    let events = list_events(&conn, session_id)?;
+    let mut sections = vec![format!("# {}", sess.title.trim())];
+    for ev in events {
+        let Ok(val) = serde_json::from_str::<Value>(&ev.payload_json) else {
+            continue;
+        };
+        let text = val.get("text").and_then(Value::as_str).unwrap_or("").trim();
+        if text.is_empty() {
+            continue;
+        }
+        match ev.event_type.as_str() {
+            "user_prompt" => sections.push(format!("## User\n\n{text}")),
+            "user_steer" => sections.push(format!("## User (steer)\n\n{text}")),
+            "assistant_message" => sections.push(format!("## Assistant\n\n{text}")),
+            _ => {}
+        }
+    }
+    Ok(sections.join("\n\n---\n\n"))
+}
+
+#[tauri::command]
+pub fn engine_session_rename(
+    store: State<'_, AgentStoreState>,
+    session_id: String,
+    title: String,
+) -> Result<SessionSummary, String> {
+    let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
+    rename_session(&conn, &session_id, &title)
+}
+
+#[tauri::command]
+pub fn engine_session_delete(
+    store: State<'_, AgentStoreState>,
+    session_id: String,
+) -> Result<Value, String> {
+    let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
+    let deleted = delete_session(&conn, &session_id)?;
+    Ok(json!({ "deleted": deleted, "sessionId": session_id }))
+}
+
+#[tauri::command]
+pub fn engine_session_search(
+    store: State<'_, AgentStoreState>,
+    workspace_id: String,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<SessionSummary>, String> {
+    let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
+    search_sessions(&conn, &workspace_id, &query, limit.unwrap_or(20))
+}
+
+#[tauri::command]
+pub fn engine_session_export_md(
+    store: State<'_, AgentStoreState>,
+    session_id: String,
+) -> Result<String, String> {
+    export_session_md_inner(store.inner(), &session_id)
+}
+
+#[tauri::command]
+pub fn engine_bg_list() -> Result<Vec<Value>, String> {
+    let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
+    prune_expired_bg_procs(&mut map);
+    let mut out = Vec::new();
+    for (id, proc) in map.iter_mut() {
+        let status = match proc.child.try_wait() {
+            Ok(None) => "running".to_string(),
+            Ok(Some(st)) => format!("exited({})", st.code().unwrap_or(-1)),
+            Err(e) => format!("error({e})"),
+        };
+        let last_line = proc
+            .logs
+            .lock()
+            .ok()
+            .and_then(|b| {
+                String::from_utf8_lossy(&b)
+                    .lines()
+                    .last()
+                    .map(str::to_string)
+            })
+            .unwrap_or_default();
+        out.push(json!({
+            "id": id,
+            "status": status,
+            "uptimeSecs": proc.started_at.elapsed().as_secs(),
+            "lastLine": cap_utf8(&last_line, 240),
+        }));
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn engine_bg_stop_all() -> Result<Value, String> {
+    let drained: Vec<_> = {
+        let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
+        map.drain().collect()
+    };
+    let count = drained.len();
+    for (_, mut p) in drained {
+        crate::governor::kill_process_tree(&mut p.child);
+    }
+    Ok(json!({ "stopped": count }))
+}
+
 #[tauri::command]
 pub fn engine_session_compact(
     store: State<'_, AgentStoreState>,
@@ -12017,6 +12128,38 @@ mod tests {
         let lines: Vec<&str> = out.output.lines().collect();
         assert_eq!(lines[0], "b.txt", "{lines:?}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_crud_search_and_markdown_export_work() {
+        let db = std::env::temp_dir().join(format!(
+            "kova_sess_crud_test_{}.sqlite",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = AgentStoreState::open(&db).unwrap();
+        let conn = store.0.lock().unwrap();
+        let sess = create_session(&conn, "company", "Initial", ".", "kilocode-api", "kilo-auto/free").unwrap();
+        append_event(&conn, &sess.id, "user_prompt", &json!({ "text": "fix jwt bug" }).to_string()).unwrap();
+        append_event(&conn, &sess.id, "user_steer", &json!({ "text": "use rs256" }).to_string()).unwrap();
+        append_event(&conn, &sess.id, "assistant_message", &json!({ "text": "done" }).to_string()).unwrap();
+        let renamed = rename_session(&conn, &sess.id, "Auth Fix").unwrap();
+        assert_eq!(renamed.title, "Auth Fix");
+        let hits = search_sessions(&conn, "company", "RS256", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, sess.id);
+        drop(conn);
+        let md = export_session_md_inner(&store, &sess.id).unwrap();
+        assert!(md.starts_with("# Auth Fix"), "{md}");
+        assert!(md.contains("## User\n\nfix jwt bug"), "{md}");
+        assert!(md.contains("## User (steer)\n\nuse rs256"), "{md}");
+        assert!(md.contains("## Assistant\n\ndone"), "{md}");
+        let conn = store.0.lock().unwrap();
+        assert!(delete_session(&conn, &sess.id).unwrap());
+        assert!(!delete_session(&conn, &sess.id).unwrap());
+        let _ = fs::remove_file(&db);
 
         // Returns None when all candidates are excluded or missing keys.
         let none_open = choose_fallback_provider(
