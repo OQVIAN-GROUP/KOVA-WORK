@@ -15,7 +15,6 @@ use crate::util::{hive_root, read_json_capped, write_json_atomic, no_window};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -1142,11 +1141,39 @@ const MAX_MODELS_PER_PROVIDER: usize = 1000;
 const MAX_MODELS_TOTAL: usize = 4000;
 const MODELS_FETCH_TIMEOUT_SECS: u64 = 20;
 
-fn escape_curl_cfg_val(raw: &str) -> Result<String, String> {
-    if raw.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
-        return Err("Header or URL contains invalid control characters".into());
+fn is_public_model_catalog_provider(provider_id: &str) -> bool {
+    matches!(
+        provider_id.to_ascii_lowercase().as_str(),
+        "openrouter-api" | "kilocode-api"
+    )
+}
+
+fn models_http_client(is_loopback_http: bool) -> Result<&'static reqwest::blocking::Client, String> {
+    static CLIENT_REMOTE: std::sync::OnceLock<reqwest::blocking::Client> =
+        std::sync::OnceLock::new();
+    static CLIENT_LOOPBACK: std::sync::OnceLock<reqwest::blocking::Client> =
+        std::sync::OnceLock::new();
+    let slot = if is_loopback_http {
+        &CLIENT_LOOPBACK
+    } else {
+        &CLIENT_REMOTE
+    };
+    if let Some(c) = slot.get() {
+        return Ok(c);
     }
-    Ok(raw.replace('\\', "\\\\").replace('"', "\\\""))
+    let mut builder = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(MODELS_FETCH_TIMEOUT_SECS))
+        .redirect(reqwest::redirect::Policy::none())
+        .pool_max_idle_per_host(4);
+    if is_loopback_http {
+        builder = builder.no_proxy();
+    }
+    let client = builder
+        .build()
+        .map_err(|e| format!("Failed initializing models HTTP client: {e}"))?;
+    let _ = slot.set(client);
+    Ok(slot.get().expect("client initialized"))
 }
 
 fn is_zero_price(val: Option<&Value>) -> bool {
@@ -1249,14 +1276,20 @@ fn parse_models_response(
                 .to_string();
             let pricing = entry.get("pricing");
             let price_free = pricing
-                .map(|p| is_zero_price(p.get("prompt")) && is_zero_price(p.get("completion")))
+                .map(|p| {
+                    (is_zero_price(p.get("prompt")) && is_zero_price(p.get("completion")))
+                        || (is_zero_price(p.get("input")) && is_zero_price(p.get("output")))
+                })
                 .unwrap_or(false);
-            let free = provider_id == "ollama-local"
+            let flag_free = entry.get("free").and_then(Value::as_bool) == Some(true)
+                || entry.get("is_free").and_then(Value::as_bool) == Some(true);
+            let free = matches!(provider_id, "ollama-local" | "lmstudio-local")
                 || price_free
+                || flag_free
                 || id.ends_with(":free")
                 || id.contains("/free")
                 || id.ends_with("-free")
-                || name.to_ascii_lowercase().contains("(free)");
+                || name.to_ascii_lowercase().contains("free");
             items.push(RemoteModelItem {
                 provider_id: provider_id.to_string(),
                 provider_label: provider_label.to_string(),
@@ -1296,57 +1329,34 @@ fn fetch_models_for_provider(cfg: &ProviderConfig, secret: Option<&str>) -> Resu
     let is_loopback_http = base.starts_with("http://");
     let key_lower = cfg.id.to_ascii_lowercase();
     let url = models_url_for_provider(&cfg.id, &base);
-
-    let mut cfg_txt = String::new();
-    cfg_txt.push_str("silent\nshow-error\nfail\n");
-    cfg_txt.push_str(&format!("max-time = {MODELS_FETCH_TIMEOUT_SECS}\n"));
-    cfg_txt.push_str("max-redirs = 0\n");
-    if is_loopback_http {
-        cfg_txt.push_str("proto = \"=http\"\nnoproxy = \"127.0.0.1,localhost,::1\"\n");
-    } else {
-        cfg_txt.push_str("proto = \"=https\"\ntlsv1.2\n");
-    }
-    cfg_txt.push_str("header = \"Accept: application/json\"\n");
+    let client = models_http_client(is_loopback_http)?;
+    let mut req = client.get(&url).header("Accept", "application/json");
 
     if matches!(key_lower.as_str(), "anthropic" | "anthropic-api") {
         let key = secret.filter(|s| !s.is_empty()).ok_or("Missing Anthropic key")?;
-        cfg_txt.push_str(&format!("header = \"x-api-key: {}\"\n", escape_curl_cfg_val(key)?));
-        cfg_txt.push_str("header = \"anthropic-version: 2023-06-01\"\n");
+        req = req
+            .header("x-api-key", key)
+            .header("anthropic-version", "2023-06-01");
     } else if matches!(key_lower.as_str(), "gemini" | "gemini-api" | "google") {
         let key = secret.filter(|s| !s.is_empty()).ok_or("Missing Gemini key")?;
-        cfg_txt.push_str(&format!("header = \"x-goog-api-key: {}\"\n", escape_curl_cfg_val(key)?));
+        req = req.header("x-goog-api-key", key);
     } else if let Some(key) = secret.filter(|s| !s.is_empty()) {
-        cfg_txt.push_str(&format!("header = \"Authorization: Bearer {}\"\n", escape_curl_cfg_val(key)?));
-    } else if !is_loopback_http {
+        req = req.header("Authorization", format!("Bearer {key}"));
+    } else if !is_loopback_http && !is_public_model_catalog_provider(&cfg.id) {
         return Err("Missing API key".into());
     }
-    cfg_txt.push_str(&format!("url = \"{}\"\n", escape_curl_cfg_val(&url)?));
 
-    let mut child = no_window(Command::new("curl"))
-        .args(["--config", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed invoking curl: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(cfg_txt.as_bytes())
-            .map_err(|e| format!("Failed writing curl config: {e}"))?;
+    let resp = req.send().map_err(|e| {
+        let msg = format!("Model fetch failed: {e}");
+        secret.map(|s| msg.replace(s, "[REDACTED]")).unwrap_or(msg)
+    })?;
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("HTTP model list failed ({status})"));
     }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("Model fetch failed: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let scrubbed = secret.map(|s| err.replace(s, "[REDACTED]")).unwrap_or(err);
-        return Err(if scrubbed.is_empty() {
-            format!("HTTP model list failed (exit {})", out.status.code().unwrap_or(-1))
-        } else {
-            scrubbed
-        });
-    }
-    let body = String::from_utf8_lossy(&out.stdout);
+    let body = resp
+        .text()
+        .map_err(|e| format!("Failed reading models body: {e}"))?;
     parse_models_response(&cfg.id, &cfg.label, &body)
 }
 
@@ -1379,7 +1389,10 @@ fn providers_fetch_models_blocking(
             .into_iter()
             .filter_map(|cfg| {
                 let sec = resolve_provider_secret(&cfg);
-                if cfg.auth_method == AuthMethod::Local || sec.is_some() {
+                if cfg.auth_method == AuthMethod::Local
+                    || sec.is_some()
+                    || is_public_model_catalog_provider(&cfg.id)
+                {
                     Some((cfg, sec))
                 } else {
                     None
@@ -1561,6 +1574,33 @@ mod tests {
         let big_list = parse_models_response("openrouter-api", "OpenRouter API", &big_body).unwrap();
         assert_eq!(big_list.len(), MAX_MODELS_PER_PROVIDER);
         assert!(big_list[0].free && big_list[0].id == "vendor/late-free:free");
+    }
+
+    #[test]
+    fn parse_models_response_detects_free_models_across_pricing_and_flag_shapes() {
+        let body = r#"{
+            "data": [
+                {"id":"paid/a","name":"Paid A","pricing":{"prompt":"0.01","completion":"0.02"}},
+                {"id":"free/by-io","name":"Zero IO","pricing":{"input":0,"output":0}},
+                {"id":"free/by-flag","name":"Flagged","is_free":true},
+                {"id":"vendor/model:free","name":"Tagged Free"},
+                {"id":"vendor/free/m1","name":"Slash Free"}
+            ]
+        }"#;
+        let list = parse_models_response("openrouter-api", "OpenRouter", body).unwrap();
+        assert_eq!(list.iter().filter(|m| m.free).count(), 4);
+        assert!(!list.last().unwrap().free);
+        assert_eq!(list.last().unwrap().id, "paid/a");
+
+        let lm = parse_models_response("lmstudio-local", "LM Studio", r#"{"data":[{"id":"qwen"}]}"#).unwrap();
+        assert!(lm[0].free);
+    }
+
+    #[test]
+    fn public_catalog_providers_include_openrouter_and_kilocode() {
+        assert!(is_public_model_catalog_provider("openrouter-api"));
+        assert!(is_public_model_catalog_provider("kilocode-api"));
+        assert!(!is_public_model_catalog_provider("openai-api"));
     }
 
     #[test]

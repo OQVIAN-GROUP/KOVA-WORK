@@ -135,6 +135,9 @@ const BASE_SOURCES: PromptBarSource[] = [
 ];
 
 const ENGINE_CATALOG_MODELS: PromptBarModel[] = [
+  { key: 'claude-sub', name: 'Claude Code (Subscription)', group: 'Subscriptions', tier: 'CLI' },
+  { key: 'codex-sub', name: 'Codex (Subscription)', group: 'Subscriptions', tier: 'CLI' },
+  { key: 'gemini-sub', name: 'Gemini CLI (Subscription)', group: 'Subscriptions', tier: 'CLI' },
   { key: 'openrouter-api::anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', group: 'OpenRouter', tier: 'Medium' },
   { key: 'openrouter-api::openai/gpt-4.1', name: 'GPT-4.1', group: 'OpenRouter', tier: 'Medium' },
   { key: 'openrouter-api::deepseek/deepseek-chat', name: 'DeepSeek V3', group: 'OpenRouter', tier: 'Low' },

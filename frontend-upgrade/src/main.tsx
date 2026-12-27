@@ -180,7 +180,9 @@ function App() {
     setSavedModel(next);
     saveLastModel(next);
   }
-  const [homeRunMode,setHomeRunMode] = useState<'engine'|'cli'>('engine');
+  const [homeRunMode,setHomeRunMode] = useState<'engine'|'cli'>(() => (
+    ['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(savedModel.modelKey) ? 'cli' : 'engine'
+  ));
   const [homePermissionMode,setHomePermissionMode] = useState<'manual'|'ask'|'accept_edits'|'bypass'>('ask');
   const [workbenchOpen,setWorkbenchOpen] = useState(false);
   const [workbenchView,setWorkbenchView] = useState<WorkbenchView>('launcher');
@@ -854,7 +856,12 @@ function App() {
           onNavigate={navigateSection}
           onHideBot={()=>changeBot(false)}
           onModelChange={setHomeModel}
-          onProviderChange={setHomeProviderId}
+          onProviderChange={id => {
+            setHomeProviderId(id);
+            if (['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(id)) {
+              setHomeRunMode('cli');
+            }
+          }}
           defaultModelKey={savedModel.modelKey}
           savedModel={savedModel}
           onPersistModel={persistLastModel}
@@ -865,6 +872,7 @@ function App() {
           onExternalStop={() => setHomeStopSignal(s => s + 1)}
           capabilities={capabilities}
           onEngineSelect={(id, model, label) => {
+            setHomeRunMode('engine');
             setHomeEngineProviderId(id);
             if (model) setHomeEngineModel(model);
             setHomeModel(label);

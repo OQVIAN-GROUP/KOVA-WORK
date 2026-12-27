@@ -382,6 +382,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
         || (m.group ?? '').toLowerCase().includes(q)
         || (m.tag ?? '').toLowerCase().includes(q)
         || (m.tier ?? '').toLowerCase().includes(q)
+        || (Boolean(m.free) && 'free'.includes(q))
         || (m.execution === 'direct' ? 'direct completion no tools' : 'coding tools').includes(q)
         || m.key.toLowerCase().includes(q)
       );
