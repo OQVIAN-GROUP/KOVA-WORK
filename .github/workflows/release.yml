@@ -15,10 +15,10 @@ jobs:
       matrix:
         include:
           - platform: ubuntu-22.04
-            args: ''
+            args: '--bundles appimage'
             artifact: kova-agent-linux
           - platform: windows-latest
-            args: ''
+            args: '--bundles nsis'
             artifact: kova-agent-windows
 
     runs-on: ${{ matrix.platform }}
@@ -27,6 +27,7 @@ jobs:
 
       - name: Verify tag matches app version
         if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
         run: |
           set -euo pipefail
           tag_version="${GITHUB_REF_NAME#v}"
@@ -79,9 +80,6 @@ jobs:
           path: |
             src-tauri/target/release/bundle/**/*.AppImage
             !src-tauri/target/release/bundle/**/linuxdeploy*
-            src-tauri/target/release/bundle/**/*.deb
-            src-tauri/target/release/bundle/**/*.rpm
-            src-tauri/target/release/bundle/**/*.msi
             src-tauri/target/release/bundle/**/*.exe
           if-no-files-found: error
 
