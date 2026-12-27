@@ -1,0 +1,142 @@
+{
+  "issue": 296,
+  "startedAt": "2026-12-27T09:35:53.971Z",
+  "cdpPort": 9354,
+  "mockBaseUrl": "http://127.0.0.1:48199",
+  "chrome": "Edg/159.0.4402.78",
+  "extensionId": "hgfmnjkgdppiibjbjeahlakfcchnigdb",
+  "checks": {
+    "load": {
+      "loadInfo": {
+        "id": "hgfmnjkgdppiibjbjeahlakfcchnigdb",
+        "name": "KOVA WORK Companion",
+        "version": "0.2.0",
+        "state": "ENABLED",
+        "manifestErrors": [],
+        "runtimeErrors": [],
+        "disableReasons": {
+          "blockedByPolicy": false,
+          "corruptInstall": false,
+          "custodianApprovalRequired": false,
+          "disabledByAnotherExtension": false,
+          "parentDisabledPermissions": false,
+          "publishedInStoreRequired": false,
+          "reloading": false,
+          "suspiciousInstall": false,
+          "unsupportedDeveloperExtension": false,
+          "unsupportedManifestVersion": false,
+          "updateRequired": false
+        },
+        "installWarnings": [],
+        "permissions": {
+          "runtimeHostPermissions": {
+            "hasAllHosts": false,
+            "hostAccess": "ON_ALL_SITES",
+            "hosts": [
+              {
+                "granted": true,
+                "host": "http://127.0.0.1/*"
+              }
+            ]
+          },
+          "simplePermissions": [
+            {
+              "message": "Read your browsing history",
+              "submessages": []
+            }
+          ]
+        },
+        "hostPermissions": []
+      },
+      "enabled": true,
+      "zeroManifestErrors": true,
+      "zeroRuntimeErrors": true,
+      "pass": true
+    },
+    "defaults": {
+      "storageLocal": {},
+      "liveControlDefaultOff": true,
+      "storageSession": {
+        "pollStatus": {
+          "state": "idle",
+          "updatedAt": 1798364152634
+        }
+      },
+      "sidepanelUi": {
+        "liveToggleChecked": false,
+        "daemonUrl": "http://127.0.0.1:48129",
+        "tokenValue": "",
+        "status": "Live"
+      },
+      "sidepanelLiveToggleUnchecked": true,
+      "sidepanelDefaultDaemonUrl": true,
+      "pass": true
+    },
+    "noPollWithoutLiveControl": {
+      "observationMs": 4000,
+      "pollRequests": 0,
+      "pass": true
+    },
+    "auth401Pause": {
+      "observationMs": 9000,
+      "pollRequestsIn9s": 1,
+      "pollTimestamps": [
+        1798364161527
+      ],
+      "pollStatus": {
+        "message": "Polling paused (HTTP 401). Update bearer token or settings to resume.",
+        "state": "paused_auth",
+        "status": 401,
+        "updatedAt": 1798364161529
+      },
+      "lastError": {
+        "at": 1798364161530,
+        "message": "Polling paused (HTTP 401). Update bearer token or settings to resume."
+      },
+      "lastErrorSet": true,
+      "pausedAuth": true,
+      "noRetryStorm": true,
+      "pass": true
+    },
+    "domAction": {
+      "missResponse": {
+        "ok": false,
+        "result": {
+          "error": "No element matches #does-not-exist",
+          "ok": false
+        },
+        "error": "No element matches #does-not-exist"
+      },
+      "missOkFalse": true,
+      "positiveClick": {
+        "ok": true,
+        "result": {
+          "ok": true,
+          "tag": "button"
+        },
+        "error": null
+      },
+      "positiveClickCount": 1,
+      "positiveFill": {
+        "ok": true,
+        "result": {
+          "ok": true
+        },
+        "error": null
+      },
+      "positiveFillValue": "kova-smoke",
+      "pass": true
+    }
+  },
+  "summary": {
+    "load": true,
+    "defaults": true,
+    "noPollWithoutLiveControl": true,
+    "auth401Pause": true,
+    "domAction": true,
+    "checksPassed": 5,
+    "checksTotal": 5
+  },
+  "result": "PASS",
+  "finishedAt": "2026-12-27T09:36:11.890Z"
+}
