@@ -2043,6 +2043,7 @@ pub fn index_repo_symbols(
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
 
@@ -2441,7 +2442,6 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
-
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
