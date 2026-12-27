@@ -8390,7 +8390,8 @@ pub(crate) fn start_engine_run_inner(
     }
     if tool_tier != ToolTier::None {
         let profile = resolve_model_harness_profile(&provider, &model);
-        system_parts.push(format!("Model guidance: {}", profile.prompt_hint));
+        let cap = effective_turn_tool_cap(&profile, MAX_TOOL_CALLS_PER_TURN);
+        system_parts.push(format!("Model guidance (max {cap} tools/turn): {}", profile.prompt_hint));
         let global_kova_dir = dirs::home_dir().map(|h| h.join(".kova"));
         let (user_md, project_md) =
             load_instruction_md_context(&trusted_repo, global_kova_dir.as_deref(), 6144);
@@ -9088,7 +9089,7 @@ pub(crate) fn start_engine_run_inner(
                 }
                 Err(e) => {
                     g.status = EngineRunStatus::Failed;
-                    g.error = Some(e);
+                    g.error = Some(format_provider_error_with_hint(&e));
                     g.done = true;
                     g.fallback_from = active_fallback_from;
                     g.max_tokens_budget = MAX_RUN_TOTAL_TOKENS;
@@ -10044,6 +10045,10 @@ pub fn resolve_model_harness_profile(provider: &str, model: &str) -> ModelHarnes
     }
 }
 
+pub(crate) fn effective_turn_tool_cap(profile: &ModelHarnessProfile, hard_cap: usize) -> usize {
+    profile.max_tools_per_turn.clamp(1, hard_cap.max(1))
+}
+
 #[tauri::command]
 pub fn engine_model_profile(
     provider: String,
@@ -10138,7 +10143,6 @@ pub async fn engine_repo_git_summary(repo_cwd: String) -> Result<Value, String> 
     crate::util::run_blocking(move || repo_git_summary_inner(&p)).await
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn classify_provider_error_hint(raw_err: &str) -> Option<&'static str> {
     let e = raw_err.to_ascii_lowercase();
     if e.contains("401") || e.contains("unauthorized") || e.contains("invalid api key") {
@@ -10160,6 +10164,16 @@ pub(crate) fn classify_provider_error_hint(raw_err: &str) -> Option<&'static str
         Some("Provider is temporarily overloaded; retry shortly or switch models.")
     } else {
         None
+    }
+}
+
+pub(crate) fn format_provider_error_with_hint(raw_err: &str) -> String {
+    if raw_err.contains("\nHint:") {
+        return raw_err.to_string();
+    }
+    match classify_provider_error_hint(raw_err) {
+        Some(hint) => format!("{raw_err}\nHint: {hint}"),
+        None => raw_err.to_string(),
     }
 }
 
@@ -13814,5 +13828,22 @@ mod tests {
         assert!(classify_provider_error_hint("HTTP 429 rate limit exceeded").unwrap().contains("rate limit"));
         assert!(classify_provider_error_hint("HTTP 529 overloaded").unwrap().contains("overloaded"));
         assert!(classify_provider_error_hint("some unrelated error").is_none());
+    }
+
+    #[test]
+    fn format_provider_error_with_hint_appends_once() {
+        let once = format_provider_error_with_hint("HTTP 429 rate limit exceeded");
+        assert!(once.contains("\nHint:"));
+        let twice = format_provider_error_with_hint(&once);
+        assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn effective_turn_tool_cap_respects_profile_and_hard_limit() {
+        let ow = resolve_model_harness_profile("kilocode-api", "qwen/qwen3-coder:free");
+        let claude = resolve_model_harness_profile("anthropic-api", "claude-sonnet-4-5");
+        assert_eq!(effective_turn_tool_cap(&ow, 64), 4);
+        assert_eq!(effective_turn_tool_cap(&claude, 64), 8);
+        assert_eq!(effective_turn_tool_cap(&claude, 3), 3);
     }
 }
