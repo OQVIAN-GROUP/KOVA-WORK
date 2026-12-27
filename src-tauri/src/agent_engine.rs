@@ -21,7 +21,7 @@ use crate::extensions::{
 use crate::governor::{
     add_reflection_internal, harness_budget_check, open_breaker_ids, record_breaker_internal,
     release_breaker_probe, run_command_captured_with_timeout, try_acquire_breaker_slot,
-    evaluate_intent_contract, load_intent_policy_internal, wrap_command_in_sandbox, IntentContract, PolicyVerdict,
+    evaluate_intent_contract, wrap_command_in_sandbox, IntentContract, PolicyVerdict,
 };
 use crate::harness::{read_trusted_repos, resolve_trusted_repo_with_list, HarnessLock};
 use crate::lsp_diag::run_lsp_diagnostics_with_trusted;
@@ -3391,7 +3391,7 @@ pub(crate) fn execute_tool_with_runtime(
             #[cfg(test)]
             let sandbox_enabled = env_sandbox;
             #[cfg(not(test))]
-            let sandbox_enabled = env_sandbox || load_intent_policy_internal().sandbox_enabled;
+            let sandbox_enabled = env_sandbox || crate::governor::load_intent_policy_internal().sandbox_enabled;
             let mut cmd = wrap_command_in_sandbox(bin.trim(), &args, repo_root, sandbox_enabled);
             let out = run_command_captured_with_timeout(
                 &mut cmd,
@@ -5668,7 +5668,7 @@ where
         ..IntentContract::default()
     };
     #[cfg(not(test))]
-    let intent_contract = load_intent_policy_internal().to_contract(prompt.to_string());
+    let intent_contract = crate::governor::load_intent_policy_internal().to_contract(prompt.to_string());
     let mut file_writes_count: usize = 0;
     let mut auto_checkpoint_taken = false;
     let mut file_hash_history: HashMap<String, Vec<String>> = HashMap::new();

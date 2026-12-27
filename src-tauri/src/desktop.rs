@@ -201,7 +201,7 @@ fn desktop_control_status_blocking(id: String) -> Result<DesktopToolStatus, Stri
 
     if id == "deskdive" {
         if let Some(ref exe) = found {
-            match Command::new(exe).args(["doctor", "--json"]).output() {
+            match crate::util::no_window(Command::new(exe)).args(["doctor", "--json"]).output() {
                 Ok(out) => {
                     let exit_ok = out.status.success();
                     let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();
