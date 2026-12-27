@@ -60,7 +60,7 @@ const MAX_DYNAMIC_MCP_TOOLS: usize = 24;
 /// run well past the old fixed 90s deadline.
 const HTTP_STREAM_MAX_SECS: u64 = 3600;
 /// Seconds with transfer speed under 1 byte/s before curl aborts a stream.
-const HTTP_STREAM_IDLE_SECS: u64 = 20;
+const HTTP_STREAM_IDLE_SECS: u64 = 45;
 const MAX_IDENTICAL_TOOL_CALLS: usize = 3;
 const MAX_CONSECUTIVE_TOOL_FAILURES: usize = 3;
 const MAX_TOOL_CALLS_PER_TURN: usize = 64;
@@ -1310,6 +1310,67 @@ fn compact_messages_to_budget(protocol: ApiProtocol, messages: &mut [Value], max
                         *c = Value::String(marker.to_string());
                         changed = true;
                     }
+                }
+            }
+        }
+        if changed {
+            let after = msg.to_string().len();
+            total_bytes = total_bytes.saturating_sub(before).saturating_add(after);
+        }
+    }
+    if total_bytes <= max_bytes || end <= 1 {
+        return;
+    }
+    // Stage 2: shrink long older chat text (never messages[0] or the tail).
+    let shrink = |s: &str| -> Option<String> {
+        if s.len() > 240 {
+            Some(format!("{}\n…[compacted earlier message]", cap_utf8(s, 160)))
+        } else {
+            None
+        }
+    };
+    for msg in messages.iter_mut().take(end).skip(1) {
+        if total_bytes <= max_bytes {
+            break;
+        }
+        let before = msg.to_string().len();
+        let mut changed = false;
+        match protocol {
+            ApiProtocol::Gemini => {
+                if let Some(parts) = msg.get_mut("parts").and_then(Value::as_array_mut) {
+                    for part in parts {
+                        if let Some(n) = part.get("text").and_then(Value::as_str).and_then(shrink) {
+                            part["text"] = Value::String(n);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+            _ => {
+                if msg.get("role").and_then(Value::as_str) == Some("tool") {
+                    continue;
+                }
+                match msg.get("content").cloned() {
+                    Some(Value::String(s)) => {
+                        if let Some(n) = shrink(&s) {
+                            msg["content"] = Value::String(n);
+                            changed = true;
+                        }
+                    }
+                    Some(Value::Array(_)) if protocol == ApiProtocol::Anthropic => {
+                        if let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) {
+                            for b in blocks {
+                                if b.get("type").and_then(Value::as_str) != Some("text") {
+                                    continue;
+                                }
+                                if let Some(n) = b.get("text").and_then(Value::as_str).and_then(shrink) {
+                                    b["text"] = Value::String(n);
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -4422,6 +4483,47 @@ fn openai_effort<'a>(provider: &str, model: &str, effort: Option<&'a str>) -> Op
     })
 }
 
+fn build_anthropic_cached_system(system_prompt: &str) -> Value {
+    json!([{ "type": "text", "text": system_prompt, "cache_control": { "type": "ephemeral" } }])
+}
+
+fn apply_anthropic_tool_cache(tools: &mut Value) {
+    if let Some(last) = tools.as_array_mut().and_then(|a| a.last_mut()) {
+        if let Some(obj) = last.as_object_mut() {
+            obj.insert("cache_control".into(), json!({ "type": "ephemeral" }));
+        }
+    }
+}
+
+fn apply_anthropic_message_cache(messages: &[Value]) -> Vec<Value> {
+    let mut out = messages.to_vec();
+    let Some(msg) = out
+        .iter_mut()
+        .rev()
+        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+    else {
+        return out;
+    };
+    let content = msg.get("content").cloned();
+    match content {
+        Some(Value::String(s)) => {
+            msg["content"] = json!([{ "type": "text", "text": s, "cache_control": { "type": "ephemeral" } }]);
+        }
+        Some(Value::Array(_)) => {
+            if let Some(last) = msg
+                .get_mut("content")
+                .and_then(Value::as_array_mut)
+                .and_then(|a| a.last_mut())
+                .and_then(Value::as_object_mut)
+            {
+                last.insert("cache_control".into(), json!({ "type": "ephemeral" }));
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dispatch_turn_http(
     protocol: ApiProtocol,
@@ -4519,8 +4621,8 @@ fn dispatch_turn_http(
                 "model": model,
                 "max_tokens": 32768,
                 "stream": true,
-                "system": system_prompt,
-                "messages": messages
+                "system": build_anthropic_cached_system(system_prompt),
+                "messages": apply_anthropic_message_cache(messages)
             });
             if provider_label == "anthropic-api"
                 && matches!(model, "claude-sonnet-4-6" | "claude-opus-4-6")
@@ -4532,7 +4634,9 @@ fn dispatch_turn_http(
                 }
             }
             if tool_tier != ToolTier::None {
-                payload["tools"] = tool_definitions_anthropic_for_tier(dynamic_mcp, tool_tier);
+                let mut tools = tool_definitions_anthropic_for_tier(dynamic_mcp, tool_tier);
+                apply_anthropic_tool_cache(&mut tools);
+                payload["tools"] = tools;
             }
             (format!("{base}/messages"), payload.to_string())
         }
@@ -4858,6 +4962,75 @@ where
         return Some((provider, model_hint));
     }
     None
+}
+
+const MAX_TRANSIENT_TURN_RETRIES: usize = 2;
+
+fn is_context_length_error(err: &str) -> bool {
+    let l = err.to_ascii_lowercase();
+    [
+        "context_length_exceeded",
+        "maximum context length",
+        "prompt is too long",
+        "too many tokens",
+        "context window",
+        "request too large",
+        "http 413",
+    ]
+    .iter()
+    .any(|p| l.contains(p))
+}
+
+fn is_transient_turn_retryable(err: &str) -> bool {
+    let l = err.to_ascii_lowercase();
+    if l.contains("run cancelled") {
+        return false;
+    }
+    is_retryable_fallback_error(err)
+        || l.contains("stream stalled")
+        || l.contains("connection reset")
+        || l.contains("broken pipe")
+        || l.contains("unexpected eof")
+}
+
+fn sleep_cancellable(duration: Duration, cancelled: &AtomicBool) -> bool {
+    let end = Instant::now() + duration;
+    while Instant::now() < end {
+        if cancelled.load(Ordering::Relaxed) {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(50).min(end.saturating_duration_since(Instant::now())));
+    }
+    !cancelled.load(Ordering::Relaxed)
+}
+
+fn normalize_tool_call_args(tool_name: &str, args: &mut Value) {
+    let Some(map) = args.as_object_mut() else {
+        return;
+    };
+    let mut alias = |target: &str, keys: &[&str]| {
+        if map.contains_key(target) {
+            return;
+        }
+        for k in keys {
+            if let Some(v) = map.get(*k).filter(|v| v.is_string()).cloned() {
+                map.remove(*k);
+                map.insert(target.to_string(), v);
+                return;
+            }
+        }
+    };
+    match tool_name {
+        "read_file" | "write_file" | "edit_file" | "list_dir" | "create_dir" | "delete_file" => {
+            alias("path", &["file_path", "filepath", "file", "dir", "directory"]);
+            if tool_name == "write_file" {
+                alias("content", &["text", "contents"]);
+            }
+        }
+        "run_command" => alias("command", &["cmd"]),
+        "search_text" => alias("query", &["pattern", "regex", "text"]),
+        _ => {}
+    }
 }
 
 fn is_retryable_fallback_error(err: &str) -> bool {
@@ -5514,7 +5687,41 @@ where
 
         compact_messages_to_budget(protocol, &mut messages, MAX_MESSAGES_CONTEXT_BYTES);
 
-        let resp = call_model(&messages)?;
+        let mut resp = {
+            let mut transient_retries = 0usize;
+            let mut context_compacted_retry = false;
+            loop {
+                match call_model(&messages) {
+                    Ok(r) => break r,
+                    Err(err) => {
+                        if !context_compacted_retry && is_context_length_error(&err) {
+                            context_compacted_retry = true;
+                            let target = (messages_byte_size(&messages) / 2).max(8192);
+                            compact_messages_to_budget(protocol, &mut messages, target);
+                            continue;
+                        }
+                        if transient_retries < MAX_TRANSIENT_TURN_RETRIES
+                            && is_transient_turn_retryable(&err)
+                            && !cancelled.load(Ordering::Relaxed)
+                        {
+                            transient_retries += 1;
+                            #[cfg(test)]
+                            let delay = Duration::from_millis(5);
+                            #[cfg(not(test))]
+                            let delay = Duration::from_millis(1000 * (1u64 << (transient_retries - 1)));
+                            if !sleep_cancellable(delay, cancelled) {
+                                return Err("Run cancelled".into());
+                            }
+                            continue;
+                        }
+                        return Err(err);
+                    }
+                }
+            }
+        };
+        for tc in resp.tool_calls.iter_mut() {
+            normalize_tool_call_args(&tc.name, &mut tc.args);
+        }
         completed_turns = turn;
         total_in = total_in.saturating_add(resp.input_tokens);
         total_out = total_out.saturating_add(resp.output_tokens);
@@ -5735,6 +5942,7 @@ where
                 tc.name.clone(),
                 sha256_hex(canonical_args_string(&tc.args).as_bytes()),
             );
+            let mut repeat_notice = false;
             if tc.name != "read_file" {
                 let repeats = identical_call_counts.entry(call_sig.clone()).or_insert(0);
                 *repeats += 1;
@@ -5744,6 +5952,7 @@ where
                         tc.name
                     ));
                 }
+                repeat_notice = *repeats == MAX_IDENTICAL_TOOL_CALLS - 1;
             }
 
             let is_file_edit = matches!(tc.name.as_str(), "write_file" | "edit_file");
@@ -5813,6 +6022,9 @@ where
             }
 
             note_search_loop_brake(&tc.name, &mut outcome, &mut consecutive_search_fails);
+            if repeat_notice {
+                outcome.output.push_str("\n\n[Harness notice: you repeated this exact tool call. Do not call it identically again — inspect the result and move forward or the loop brake will stop the run.]");
+            }
             let soft_or_hard_fail =
                 !outcome.ok || (tc.name == "web_search" && is_web_search_soft_block(&outcome));
             if soft_or_hard_fail {
@@ -5823,6 +6035,9 @@ where
                         "Loop brake triggered: tool '{}' failed {MAX_CONSECUTIVE_TOOL_FAILURES} consecutive times. Last error: {}",
                         tc.name, cap_utf8(&outcome.output, 1200)
                     ));
+                }
+                if *fails == MAX_CONSECUTIVE_TOOL_FAILURES - 1 {
+                    outcome.output.push_str("\n\n[Harness notice: this tool has failed 2 consecutive times. Change your approach, fix the arguments, or explain the blocker — another consecutive failure will trigger the loop brake.]");
                 }
             } else {
                 consecutive_tool_fails.insert(tc.name.clone(), 0);
@@ -6846,6 +7061,129 @@ mod tests {
         response.text = "first".into();
         outcome.output = "b".into();
         assert_ne!(original, tool_turn_signature(&response, &[outcome]));
+    }
+
+    #[test]
+    fn anthropic_prompt_cache_marks_system_last_tool_and_last_user_message() {
+        let sys = build_anthropic_cached_system("sys");
+        assert_eq!(sys[0]["cache_control"]["type"], "ephemeral");
+        let mut tools = json!([{ "name": "a" }, { "name": "b" }]);
+        apply_anthropic_tool_cache(&mut tools);
+        assert!(tools[0].get("cache_control").is_none());
+        assert_eq!(tools[1]["cache_control"]["type"], "ephemeral");
+        let msgs = vec![
+            json!({ "role": "user", "content": "one" }),
+            json!({ "role": "assistant", "content": "two" }),
+            json!({ "role": "user", "content": [{ "type": "tool_result", "content": "x" }] }),
+        ];
+        let out = apply_anthropic_message_cache(&msgs);
+        assert!(out[0]["content"].is_string());
+        assert_eq!(out[2]["content"][0]["cache_control"]["type"], "ephemeral");
+        let out2 = apply_anthropic_message_cache(&msgs[..1]);
+        assert_eq!(out2[0]["content"][0]["text"], "one");
+        assert_eq!(out2[0]["content"][0]["cache_control"]["type"], "ephemeral");
+    }
+
+    #[test]
+    fn compaction_stage_two_shrinks_long_chat_turns_when_over_budget() {
+        let big = "y".repeat(2000);
+        let mut msgs = vec![
+            json!({ "role": "user", "content": "start" }),
+            json!({ "role": "assistant", "content": big }),
+            json!({ "role": "user", "content": big }),
+            json!({ "role": "assistant", "content": "tail-a" }),
+            json!({ "role": "user", "content": "tail-b" }),
+        ];
+        compact_messages_to_budget(ApiProtocol::OpenAiCompat, &mut msgs, 1000);
+        assert!(msgs[1]["content"].as_str().unwrap().contains("compacted earlier message"));
+        assert!(msgs[2]["content"].as_str().unwrap().contains("compacted earlier message"));
+        assert_eq!(msgs[0]["content"], "start");
+        assert_eq!(msgs[4]["content"], "tail-b");
+    }
+
+    #[test]
+    fn tool_args_json_repair_and_alias_normalization() {
+        let v = parse_tool_args_json("```json\n{\"file_path\": \"a.txt\",}\n```").unwrap();
+        let mut v = v;
+        normalize_tool_call_args("read_file", &mut v);
+        assert_eq!(v["path"], "a.txt");
+        assert!(v.get("file_path").is_none());
+        let mut w = json!({ "path": "keep", "file": "other" });
+        normalize_tool_call_args("read_file", &mut w);
+        assert_eq!(w["path"], "keep");
+        let mut s = json!({ "pattern": "foo" });
+        normalize_tool_call_args("search_text", &mut s);
+        assert_eq!(s["query"], "foo");
+        let mut c = json!({ "path": "f", "text": "hi" });
+        normalize_tool_call_args("write_file", &mut c);
+        assert_eq!(c["content"], "hi");
+    }
+
+    #[test]
+    fn transient_retry_and_context_length_auto_compact_recover_run() {
+        assert!(is_context_length_error("HTTP 400: maximum context length is 8192"));
+        assert!(is_transient_turn_retryable("HTTP 503 service unavailable"));
+        assert!(!is_transient_turn_retryable("Run cancelled"));
+        let repo = temp_repo("retry");
+        let cancelled = AtomicBool::new(false);
+        let mut calls = 0usize;
+        let res = run_agent_loop(
+            ApiProtocol::OpenAiCompat,
+            &repo,
+            "company",
+            "s-retry",
+            None,
+            "hi",
+            5,
+            &cancelled,
+            |_| {
+                calls += 1;
+                match calls {
+                    1 => Err("HTTP 503 service unavailable".into()),
+                    2 => Err("context_length_exceeded".into()),
+                    _ => Ok(plain_turn_response("done".into(), vec![], 1, 1)),
+                }
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(res.status, EngineRunStatus::Completed);
+        assert_eq!(calls, 3);
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn loop_recovery_notice_appended_before_hard_brake() {
+        let repo = temp_repo("notice");
+        let cancelled = AtomicBool::new(false);
+        let mut turn = 0usize;
+        let err = run_agent_loop(
+            ApiProtocol::OpenAiCompat,
+            &repo,
+            "company",
+            "s-notice",
+            None,
+            "x",
+            10,
+            &cancelled,
+            |_| {
+                turn += 1;
+                Ok(plain_turn_response(
+                    String::new(),
+                    vec![ToolCall {
+                        id: format!("c{turn}"),
+                        name: "list_dir".into(),
+                        args: json!({ "path": format!("missing{turn}") }),
+                    }],
+                    1,
+                    1,
+                ))
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("Loop brake triggered"), "{err}");
+        assert_eq!(turn, MAX_CONSECUTIVE_TOOL_FAILURES);
     }
 
     fn temp_repo(tag: &str) -> PathBuf {
