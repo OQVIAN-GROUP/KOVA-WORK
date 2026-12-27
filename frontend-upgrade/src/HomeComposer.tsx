@@ -526,11 +526,13 @@ export default function HomeComposer({
   useEffect(() => {
     if (!available) return;
     let active = true;
+    let request = 0;
     const fetchModels = () => {
+      const current = ++request;
       setModelsStatus('Loading models…');
       invoke<Array<{ providerId: string; providerLabel: string; id: string; name: string; free: boolean }>>('providers_fetch_models')
         .then(items => {
-          if (!active) return;
+          if (!active || current !== request) return;
           if (Array.isArray(items) && items.length > 0) {
             setLiveModels(items.map(m => ({
               key: `${m.providerId}::${m.id}`,
@@ -540,11 +542,15 @@ export default function HomeComposer({
             })));
             setModelsStatus('');
           } else {
+            setLiveModels([]);
             setModelsStatus('No live models returned — check API keys in Settings → Providers.');
           }
         })
         .catch(() => {
-          if (active) setModelsStatus('');
+          if (active && current === request) {
+            setLiveModels([]);
+            setModelsStatus('Could not load live models. Check provider connections in Settings → Providers and retry.');
+          }
         });
     };
     fetchModels();
