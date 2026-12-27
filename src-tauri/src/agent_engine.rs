@@ -3477,7 +3477,7 @@ pub(crate) fn execute_tool_with_runtime(
                 .take(MAX_WRITE_BYTES as u64)
                 .read_to_end(&mut raw)
                 .map_err(|e| format!("read failed: {e}"))?;
-            if raw.iter().take(4096).any(|&b| b == 0) {
+            if is_likely_binary_bytes(&raw) {
                 return Err(format!("Refusing to read binary file: {rel}"));
             }
             let text = String::from_utf8(raw)
@@ -5028,13 +5028,11 @@ pub(crate) fn compute_tokens_per_sec(output_tokens: u64, duration_ms: u64) -> Op
     Some((tps * 10.0).round() / 10.0)
 }
 
-#[allow(dead_code)]
 pub(crate) fn parse_retry_after_ms(header_val: Option<&str>) -> Option<u64> {
     let secs: u64 = header_val?.trim().parse().ok()?;
     Some((secs.saturating_mul(1000)).clamp(1_000, 30_000))
 }
 
-#[allow(dead_code)]
 pub(crate) fn is_likely_binary_bytes(bytes: &[u8]) -> bool {
     let sample = &bytes[..bytes.len().min(4096)];
     if sample.is_empty() {
@@ -6361,14 +6359,22 @@ fn dispatch_turn_http_with_reasoning(
     })?;
     let status = resp.status().as_u16();
     if !(200..300).contains(&status) {
+        let retry_after_ms = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| parse_retry_after_ms(Some(s)));
         let mut buf = Vec::new();
         let _ = resp.take(64 * 1024).read_to_end(&mut buf);
         let err_body = String::from_utf8_lossy(&buf);
         let json_err = extract_json_error_message(&err_body).map(|m| redact_secret(&m, secret));
-        return Err(redact_secret(
-            &format_http_status_error(status, json_err.as_deref()),
-            secret,
-        ));
+        let mut msg = format_http_status_error(status, json_err.as_deref());
+        if matches!(status, 429 | 503 | 529) {
+            if let Some(ms) = retry_after_ms {
+                msg.push_str(&format!(" (retry-after: {ms}ms)"));
+            }
+        }
+        return Err(redact_secret(&msg, secret));
     }
 
     let mut reader = BufReader::new(resp);

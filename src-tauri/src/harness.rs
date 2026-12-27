@@ -815,7 +815,8 @@ pub struct FileLease {
     pub claimed_at: u64,
 }
 
-#[allow(dead_code)]
+const DEFAULT_LEASE_TTL_MS: u64 = 2 * 60 * 60 * 1000;
+
 pub(crate) fn prune_expired_leases(
     leases: Vec<FileLease>,
     now_ms: u64,
@@ -823,7 +824,7 @@ pub(crate) fn prune_expired_leases(
 ) -> Vec<FileLease> {
     leases
         .into_iter()
-        .filter(|l| now_ms.saturating_sub(l.claimed_at) <= ttl_ms)
+        .filter(|l| l.claimed_at == 0 || now_ms.saturating_sub(l.claimed_at) <= ttl_ms)
         .collect()
 }
 
@@ -870,7 +871,9 @@ fn read_file_leases() -> Result<Vec<FileLease>, String> {
     let path = hive_root()?.join("leases.json");
     let val = read_json_value(&path, json!({ "leases": [] }))?;
     let arr = required_json_field(&val, &path, "leases")?;
-    serde_json::from_value(arr).map_err(|e| format!("corrupt leases.json: {e}"))
+    let parsed: Vec<FileLease> =
+        serde_json::from_value(arr).map_err(|e| format!("corrupt leases.json: {e}"))?;
+    Ok(prune_expired_leases(parsed, now_epoch_ms(), DEFAULT_LEASE_TTL_MS))
 }
 
 #[tauri::command]

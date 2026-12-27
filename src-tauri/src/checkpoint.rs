@@ -428,7 +428,8 @@ pub async fn checkpoint_diff(id: String, repo_cwd: Option<String>) -> Result<Che
     crate::util::run_blocking(move || checkpoint_diff_blocking(id, repo_cwd)).await
 }
 
-#[allow(dead_code)]
+const PROTECTED_CHECKPOINT_PREFIXES: &[&str] = &["release-", "pin-"];
+
 pub(crate) fn filter_checkpoints(
     items: &[CheckpointInfo],
     query: Option<&str>,
@@ -460,7 +461,6 @@ pub(crate) fn filter_checkpoints(
         .collect()
 }
 
-#[allow(dead_code)]
 pub(crate) fn select_checkpoints_to_prune(
     items: &[CheckpointInfo],
     keep_count: usize,
@@ -491,17 +491,32 @@ pub fn checkpoint_prune_blocking(
     let dir = resolve_git_dir(repo_cwd)?;
     let root = repo_root(&dir)?;
     let meta_dir = metadata_dir(&root)?;
+    let to_prune = select_checkpoints_to_prune(&list, keep, PROTECTED_CHECKPOINT_PREFIXES);
     let mut pruned = 0usize;
-    for cp in list.iter().skip(keep) {
-        if !valid_cp_id(&cp.id) {
+    for cp_id in to_prune {
+        if !valid_cp_id(&cp_id) {
             continue;
         }
-        let ref_name = format!("{REF_PREFIX}{}", cp.id);
+        let ref_name = format!("{REF_PREFIX}{}", cp_id);
         let _ = git_stdout(&root, &["update-ref", "-d", &ref_name]);
-        let _ = fs::remove_file(meta_dir.join(format!("{}.json", cp.id)));
+        let _ = fs::remove_file(meta_dir.join(format!("{}.json", cp_id)));
         pruned += 1;
     }
-    Ok(serde_json::json!({ "pruned": pruned, "kept": keep }))
+    Ok(serde_json::json!({ "pruned": pruned, "kept": list.len().saturating_sub(pruned) }))
+}
+
+#[tauri::command]
+pub async fn checkpoint_search(
+    query: Option<String>,
+    commit_prefix: Option<String>,
+    repo_cwd: Option<String>,
+) -> Result<Vec<CheckpointInfo>, String> {
+    let list = crate::util::run_blocking(move || checkpoint_list_blocking(repo_cwd)).await?;
+    Ok(filter_checkpoints(
+        &list,
+        query.as_deref(),
+        commit_prefix.as_deref(),
+    ))
 }
 
 #[tauri::command]

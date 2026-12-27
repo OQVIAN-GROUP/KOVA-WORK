@@ -1520,10 +1520,9 @@ fn models_url_for_provider(provider_id: &str, base: &str) -> String {
     }
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ProviderCapabilities {
+pub struct ProviderCapabilities {
     pub is_cli: bool,
     pub is_local: bool,
     pub supports_streaming: bool,
@@ -1531,7 +1530,6 @@ pub(crate) struct ProviderCapabilities {
     pub supports_reasoning_effort: bool,
 }
 
-#[allow(dead_code)]
 pub(crate) fn summarize_provider_capabilities(p: &ProviderConfig) -> ProviderCapabilities {
     let is_cli = matches!(p.auth_method, AuthMethod::Subscription | AuthMethod::Oauth);
     let is_local = p.auth_method == AuthMethod::Local;
@@ -1548,6 +1546,14 @@ pub(crate) fn summarize_provider_capabilities(p: &ProviderConfig) -> ProviderCap
         supports_tools: true,
         supports_reasoning_effort,
     }
+}
+
+#[tauri::command]
+pub fn providers_capabilities() -> Result<Vec<(String, ProviderCapabilities)>, String> {
+    Ok(default_providers()
+        .iter()
+        .map(|p| (p.id.clone(), summarize_provider_capabilities(p)))
+        .collect())
 }
 
 fn entry_supports_generation(entry: &Value) -> bool {

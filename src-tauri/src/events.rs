@@ -140,7 +140,6 @@ fn dropped_event_count() -> u64 {
     bus().lock().map(|b| b.dropped_events).unwrap_or(0)
 }
 
-#[allow(dead_code)]
 pub(crate) fn snapshot_filtered(
     severity: Option<&str>,
     source: Option<&str>,
@@ -565,6 +564,15 @@ pub fn event_stream_status(state: State<'_, EventStreamState>) -> EventStreamSta
         buffered: buf,
         dropped_events: dropped_event_count(),
     }
+}
+
+#[tauri::command]
+pub fn event_stream_filtered(
+    severity: Option<String>,
+    source: Option<String>,
+    limit: Option<usize>,
+) -> Vec<HarnessEvent> {
+    snapshot_filtered(severity.as_deref(), source.as_deref(), limit.unwrap_or(50))
 }
 
 #[tauri::command]

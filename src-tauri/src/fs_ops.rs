@@ -154,7 +154,6 @@ pub fn fs_write_text(path: String, content: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-#[allow(dead_code)]
 pub(crate) fn stat_trusted_paths(paths: &[String], trusted: &[String]) -> Vec<(String, StatInfo)> {
     paths
         .iter()
@@ -189,6 +188,12 @@ pub(crate) fn stat_trusted_paths(paths: &[String], trusted: &[String]) -> Vec<(S
             (raw.clone(), info)
         })
         .collect()
+}
+
+#[tauri::command]
+pub fn fs_stat_many(paths: Vec<String>) -> Result<Vec<(String, StatInfo)>, String> {
+    let trusted = crate::harness::read_trusted_repos()?;
+    Ok(stat_trusted_paths(&paths, &trusted))
 }
 
 #[tauri::command]
