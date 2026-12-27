@@ -280,15 +280,23 @@
   margin: 12px 0;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: var(--sp-recessed-bg, var(--surface));
+  background: #141416;
   overflow: hidden;
+}
+
+.kova-code-box-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 10px 0;
 }
 
 .kova-md-code-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6px 12px;
+  padding: 7px 12px;
+  background: #1c1c20;
   border-bottom: 1px solid var(--line);
   font-family: var(--font-mono);
   font-size: 11px;
@@ -324,7 +332,8 @@
 .kova-md-code-pre {
   margin: 0;
   padding: 12px 14px;
-  overflow-x: auto;
+  max-height: 420px;
+  overflow: auto;
   font-family: var(--font-mono);
   font-size: 12.5px;
   line-height: 1.55;

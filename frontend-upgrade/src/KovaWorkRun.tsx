@@ -1861,6 +1861,55 @@ export default function KovaWorkRun({
                             ))}
                           </details>
                         )}
+                        {Boolean(turn.toolCalls?.some(tc => tc.change?.diff)) && (
+                          <div className="kova-code-box-list" aria-label="Written code changes">
+                            {turn.toolCalls?.filter(tc => tc.change?.diff).map(tc => {
+                              const parsedDiff = parseDiffLines(tc.change!.diff, 120);
+                              return (
+                                <div key={`box-${tc.call_id}`} className="kova-md-code">
+                                  <div className="kova-md-code-head">
+                                    <span className="kova-md-code-lang" style={{ textTransform: 'none', color: 'var(--text)' }}>
+                                      {tc.change!.path}{' '}
+                                      <b className="change-added">+{tc.change!.added}</b>{' '}
+                                      <b className="change-removed">-{tc.change!.removed}</b>
+                                    </span>
+                                    <div className="kova-md-code-actions">
+                                      {onOpenChanges && (
+                                        <button
+                                          type="button"
+                                          className="kova-md-code-copy"
+                                          onClick={() => onOpenChanges(tc.change!.path)}
+                                        >
+                                          Open
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        className="kova-md-code-copy"
+                                        onClick={() => {
+                                          void navigator.clipboard?.writeText(tc.change!.diff).catch(() => {});
+                                          emitToast({ category: 'question_permission', title: 'Copied code', body: tc.change!.path });
+                                        }}
+                                      >
+                                        Copy
+                                      </button>
+                                    </div>
+                                  </div>
+                                  <pre className="kova-md-code-pre">
+                                    {parsedDiff.lines.map((line, li) => (
+                                      <div key={li} className={`kova-diff-line kova-diff-line--${line.kind}`}>
+                                        {line.text || ' '}
+                                      </div>
+                                    ))}
+                                    {parsedDiff.truncatedCount > 0 && (
+                                      <div className="kova-diff-more">… {parsedDiff.truncatedCount} more lines</div>
+                                    )}
+                                  </pre>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                         {parsed.body && (() => {
                           const tps = formatTokensPerSecond(turn);
                           const cachedTok = turn.usage?.cacheReadTokens ?? 0;

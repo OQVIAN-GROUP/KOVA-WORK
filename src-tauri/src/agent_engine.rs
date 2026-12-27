@@ -79,7 +79,7 @@ const BRAVE_SEARCH_KEY: &str = "brave_search_api_key";
 const TAVILY_SEARCH_KEY: &str = "tavily_api_key";
 const EXA_SEARCH_KEY: &str = "exa_api_key";
 const FALLBACK_PROVIDERS: &[(&str, &str)] = &[
-    ("kilocode-api", "anthropic/claude-sonnet-4"),
+    ("kilocode-api", "kilo-auto/free"),
     ("openrouter-api", "anthropic/claude-sonnet-4"),
     ("gemini-api", "gemini-3.5-flash-lite"),
     ("tokenharbor-api", "gpt-4.1"),
