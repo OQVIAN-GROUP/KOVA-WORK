@@ -1224,31 +1224,6 @@
   color: var(--text);
 }
 
-.kova-mode-toggle {
-  display: inline-flex;
-  align-items: center;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface);
-  overflow: hidden;
-}
-
-.kova-mode-toggle__btn {
-  padding: 2px 8px;
-  border: 0;
-  background: transparent;
-  color: var(--muted);
-  font: inherit;
-  font-size: 10.5px;
-  cursor: pointer;
-}
-
-.kova-mode-toggle__btn[aria-pressed="true"] {
-  background: var(--hover);
-  color: var(--text);
-  font-weight: 600;
-}
-
 .kova-meta-hint {
   font-family: var(--font-mono);
   font-size: 9.5px;

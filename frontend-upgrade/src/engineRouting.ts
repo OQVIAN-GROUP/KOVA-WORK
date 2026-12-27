@@ -1,18 +1,11 @@
-export type SessionMode = 'chat' | 'code';
-
-export function resolveSessionLaunch(opts: {
-  sessionMode: SessionMode;
-  repoCwd: string;
-  openCodeFree?: boolean;
-}): { requiresFolder: boolean; targetRepo: string; toolAccessOverride: 'chat' | null } {
-  if (opts.sessionMode === 'chat') {
-    return { requiresFolder: false, targetRepo: '', toolAccessOverride: 'chat' };
-  }
-  const cleanRepo = opts.repoCwd.trim();
+export function resolveSessionLaunch(repoCwd: string): {
+  requiresFolder: boolean;
+  targetRepo: string;
+} {
+  const cleanRepo = repoCwd.trim();
   return {
     requiresFolder: cleanRepo.length === 0,
     targetRepo: cleanRepo,
-    toolAccessOverride: null,
   };
 }
 

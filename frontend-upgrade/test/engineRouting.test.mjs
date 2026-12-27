@@ -2,26 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { detectRunTarget, resolveSessionLaunch } from '../src/engineRouting.ts';
 
-test('resolveSessionLaunch separates Chat mode (no folder) from Code mode (folder required)', () => {
-  assert.deepEqual(resolveSessionLaunch({ sessionMode: 'chat', repoCwd: '' }), {
-    requiresFolder: false,
-    targetRepo: '',
-    toolAccessOverride: 'chat',
-  });
-  assert.deepEqual(resolveSessionLaunch({ sessionMode: 'chat', repoCwd: '/tmp/repo' }), {
-    requiresFolder: false,
-    targetRepo: '',
-    toolAccessOverride: 'chat',
-  });
-  assert.deepEqual(resolveSessionLaunch({ sessionMode: 'code', repoCwd: '   ' }), {
+test('resolveSessionLaunch requires a working directory before starting a session', () => {
+  assert.deepEqual(resolveSessionLaunch(''), {
     requiresFolder: true,
     targetRepo: '',
-    toolAccessOverride: null,
   });
-  assert.deepEqual(resolveSessionLaunch({ sessionMode: 'code', repoCwd: '/tmp/repo' }), {
+  assert.deepEqual(resolveSessionLaunch('   '), {
+    requiresFolder: true,
+    targetRepo: '',
+  });
+  assert.deepEqual(resolveSessionLaunch('/tmp/repo'), {
     requiresFolder: false,
     targetRepo: '/tmp/repo',
-    toolAccessOverride: null,
   });
 });
 

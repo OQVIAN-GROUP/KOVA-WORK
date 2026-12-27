@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { detectRunTarget, resolveSessionLaunch, type SessionMode } from './engineRouting';
+import { detectRunTarget, resolveSessionLaunch } from './engineRouting';
 import { runPollDelay } from './agentRun';
 import { isOpenCodeFreeModel } from './lastModel';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
@@ -222,7 +222,6 @@ export default function KovaWorkRun({
   chatSessionTitle,
   providerId,
   runMode = 'engine',
-  sessionMode = 'chat',
   permissionMode = 'ask',
   engineProviderId: controlledProviderId,
   engineModel: controlledModel,
@@ -247,7 +246,6 @@ export default function KovaWorkRun({
   chatSessionTitle?: string;
   providerId: string;
   runMode?: 'engine' | 'cli';
-  sessionMode?: SessionMode;
   permissionMode?: PermissionMode;
   engineProviderId?: string;
   engineModel?: string;
@@ -578,7 +576,7 @@ export default function KovaWorkRun({
     };
   }, [available]);
 
-  function startPromptWithRepo(prompt: string, targetRepo: string, toolAccessOverride?: 'chat' | null) {
+  function startPromptWithRepo(prompt: string, targetRepo: string) {
     const seq = ++startSeqRef.current;
     const prevRun = activeRunRef.current;
     const prevTurnId = prevRun?.turnId ?? startingTurnIdRef.current;
@@ -593,12 +591,7 @@ export default function KovaWorkRun({
     }
     const target = detectRunTarget(prompt);
     const openCodeFree = runMode === 'engine' && isOpenCodeFreeModel(engineProviderId, engineModel);
-    const mode: 'cli' | 'engine' =
-      sessionMode === 'chat' && !openCodeFree
-        ? 'engine'
-        : runMode === 'cli' || openCodeFree
-          ? 'cli'
-          : target.mode;
+    const mode: 'cli' | 'engine' = runMode === 'cli' || openCodeFree ? 'cli' : target.mode;
     const resolvedCliProvider = openCodeFree ? 'opencode-sub' : target.mode === 'cli' && target.providerId ? target.providerId : providerId;
     const id = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -629,7 +622,7 @@ export default function KovaWorkRun({
         secretName: selectedEngineProvider?.secretName ?? null,
         permissionMode,
         systemPrompt: composeSystemPrompt(loadSystemPromptConfig()),
-        toolAccess: toolAccessOverride ?? caps.toolAccess,
+        toolAccess: caps.toolAccess,
         capabilities: {
           autoMemory: caps.autoMemory,
           mcpBinding: caps.mcpBinding,
@@ -982,17 +975,13 @@ export default function KovaWorkRun({
   function sendInteractivePrompt(prompt: string) {
     const clean = prompt.trim();
     if (!clean || !available) return;
-    const launch = resolveSessionLaunch({
-      sessionMode,
-      repoCwd,
-      openCodeFree: isOpenCodeFreeModel(engineProviderId, engineModel),
-    });
+    const launch = resolveSessionLaunch(repoCwd);
     if (launch.requiresFolder) {
       setTrustError('');
       setTrustPrompt(clean);
       return;
     }
-    startPromptWithRepo(clean, launch.targetRepo, launch.toolAccessOverride);
+    startPromptWithRepo(clean, launch.targetRepo);
   }
 
   async function rerunFromIndex(index: number, nextPrompt: string) {
@@ -1095,9 +1084,9 @@ export default function KovaWorkRun({
     <section ref={runScrollRef} onScroll={handleRunScroll} className="kova-run" aria-label="Live agent output">
       {trustPrompt && (
         <div className="kova-trust-card" role="dialog" aria-label="Trust this folder">
-          <strong className="kova-trust-title">Select a working directory for Code mode</strong>
+          <strong className="kova-trust-title">Select a working directory</strong>
           <p className="kova-trust-desc">
-            Code mode needs a trusted project folder to read/edit files and run allowlisted commands. Switch to Chat mode to chat without a folder.
+            Choose a trusted project folder so KOVA can read/edit files and run allowlisted commands.
           </p>
           <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
             <input
