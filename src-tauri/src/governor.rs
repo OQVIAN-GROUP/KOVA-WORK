@@ -1809,4 +1809,105 @@ mod spam_tests {
         }
         assert_eq!(*counter.lock().unwrap(), 400);
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bwrap_sandbox_executes_in_cwd_and_blocks_writes_outside_cwd() {
+        use std::fs;
+        if !cli_available("bwrap") {
+            return;
+        }
+        let sandbox_dir =
+            std::env::temp_dir().join(format!("kova-bwrap-cwd-{}", std::process::id()));
+        let outside_file =
+            std::env::temp_dir().join(format!("kova-bwrap-outside-{}.txt", std::process::id()));
+        let _ = fs::remove_dir_all(&sandbox_dir);
+        fs::create_dir_all(&sandbox_dir).unwrap();
+        fs::write(&outside_file, "untouched").unwrap();
+
+        let mut cmd = wrap_command_in_sandbox(
+            "sh",
+            &[
+                "-c".into(),
+                "pwd && echo ok > inside.txt && cat inside.txt".into(),
+            ],
+            &sandbox_dir,
+            true,
+        );
+        let out = run_command_captured_with_timeout(
+            &mut cmd,
+            Duration::from_secs(5),
+            4096,
+            16384,
+            None,
+            None,
+        )
+        .expect("bwrap execution");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if out.status_code != Some(0)
+            && (stderr.contains("Operation not permitted")
+                || stderr.contains("uid map")
+                || (stderr.contains("bwrap:") && stderr.contains("Permission denied")))
+        {
+            let _ = fs::remove_dir_all(&sandbox_dir);
+            let _ = fs::remove_file(&outside_file);
+            return;
+        }
+        assert_eq!(out.status_code, Some(0), "stderr: {stderr}");
+        assert!(
+            stdout.contains(&sandbox_dir.to_string_lossy().to_string()),
+            "stdout: {stdout}"
+        );
+        assert!(stdout.contains("ok"), "stdout: {stdout}");
+        assert_eq!(
+            fs::read_to_string(sandbox_dir.join("inside.txt"))
+                .unwrap()
+                .trim(),
+            "ok"
+        );
+
+        let mut ro_cmd = wrap_command_in_sandbox(
+            "sh",
+            &["-c".into(), "echo escaped > /kova-ro-check".into()],
+            &sandbox_dir,
+            true,
+        );
+        let ro_out = run_command_captured_with_timeout(
+            &mut ro_cmd,
+            Duration::from_secs(5),
+            4096,
+            16384,
+            None,
+            None,
+        )
+        .expect("bwrap ro probe");
+        assert_ne!(ro_out.status_code, Some(0), "write to read-only rootfs must fail");
+
+        let mut out_cmd = wrap_command_in_sandbox(
+            "sh",
+            &[
+                "-c".into(),
+                format!("echo escaped > '{}'", outside_file.to_string_lossy()),
+            ],
+            &sandbox_dir,
+            true,
+        );
+        let _ = run_command_captured_with_timeout(
+            &mut out_cmd,
+            Duration::from_secs(5),
+            4096,
+            16384,
+            None,
+            None,
+        );
+        assert_eq!(
+            fs::read_to_string(&outside_file).unwrap(),
+            "untouched",
+            "host file outside sandbox cwd must remain untouched"
+        );
+
+        let _ = fs::remove_dir_all(&sandbox_dir);
+        let _ = fs::remove_file(&outside_file);
+    }
 }

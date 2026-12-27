@@ -967,14 +967,24 @@ pub(crate) fn call_enabled_mcp_tool(
         return Err(format!("MCP server '{sid}' is disabled"));
     }
     let secret = server.secret_name.as_deref().and_then(read_secret_internal);
-    let first = call_mcp_once(&server, &sid, &tname, &arguments, secret.as_deref());
+    call_mcp_with_retry(&server, &sid, &tname, &arguments, secret.as_deref())
+}
+
+fn call_mcp_with_retry(
+    server: &McpServer,
+    sid: &str,
+    tname: &str,
+    arguments: &Value,
+    secret: Option<&str>,
+) -> Result<String, String> {
+    let first = call_mcp_once(server, sid, tname, arguments, secret);
     match first {
         Err(e) if is_transient_mcp_error(&e) => {
             #[cfg(test)]
             thread::sleep(Duration::from_millis(5));
             #[cfg(not(test))]
             thread::sleep(Duration::from_millis(300));
-            call_mcp_once(&server, &sid, &tname, &arguments, secret.as_deref())
+            call_mcp_once(server, sid, tname, arguments, secret)
         }
         other => other,
     }
@@ -2156,6 +2166,88 @@ mod skill_loader_tests {
         let trunc = format_skills_prompt_from_list(&found, "run deploy-check now", 32).unwrap();
         assert!(trunc.contains("### Loaded skill: deploy-check"));
         assert!(trunc.contains("[...truncated]"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
+}
+
+#[cfg(test)]
+mod mcp_retry_tests {
+    use super::*;
+
+    #[test]
+    fn stdio_mcp_retries_once_on_transient_failure_and_redacts_secret() {
+        let base = std::env::temp_dir().join(format!("kova-mcp-retry-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let script = base.join("mock-mcp.mjs");
+        let count_file = base.join("count.txt");
+        let js = r#"
+import fs from "node:fs";
+import readline from "node:readline";
+const [countFile, mode] = process.argv.slice(2);
+const prev = fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, "utf8")) || 0 : 0;
+const attempt = prev + 1;
+fs.writeFileSync(countFile, String(attempt));
+if (mode === "retry-then-ok" && attempt === 1) {
+  process.exit(1);
+}
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.id === 1) {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2024-11-05", capabilities: {} } }) + "\n");
+  } else if (msg.id === 2) {
+    if (mode === "non-transient-err") {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 2, error: { code: -32601, message: "Method not found" } }) + "\n");
+    } else {
+      process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 2, result: { content: [{ type: "text", text: "ok-after-retry " + (process.env.KOVA_MCP_SECRET || "") }] } }) + "\n");
+    }
+    setTimeout(() => process.exit(0), 20);
+  }
+});
+"#;
+        fs::write(&script, js).unwrap();
+
+        let server_retry = McpServer {
+            id: "mock_retry".into(),
+            name: "Mock Retry".into(),
+            transport: McpTransport::Stdio,
+            command: Some("node".into()),
+            args: vec![
+                script.to_string_lossy().to_string(),
+                count_file.to_string_lossy().to_string(),
+                "retry-then-ok".into(),
+            ],
+            url: None,
+            secret_name: None,
+            enabled: true,
+        };
+        let res = call_mcp_with_retry(
+            &server_retry,
+            "mock_retry",
+            "ping",
+            &json!({}),
+            Some("sk-mcp-mock-secret-999"),
+        );
+        assert_eq!(res.unwrap(), "ok-after-retry [REDACTED]");
+        assert_eq!(fs::read_to_string(&count_file).unwrap().trim(), "2");
+
+        let _ = fs::remove_file(&count_file);
+        let server_err = McpServer {
+            id: "mock_err".into(),
+            args: vec![
+                script.to_string_lossy().to_string(),
+                count_file.to_string_lossy().to_string(),
+                "non-transient-err".into(),
+            ],
+            ..server_retry
+        };
+        let err = call_mcp_with_retry(&server_err, "mock_err", "ping", &json!({}), None)
+            .expect_err("expected non-transient error");
+        assert!(err.contains("Method not found"), "got: {err}");
+        assert_eq!(fs::read_to_string(&count_file).unwrap().trim(), "1");
 
         let _ = fs::remove_dir_all(&base);
     }

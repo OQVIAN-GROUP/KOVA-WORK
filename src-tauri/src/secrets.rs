@@ -434,6 +434,63 @@ fn keychain_clear(name: &str) {
     }
 }
 
+fn read_file_vault_entry_value(entry: &VaultEntry, key_path: &Path) -> Option<String> {
+    if entry.value.is_empty() {
+        None
+    } else if entry.value.starts_with(VAULT_ENC_PREFIX) {
+        let key = load_or_create_vault_key_at(key_path).ok()?;
+        decrypt_vault_value(&key, &entry.value).ok()
+    } else {
+        Some(entry.value.clone())
+    }
+}
+
+#[cfg(test)]
+fn write_file_vault_secret_at(
+    vault_path: &Path,
+    key_path: &Path,
+    name: &str,
+    value: &str,
+) -> Result<SecretMeta, String> {
+    if !valid_secret_name(name) {
+        return Err("Invalid secret name (use letters, digits, _, -, .)".to_string());
+    }
+    if value.is_empty() || value.len() > MAX_SECRET_BYTES {
+        return Err("Secret value must be 1-16384 bytes".to_string());
+    }
+    let mut map = read_vault(vault_path)?;
+    if !map.contains_key(name) && map.len() >= MAX_VAULT_ENTRIES {
+        return Err("Vault entry limit reached".to_string());
+    }
+    let ts = now_epoch_ms();
+    let stored_value = encrypt_vault_value(&load_or_create_vault_key_at(key_path)?, value)?;
+    map.insert(
+        name.to_string(),
+        VaultEntry {
+            value: stored_value,
+            updated_at: ts,
+            storage: StorageKind::FileVault,
+        },
+    );
+    write_vault(vault_path, &map)?;
+    Ok(SecretMeta {
+        name: name.to_string(),
+        present: true,
+        updated_at: ts,
+        storage: storage_label(&StorageKind::FileVault),
+    })
+}
+
+#[cfg(test)]
+fn read_file_vault_secret_at(vault_path: &Path, key_path: &Path, name: &str) -> Option<String> {
+    if !valid_secret_name(name) {
+        return None;
+    }
+    let map = read_vault(vault_path).ok()?;
+    let entry = map.get(name)?;
+    read_file_vault_entry_value(entry, key_path)
+}
+
 /// Rust-only helper to read a secret value without ever exposing it over Tauri IPC.
 pub(crate) fn read_secret_internal(name: &str) -> Option<String> {
     if !valid_secret_name(name) {
@@ -444,16 +501,7 @@ pub(crate) fn read_secret_internal(name: &str) -> Option<String> {
     let entry = map.get(name)?;
     match entry.storage {
         StorageKind::OsKeychain => keychain_lookup(name),
-        StorageKind::FileVault => {
-            if entry.value.is_empty() {
-                None
-            } else if entry.value.starts_with(VAULT_ENC_PREFIX) {
-                let key = load_or_create_vault_key_at(&vault_key_path().ok()?).ok()?;
-                decrypt_vault_value(&key, &entry.value).ok()
-            } else {
-                Some(entry.value.clone())
-            }
-        }
+        StorageKind::FileVault => read_file_vault_entry_value(entry, &vault_key_path().ok()?),
     }
 }
 
@@ -729,6 +777,59 @@ mod tests {
         fs::write(&path, b"invalid json").unwrap();
         assert!(ensure_secret_absent_at(&path, "other_key").is_err());
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn aead_file_vault_end_to_end_roundtrip_and_legacy_plaintext() {
+        let dir = std::env::temp_dir().join(format!("kova-aead-e2e-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let vp = dir.join("secrets.vault.json");
+        let kp = dir.join(".vault.key");
+
+        let meta = write_file_vault_secret_at(&vp, &kp, "openai_test_key", "sk-live-aead-roundtrip-9999")
+            .expect("write encrypted secret");
+        assert!(meta.present);
+        assert_eq!(meta.storage, "file-vault");
+
+        let key_bytes = fs::read(&kp).expect("read vault key");
+        assert_eq!(key_bytes.len(), 32);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let kmode = fs::metadata(&kp).expect("stat key").permissions().mode() & 0o777;
+            let vmode = fs::metadata(&vp).expect("stat vault").permissions().mode() & 0o777;
+            assert_eq!(kmode, 0o600, "vault key must be mode 0600");
+            assert_eq!(vmode, 0o600, "vault file must be mode 0600");
+        }
+
+        let raw = fs::read_to_string(&vp).expect("read raw vault");
+        assert!(raw.contains(VAULT_ENC_PREFIX), "encrypted entry must carry enc:v1: prefix");
+        assert!(!raw.contains("sk-live-aead-roundtrip-9999"), "plaintext must not appear on disk");
+
+        assert_eq!(
+            read_file_vault_secret_at(&vp, &kp, "openai_test_key").as_deref(),
+            Some("sk-live-aead-roundtrip-9999")
+        );
+
+        let mut map = read_vault(&vp).expect("read vault");
+        map.insert(
+            "legacy_key".to_string(),
+            VaultEntry {
+                value: "legacy-plain-value".to_string(),
+                updated_at: 1,
+                storage: StorageKind::FileVault,
+            },
+        );
+        write_vault(&vp, &map).expect("write legacy entry");
+        assert_eq!(
+            read_file_vault_secret_at(&vp, &kp, "legacy_key").as_deref(),
+            Some("legacy-plain-value")
+        );
+
+        fs::write(&kp, [9u8; 32]).expect("rotate key to mismatching bytes");
+        assert_eq!(read_file_vault_secret_at(&vp, &kp, "openai_test_key"), None);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
