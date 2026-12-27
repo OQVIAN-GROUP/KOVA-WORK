@@ -40,6 +40,12 @@ test('parseDiffFiles handles paths that contain b/ segments', () => {
   assert.equal(files[0].file, 'src/b/foo.ts');
 });
 
+test('parseDiffFiles handles quoted and escaped Git filenames', () => {
+  const raw = 'diff --git "a/src/foo bar.ts" "b/src/foo bar.ts"\nindex 1111111..2222222 100644\n--- "a/src/foo bar.ts"\n+++ "b/src/foo bar.ts"\n@@ -1 +1 @@\n-x\n+y\n';
+  const files = parseDiffFiles(raw);
+  assert.equal(files[0].file, 'src/foo bar.ts');
+});
+
 test('splitDiffLines pairs deletions and additions with line numbers', () => {
   const lines = [
     'new file mode 100644',
@@ -125,4 +131,14 @@ test('resolveDiffFile returns null for missing or ambiguous paths', () => {
   assert.equal(resolveDiffFile('', files), null);
   assert.equal(resolveDiffFile(null, files), null);
   assert.equal(resolveDiffFile('src/a.ts', []), null);
+});
+
+test('parseDiffFiles decodes Git UTF-8 octal paths', () => {
+  const diff = String.raw`diff --git "a/caf\303\251.ts" "b/caf\303\251.ts"
+--- "a/caf\303\251.ts"
++++ "b/caf\303\251.ts"
+@@ -1 +1 @@
+-old
++new`;
+  assert.equal(parseDiffFiles(diff)[0].file, 'café.ts');
 });

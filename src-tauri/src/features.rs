@@ -132,7 +132,20 @@ fn git_diff_summary_blocking(cwd: Option<String>) -> Result<GitDiffSummary, Stri
 
 fn untracked_file_diff(dir: &Path, relative: &str) -> Option<String> {
     let path = dir.join(relative);
-    let bytes = std::fs::read(&path).ok()?;
+    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return None;
+    }
+
+    let file = std::fs::File::open(&path).ok()?;
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    file.take((MAX_DIFF_BYTES as u64) + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_DIFF_BYTES {
+        return None;
+    }
     if bytes.contains(&0) {
         return None;
     }
@@ -315,6 +328,25 @@ mod git_diff_summary_tests {
         assert!(summary.ok);
         assert!(!summary.diff.contains("image.bin"));
         assert!(summary.status.contains("?? image.bin"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn git_diff_summary_skips_untracked_symlinks() {
+        let dir = temp_repo("diff-symlink");
+        git(&dir, &["init"]);
+        fs::write(dir.join("outside.txt"), "do not expose\n").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            symlink(dir.join("outside.txt"), dir.join("linked.txt")).unwrap();
+        }
+
+        let summary = git_diff_summary_blocking(Some(dir.to_string_lossy().to_string())).unwrap();
+        assert!(summary.ok);
+        #[cfg(unix)]
+        assert!(!summary.diff.contains("linked.txt"));
 
         let _ = fs::remove_dir_all(dir);
     }

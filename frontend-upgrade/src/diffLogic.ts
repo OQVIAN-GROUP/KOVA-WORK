@@ -20,14 +20,47 @@ export type SplitDiffRow =
 
 const HUNK_RE = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
 
+function unquoteGitPath(value: string): string {
+  let text = value.trim();
+  if (text.startsWith('"') && text.endsWith('"')) {
+    text = text.slice(1, -1);
+  }
+  return text.replace(/(?:\\[0-7]{1,3})+|\\[\\"trnbfv]/g, escape => {
+    if (/^\\[0-7]/.test(escape)) {
+      const bytes = [...escape.matchAll(/\\([0-7]{1,3})/g)].map(match => Number.parseInt(match[1], 8));
+      return new TextDecoder().decode(Uint8Array.from(bytes));
+    }
+    return ({ '\\\\': '\\', '\\"': '"', '\\t': '\t', '\\r': '\r', '\\n': '\n', '\\b': '\b', '\\f': '\f', '\\v': '\v' } as Record<string, string>)[escape];
+  });
+}
+
+function diffHeaderFile(lines: readonly string[], header: string): string {
+  const plusLine = lines.find(line => line.startsWith('+++ '));
+  if (plusLine) {
+    const plusPath = unquoteGitPath(plusLine.slice(4));
+    if (plusPath !== '/dev/null') return plusPath.replace(/^b\//, '');
+  }
+
+  const quoted = header.match(/^"(?:[^"\\]|\\.)*" "(?:[^"\\]|\\.)*"$/);
+  if (quoted) {
+    const split = header.match(/^("(?:[^"\\]|\\.)*")\s+("(?:[^"\\]|\\.)*")$/);
+    if (split) {
+      return unquoteGitPath(split[2]).replace(/^b\//, '');
+    }
+  }
+
+  const match = header.match(/^a\/(.+) b\/(.+)$/);
+  if (match) return match[2];
+  return header.match(/ b\/(.+)$/)?.[1] ?? header.slice(0, 80);
+}
+
 export function parseDiffFiles(raw: string): ParsedDiffFile[] {
   if (!raw.trim()) return [];
   const chunks = raw.split(/^diff --git /m).filter(Boolean);
   return chunks.map(chunk => {
     const lines = chunk.split('\n');
     const header = lines[0] ?? '';
-    const match = header.match(/^a\/(.+) b\/(.+)$/);
-    const file = match ? match[2] : header.match(/ b\/(.+)$/)?.[1] ?? header.slice(0, 80);
+    const file = diffHeaderFile(lines, header);
     let adds = 0;
     let dels = 0;
     const body = lines.slice(1).filter(l => !l.startsWith('index ') && !l.startsWith('--- ') && !l.startsWith('+++ '));
