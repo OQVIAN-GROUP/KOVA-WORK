@@ -3414,6 +3414,7 @@ pub(crate) fn execute_tool_with_runtime(
     active_child: &Arc<Mutex<Option<Child>>>,
     on_tool_chunk: Option<&ToolChunkCallback>,
 ) -> ToolOutcome {
+    let tool_started = Instant::now();
     let result = match call.name.as_str() {
         "read_file" => (|| -> Result<String, String> {
             let rel = call.args.get("path").and_then(Value::as_str).unwrap_or("");
@@ -3481,7 +3482,8 @@ pub(crate) fn execute_tool_with_runtime(
                     fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
                 }
                 fs::write(&target, content.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
-                let mut msg = format!("Wrote {} bytes to {}", content.len(), rel);
+                let line_count = content.lines().count();
+                let mut msg = format!("Wrote {} bytes ({line_count} lines) to {}", content.len(), rel);
                 if let Some(note) = post_edit_diagnostics_note(repo_root, rel) {
                     msg.push_str(&note);
                 }
@@ -3538,7 +3540,7 @@ pub(crate) fn execute_tool_with_runtime(
                 .map_err(|e| format!("read failed: {e}"))?;
             let count = text.matches(target_str).count();
             if count == 0 {
-                return Err(format!("Target text not found in {rel}"));
+                return Err(format!("Target text not found in {rel}. Tip: call read_file with startLine/endLine to verify exact text and whitespace before retrying."));
             }
             if count > 1 && !replace_all {
                 return Err(format!(
@@ -3897,6 +3899,23 @@ pub(crate) fn execute_tool_with_runtime(
                 .unwrap_or(80)
                 .clamp(1, 400);
             let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
+            if id.is_empty() || id.eq_ignore_ascii_case("all") {
+                prune_expired_bg_procs(&mut map);
+                if map.is_empty() {
+                    return Ok("No active background processes.".into());
+                }
+                let mut rows = Vec::new();
+                for (pid_key, p) in map.iter_mut() {
+                    let st = match p.child.try_wait() {
+                        Ok(None) => "running".to_string(),
+                        Ok(Some(code)) => format!("exited({})", code.code().unwrap_or(-1)),
+                        Err(e) => format!("error({e})"),
+                    };
+                    rows.push(format!("{pid_key} status={st} uptime={}s", p.started_at.elapsed().as_secs()));
+                }
+                rows.sort();
+                return Ok(rows.join("\n"));
+            }
             let Some(proc) = map.get_mut(id) else {
                 return Err(format!("Unknown background process: {id}"));
             };
@@ -4365,7 +4384,7 @@ pub(crate) fn execute_tool_with_runtime(
                     }
                 }
             }
-            let capped = cap_utf8(&combined, MAX_TOOL_OUTPUT_BYTES);
+            let capped = cap_head_tail_utf8(&combined, MAX_TOOL_OUTPUT_BYTES);
             if out.status_code == Some(0) {
                 Ok(capped)
             } else {
@@ -4601,7 +4620,7 @@ pub(crate) fn execute_tool_with_runtime(
             summary: activity_summary(call),
             running: false,
             change: None,
-            duration_ms: Some(0),
+            duration_ms: Some(tool_started.elapsed().as_millis() as u64),
             ok: true,
             output: if untrusted {
                 wrap_untrusted_external_data(&call.name, &output)
@@ -4615,7 +4634,7 @@ pub(crate) fn execute_tool_with_runtime(
             summary: activity_summary(call),
             running: false,
             change: None,
-            duration_ms: Some(0),
+            duration_ms: Some(tool_started.elapsed().as_millis() as u64),
             ok: false,
             output: if untrusted {
                 wrap_untrusted_external_data(&call.name, &err)
@@ -5911,7 +5930,6 @@ fn canonical_fallback_provider_id(raw: &str) -> String {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn cap_head_tail_utf8(s: &str, max_bytes: usize) -> String {
     if s.len() <= max_bytes {
         return s.to_string();
