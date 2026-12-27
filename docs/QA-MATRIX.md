@@ -222,6 +222,7 @@ screenshots `automations/evidence/issue295-installed-launch.png` and
 | Clean shutdown | `WM_CLOSE` → process exit, orphan WebView2, crash log | **PASS** | Warm launch window in **0.31 s**; exit code **0** in **0.12 s** after close; 0 KOVA-tied `msedgewebview2` leftovers; 0 crash events. |
 | DeskDive discovery on v0.9.2 | Per-user install at `%LOCALAPPDATA%\DeskDive\bin` | **FAIL on v0.9.2** (fixed on main) | v0.9.2 is PATH-only → reports `installed: false` even though DeskDive works. Already fixed on `main` by #292 (`deskdive_in_local_appdata` fallback); not re-filed. |
 | Console flash on spawn paths | `desktop_control_status` (doctor) and `harness_lsp_diagnostics` (ruff) | **FAIL — regression** | `desktop.rs` and `lsp_diag.rs` spawn console-subsystem children without `util::no_window` (`CREATE_NO_WINDOW`): 4 doctor calls → 4 visible `CASCADIA_HOSTING_WINDOW_CLASS` Terminal windows; 2 LSP calls → 2 windows. Baseline (no spawn) → 0. Other unwrapped sites: `lsp_diag.rs` cargo/node/npx/pyright, `harness.rs` powershell/rundll32, `governor.rs` probe. Filed as **#304**. |
+| OpenCode provider | Provider discovery, authentication, and a live turn | **NOT RUN** | No authorized OpenCode account/session was available on the Windows QA host, so live discovery and chat were not fabricated. Verify `opencode` discovery and a one-turn smoke after signing in; provider contract tests cover the non-interactive CLI fallback. |
 
 ### Command log (Windows, v0.9.2 release, 2026-12-27)
 

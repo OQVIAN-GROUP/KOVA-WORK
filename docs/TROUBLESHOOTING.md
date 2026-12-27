@@ -67,6 +67,28 @@ Searchable by exact error message. Format per entry: **Symptom / Error** → **C
 - **Cause:** The official per-user installer drops `deskdive.exe` at `%LOCALAPPDATA%\DeskDive\bin\` and does not add it to `PATH`, but the old `desktop_control_status` only searched `PATH`.
 - **Fix:** The backend now falls back to `%LOCALAPPDATA%\DeskDive\bin\deskdive.exe` when PATH lookup fails (see `default_deskdive_path` in `src-tauri/src/desktop.rs`). If you install elsewhere, add the bin dir to PATH or set `DESKDIVE_EXE` and update the fallback. Regression guard: `automations/desktop/deskdive-doctor-verify.py` (also asserts the `status: issues` badge data path via a simulated report).
 
+### 9. Windows release assets report `0.9.1` after tagging `v0.9.2`
+
+- **Symptom / Error:** The GitHub assets are named `0.9.1`, and Add/Remove Programs plus `app_info.version` report `0.9.1` after installing a `v0.9.2` release.
+- **Cause:** The release tag and GitHub assets can advance independently of stale `tauri.conf.json` and `Cargo.toml` package versions.
+- **Fix:** Before tagging, run `npm run check:links -- --live` and verify the app version in `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, and the matching npm/package manifests; bump all versions together, then rebuild the NSIS/MSI assets and confirm the installed `DisplayVersion` and `app_info.version`. The v0.9.2 mismatch was filed as issue `#305`.
+
+### 10. MSI silent per-machine install fails with exit `1603`
+
+- **Symptom / Error:** `msiexec /i <KOVA>.msi /qn` exits `1603` from a non-elevated Windows shell.
+- **Cause:** The MSI is a per-machine package and Windows blocks a silent elevation-capable install when no credential elevation UI is possible.
+- **Fix:** Run an elevated terminal (`msiexec /i <KOVA>.msi /qn`) or use the supported per-user MSI form:
+  ```powershell
+  msiexec /i .\KOVA.AGENT_x64_en-US.msi /qn ALLUSERS=2 MSIINSTALLPERUSER=1
+  ```
+  Verify the install under `%LOCALAPPDATA%\KOVA AGENT`; uninstall it with `/x` plus the package product code or from Apps & features.
+
+### 11. Windows subprocess probes create visible console windows
+
+- **Symptom / Error:** DeskDive doctor or LSP diagnostics briefly open a `CASCADIA_HOSTING_WINDOW_CLASS`/Terminal window even though the packaged app itself launches without a console.
+- **Cause:** Some child-process spawns do not set `CREATE_NO_WINDOW` on Windows, so GUI-launched commands inherit console-host behavior.
+- **Fix:** On Rust spawn paths, use `crate::util::no_window(Command::new(...))` before `.output()`, `.spawn()`, or `.status()` and add a Windows regression probe. Known pre-fix areas include `desktop.rs`, `lsp_diag.rs`, `harness.rs`, and `governor.rs`; track the complete remediation under issue `#304`.
+
 ## @Ahnaf-Code55 — Linux/WebKit, git checkpoints, Windows & `ox-ctx`
 
 ### 1. Linux Wayland/WebKit renders blank, white, or crashes on launch
