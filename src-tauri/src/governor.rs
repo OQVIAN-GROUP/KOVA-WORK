@@ -1262,7 +1262,7 @@ pub(crate) fn wrap_command_in_sandbox(bin: &str, args: &[String], cwd: &Path, en
 }
 
 fn cli_available(bin: &str) -> bool {
-    let mut cmd = Command::new(bin);
+    let mut cmd = crate::util::no_window(Command::new(bin));
     cmd.arg("--version");
     run_command_captured_with_timeout(
         &mut cmd,

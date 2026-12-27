@@ -116,7 +116,7 @@ fn run_cargo_diag(root: &Path) -> Option<(bool, Vec<LspDiagnostic>)> {
     } else {
         return None;
     };
-    let out = Command::new("cargo")
+    let out = crate::util::no_window(Command::new("cargo"))
         .args([
             "check",
             "--manifest-path",
@@ -151,26 +151,26 @@ fn run_tsc_diag(root: &Path) -> Option<(bool, Vec<LspDiagnostic>)> {
         .join("bin")
         .join("tsc");
     let out = if tsc_js.is_file() {
-        match Command::new("node")
+        match crate::util::no_window(Command::new("node"))
             .args([tsc_js.to_string_lossy().as_ref(), "--noEmit"])
             .current_dir(&project_dir)
             .output()
         {
             Ok(o) => o,
-            Err(_) => Command::new("npx.cmd")
+            Err(_) => crate::util::no_window(Command::new("npx.cmd"))
                 .args(["--no-install", "tsc", "--noEmit"])
                 .current_dir(&project_dir)
                 .output()
                 .ok()?,
         }
     } else {
-        match Command::new("npx.cmd")
+        match crate::util::no_window(Command::new("npx.cmd"))
             .args(["--no-install", "tsc", "--noEmit"])
             .current_dir(&project_dir)
             .output()
         {
             Ok(o) => o,
-            Err(_) => Command::new("npx")
+            Err(_) => crate::util::no_window(Command::new("npx"))
                 .args(["--no-install", "tsc", "--noEmit"])
                 .current_dir(&project_dir)
                 .output()
@@ -365,7 +365,7 @@ fn run_python_diag(root: &Path) -> Option<(String, bool, Vec<LspDiagnostic>)> {
     if !has_python_files(root) {
         return None;
     }
-    if let Ok(out) = Command::new("ruff")
+    if let Ok(out) = crate::util::no_window(Command::new("ruff"))
         .args(["check", "--output-format", "concise", "."])
         .current_dir(root)
         .output()
@@ -377,7 +377,7 @@ fn run_python_diag(root: &Path) -> Option<(String, bool, Vec<LspDiagnostic>)> {
         );
         return Some(("ruff".to_string(), out.status.success(), parse_ruff_concise(&combined)));
     }
-    if let Ok(out) = Command::new("pyright")
+    if let Ok(out) = crate::util::no_window(Command::new("pyright"))
         .args(["--outputjson"])
         .current_dir(root)
         .output()

@@ -264,7 +264,7 @@ fn harness_pick_folder_blocking(initial: Option<String>) -> Result<Option<String
     #[cfg(target_os = "windows")]
     let raw_out: Option<String> = {
         let script = "Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; $d.Description = 'Select project folder'; if ($d.ShowDialog() -eq 'OK') { [Console]::Out.Write($d.SelectedPath) }";
-        let out = Command::new("powershell")
+        let out = crate::util::no_window(Command::new("powershell"))
             .args(["-NoProfile", "-STA", "-Command", script])
             .output()
             .map_err(|e| format!("Failed launching Windows folder picker: {e}"))?;
@@ -306,7 +306,7 @@ pub fn shell_open_url(url: String) -> Result<(), String> {
     };
     #[cfg(target_os = "windows")]
     let mut cmd = {
-        let mut c = Command::new("rundll32");
+        let mut c = crate::util::no_window(Command::new("rundll32"));
         c.args(["url.dll,FileProtocolHandler", &clean]);
         c
     };
