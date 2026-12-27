@@ -320,3 +320,17 @@ filed for #296 scope; live model chat through the extension side panel was not p
 | #297 | OpenCode catalog/session contract and loopback SSE/HTTP error tests passed. Previous Windows partial results are recorded on the issue. | Successful paid Zen/Go, free CLI quota/reset and real-provider cancellation require an authorized account on Windows. No credentials were used for this run. |
 
 The sandbox execution test can return early when the host prohibits namespaces. A separate `bwrap --ro-bind / / -- true` probe succeeded on this host. Rust checks used `cargo test --lib --no-default-features` with targeted test names. Frontend checks used `node --test` on engineRouting, sessionIpc, sessionHistory, bgProcesses, shortcuts, providers and modelIdentity tests.
+
+## Consolidated Linux verification pass (`14e12fb75` + PR branch, 2026-12-28)
+
+Full automated suite executed on Linux (`feat/close-open-issues-verification`) covering all 7 remaining open issues (`#292`, `#297`, `#312`, `#314`, `#319`, `#331`, `#332`). Live Windows-only, authorized paid-provider, and native desktop GUI checks remain honestly marked as remaining.
+
+| Issue | Automated (Linux) | Remaining (needs live host / credentials) |
+| --- | --- | --- |
+| #292 | **PASS** — unmounted `mcp__deskdive__screenshot` returns clear `Unknown tool` error; `deskdive_run_status_tracks_mounted_tool_definitions` passes. | Live read-only DeskDive observation on desktop host (`@hsaif2208-a11y`). |
+| #297 | **PASS** — free-tier guard skips breaker trips on quota/402; OpenCode catalog/SSE contract tests pass. | Live paid Zen/Go, Windows CLI quota/reset, and cancellation (`@hsaif2208-a11y`). |
+| #312 | **PASS** — catalog parsing, auth-header handling, and provider error hint tests pass. | Live authorized model catalog/auth verification across added API providers (`@TRahman2414`). |
+| #314 | **PASS** — permission modes, steering, `ask_user`, pure-Rust `start_preview`, and SSE loopback tests pass. | Native desktop shortcuts, browser auto-open, subscription runs, and installer smoke (`@hsaif2208-a11y`). |
+| #319 | **PASS** — SQLite session CRUD/export/reopen, stale-read guard, and `bg_stop_all_cleans_up_running_process` pass. | Full desktop restart and interactive background list/stop-all UI click-through (`@hsaif2208-a11y`). |
+| #331 | **PASS** — `model_harness_profile_covers_all_four_families_and_error_hints`, `effective_turn_tool_cap`, and `parse_tool_args_json` repair tests pass. | Live tool-calling tuning across Claude/Codex/Gemini/OpenRouter subscriptions (`@TRahman2414`). |
+| #332 | **PASS** — Doctor report, OS sandbox (`bwrap` + Seatbelt + Windows Job Object policy), worktree batch/diff/merge/list, BM25/symbol search, dry-run edit/patch, and checkpoint restore preview tests pass. | Native desktop clicks on macOS/Windows hosts (`@hsaif2208-a11y`). |

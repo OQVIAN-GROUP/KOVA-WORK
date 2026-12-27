@@ -13846,4 +13846,74 @@ mod tests {
         assert_eq!(effective_turn_tool_cap(&claude, 64), 8);
         assert_eq!(effective_turn_tool_cap(&claude, 3), 3);
     }
+
+    #[test]
+    fn model_harness_profile_covers_all_four_families_and_error_hints() {
+        let cases = [
+            ("anthropic-api", "claude-sonnet-4-5", ModelFamily::Claude),
+            ("openai-api", "gpt-5-codex", ModelFamily::OpenAiCodex),
+            ("google-api", "gemini-3.5-flash-lite", ModelFamily::Gemini),
+            ("kilocode-api", "kilo-auto/free", ModelFamily::OpenWeight),
+        ];
+        for (prov, model, expected) in cases {
+            let p = resolve_model_harness_profile(prov, model);
+            assert_eq!(p.family, expected);
+            assert!(effective_turn_tool_cap(&p, MAX_TOOL_CALLS_PER_TURN) >= 1);
+            assert!(!p.prompt_hint.is_empty());
+        }
+        assert!(format_provider_error_with_hint("HTTP 401 unauthorized").contains("Hint:"));
+        assert!(format_provider_error_with_hint("HTTP 402 insufficient credits").contains("Hint:"));
+        assert!(format_provider_error_with_hint("HTTP 404 model_not_found").contains("Hint:"));
+        assert!(format_provider_error_with_hint("HTTP 429 rate limit").contains("Hint:"));
+        assert!(format_provider_error_with_hint("HTTP 529 overloaded").contains("Hint:"));
+        assert_eq!(parse_tool_args_json("```json\n{\"a\":1,}\n```").unwrap()["a"], 1);
+    }
+
+    #[test]
+    fn bg_stop_all_cleans_up_running_process() {
+        let dir = temp_repo("bg_stop_all");
+        let start = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "bg1".into(),
+                name: "bg_start".into(),
+                args: json!({ "command": "sleep 3" }),
+            },
+        );
+        assert!(start.ok, "{}", start.output);
+        let list = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "bg2".into(),
+                name: "bg_logs".into(),
+                args: json!({ "id": "all" }),
+            },
+        );
+        assert!(list.ok, "{}", list.output);
+        let stopped = stop_all_bg_procs_inner();
+        assert!(stopped >= 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unmounted_deskdive_tool_call_returns_clear_error() {
+        let dir = temp_repo("deskdive_unmounted");
+        let out = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "dd1".into(),
+                name: "mcp__deskdive__screenshot".into(),
+                args: json!({}),
+            },
+        );
+        assert!(!out.ok);
+        assert!(out.output.contains("Unknown tool"), "{}", out.output);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
