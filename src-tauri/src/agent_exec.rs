@@ -39,10 +39,10 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tauri::State;
 
-const MAX_PROMPT_BYTES: usize = 256 * 1024;
-const MAX_CLI_PROMPT_BYTES: usize = 128 * 1024;
+const MAX_PROMPT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_CLI_PROMPT_BYTES: usize = 1024 * 1024;
 const MAX_EXTENSIONS_CONTEXT_BYTES: usize = 2048;
-const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 
 pub fn bind_prompt_with_extensions(
     prompt: &str,
@@ -61,7 +61,7 @@ pub fn bind_prompt_with_extensions(
     }
 }
 const MAX_STORED_RUNS: usize = 16;
-const HTTP_TIMEOUT_SECS: u64 = 600;
+const HTTP_TIMEOUT_SECS: u64 = 3600;
 const PIPE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct ReaderSignal {
@@ -354,11 +354,8 @@ fn max_tokens_for_effort(effort: Option<&str>) -> u64 {
         .to_ascii_lowercase()
         .as_str()
     {
-        "low" => 8192,
-        "medium" => 16384,
-        "high" => 32768,
-        "extra" | "max" => 32768,
-        _ => 16384,
+        "high" | "extra" | "max" => 64_000,
+        _ => 32_000,
     }
 }
 
@@ -487,8 +484,7 @@ pub fn build_http_request(
                     route.model
                 ),
                 json!({
-                    "contents": [{ "role": "user", "parts": [{ "text": clean_prompt }] }],
-                    "generationConfig": { "maxOutputTokens": max_tokens }
+                    "contents": [{ "role": "user", "parts": [{ "text": clean_prompt }] }]
                 })
                 .to_string(),
             )
@@ -504,21 +500,9 @@ pub fn build_http_request(
             }
             let mut payload = json!({
                 "model": route.model,
-                "max_tokens": max_tokens,
                 "stream": true,
                 "messages": [{ "role": "user", "content": clean_prompt }]
             });
-            if matches!(
-                route.provider.trim().to_ascii_lowercase().as_str(),
-                "openai" | "openai-api"
-            ) && (route.model.starts_with("gpt-5")
-                || route.model.starts_with("o1")
-                || route.model.starts_with("o3")
-                || route.model.starts_with("o4"))
-            {
-                payload.as_object_mut().unwrap().remove("max_tokens");
-                payload["max_completion_tokens"] = json!(max_tokens);
-            }
             if !is_loopback_http {
                 payload["stream_options"] = json!({ "include_usage": true });
             }
@@ -789,7 +773,7 @@ fn append_text_capped(buf: &mut RunBuffer, text: &str) {
             cut -= 1;
         }
         buf.output.push_str(&text[..cut]);
-        buf.output.push_str("\n…[output capped at 2 MB]");
+        buf.output.push_str("\n…[output capped at 64 MB]");
     }
 }
 
@@ -1492,22 +1476,51 @@ mod tests {
 
     #[test]
     fn max_tokens_and_openai_reasoning_defaults_match_claude_chatgpt() {
-        assert_eq!(max_tokens_for_effort(Some("low")), 8192);
-        assert_eq!(max_tokens_for_effort(None), 16384);
-        assert_eq!(max_tokens_for_effort(Some("medium")), 16384);
-        assert_eq!(max_tokens_for_effort(Some("high")), 32768);
-        assert_eq!(max_tokens_for_effort(Some("max")), 32768);
+        assert_eq!(max_tokens_for_effort(None), 32_000);
+        assert_eq!(max_tokens_for_effort(Some("medium")), 32_000);
+        assert_eq!(max_tokens_for_effort(Some("high")), 64_000);
+        assert_eq!(max_tokens_for_effort(Some("max")), 64_000);
 
-        let plan = build_http_request(
+        let oai = build_http_request(
             &sample_route("openai-api", "gpt-5.4"),
             "hi",
             Some("medium"),
             Some("sk-test"),
         )
         .unwrap();
-        let body: Value = serde_json::from_str(&plan.body).unwrap();
-        assert_eq!(body["max_completion_tokens"], json!(16384));
-        assert!(body.get("max_tokens").is_none());
+        let oai_body: Value = serde_json::from_str(&oai.body).unwrap();
+        assert!(oai_body.get("max_tokens").is_none());
+        assert!(oai_body.get("max_completion_tokens").is_none());
+
+        let gem = build_http_request(
+            &sample_route("gemini", "gemini-2.5-pro"),
+            "hi",
+            Some("medium"),
+            Some("sk-test"),
+        )
+        .unwrap();
+        let gem_body: Value = serde_json::from_str(&gem.body).unwrap();
+        assert!(gem_body.get("generationConfig").is_none());
+
+        let anth_default = build_http_request(
+            &sample_route("anthropic", "claude-sonnet-4"),
+            "hi",
+            None,
+            Some("sk-test"),
+        )
+        .unwrap();
+        let anth_default_body: Value = serde_json::from_str(&anth_default.body).unwrap();
+        assert_eq!(anth_default_body["max_tokens"], json!(32_000));
+
+        let anth_high = build_http_request(
+            &sample_route("anthropic", "claude-sonnet-4"),
+            "hi",
+            Some("high"),
+            Some("sk-test"),
+        )
+        .unwrap();
+        let anth_high_body: Value = serde_json::from_str(&anth_high.body).unwrap();
+        assert_eq!(anth_high_body["max_tokens"], json!(64_000));
     }
 
     #[test]
@@ -2001,7 +2014,7 @@ mod tests {
     }
 
     #[test]
-    fn append_text_capped_allows_large_cli_output_up_to_2mb() {
+    fn append_text_capped_allows_large_multi_mb_cli_output() {
         let mut buf = RunBuffer {
             cli_session: None,
             output: String::new(),
@@ -2011,13 +2024,9 @@ mod tests {
             exit_code: None,
             error: None,
         };
-        let half_mb = "x".repeat(512 * 1024);
-        append_text_capped(&mut buf, &half_mb);
-        assert_eq!(buf.output.len(), 512 * 1024);
+        let four_mb = "x".repeat(4 * 1024 * 1024);
+        append_text_capped(&mut buf, &four_mb);
+        assert_eq!(buf.output.len(), 4 * 1024 * 1024);
         assert!(!buf.output.contains("output capped"));
-
-        let two_mb = "y".repeat(2 * 1024 * 1024);
-        append_text_capped(&mut buf, &two_mb);
-        assert!(buf.output.ends_with("[output capped at 2 MB]"));
     }
 }

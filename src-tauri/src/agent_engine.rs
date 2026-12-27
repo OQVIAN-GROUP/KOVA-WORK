@@ -53,7 +53,7 @@ static ENGINE_RUN_SEQ: AtomicU64 = AtomicU64::new(1);
 static TEMP_PROFILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const HARD_MAX_TURNS: usize = 200;
-const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
+const MAX_TOOL_OUTPUT_BYTES: usize = 128 * 1024;
 const MAX_WRITE_BYTES: usize = 256 * 1024;
 const MAX_SEARCH_MATCHES: usize = 50;
 const MAX_STORED_ENGINE_RUNS: usize = 16;
@@ -70,9 +70,9 @@ const MAX_CONSECUTIVE_TOOL_FAILURES: usize = 3;
 const MAX_TOOL_CALLS_PER_TURN: usize = 64;
 const MAX_RUN_TOTAL_TOKENS: u64 = 1_000_000;
 const MAX_MESSAGES_CONTEXT_BYTES: usize = 256 * 1024;
-const MAX_STREAM_TEXT_BYTES: usize = 2 * 1024 * 1024;
-const MAX_SUBPROCESS_RETAIN_BYTES: usize = 64 * 1024;
-const MAX_SUBPROCESS_KILL_BYTES: usize = 8 * 1024 * 1024;
+const MAX_STREAM_TEXT_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SUBPROCESS_RETAIN_BYTES: usize = 128 * 1024;
+const MAX_SUBPROCESS_KILL_BYTES: usize = 32 * 1024 * 1024;
 const MAX_WEB_FETCH_BYTES: usize = 2 * 1024 * 1024;
 const MAX_WEB_SEARCH_BYTES: usize = 524_288;
 const BRAVE_SEARCH_KEY: &str = "brave_search_api_key";
@@ -6221,9 +6221,14 @@ fn dispatch_turn_http_with_reasoning(
             })?;
             headers.push(("x-api-key".into(), key.to_string()));
             headers.push(("anthropic-version".into(), "2023-06-01".into()));
+            let max_tokens = if matches!(effort, Some("high" | "max")) {
+                64_000
+            } else {
+                32_000
+            };
             let mut payload = json!({
                 "model": model,
-                "max_tokens": 32768,
+                "max_tokens": max_tokens,
                 "stream": true,
                 "system": build_anthropic_cached_system(system_prompt),
                 "messages": apply_anthropic_message_cache(messages)
@@ -6261,19 +6266,6 @@ fn dispatch_turn_http_with_reasoning(
                 "stream": true,
                 "messages": full_msgs
             });
-            if !is_router {
-                payload["max_tokens"] = json!(32768);
-            }
-            if !is_router
-                && provider_label == "openai-api"
-                && (model.starts_with("gpt-5")
-                    || model.starts_with("o1")
-                    || model.starts_with("o3")
-                    || model.starts_with("o4"))
-            {
-                payload.as_object_mut().unwrap().remove("max_tokens");
-                payload["max_completion_tokens"] = json!(32768);
-            }
             if let Some(effort) = openai_effort(provider_label, model, effort) {
                 payload["reasoning_effort"] = json!(effort);
             }
