@@ -144,6 +144,7 @@ fn is_read_only_tool(name: &str) -> bool {
             | "list_dir"
             | "glob_files"
             | "search_text"
+            | "bg_logs"
             | "git_status_diff"
             | "lsp_diagnostics"
             | "memory_recall"
@@ -252,6 +253,19 @@ fn summarize_tool_call(call: &ToolCall) -> String {
             .get("path")
             .and_then(Value::as_str)
             .unwrap_or("(path)")
+            .to_string(),
+        "bg_start" => call
+            .args
+            .get("command")
+            .or_else(|| call.args.get("cmd"))
+            .and_then(Value::as_str)
+            .unwrap_or("(command)")
+            .to_string(),
+        "bg_logs" | "bg_stop" => call
+            .args
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("(id)")
             .to_string(),
         "glob_files" => call
             .args
@@ -595,6 +609,28 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
                 "command": { "type": "string" },
                 "bin": { "type": "string" },
                 "args": { "type": "array", "items": { "type": "string" } }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "bg_start",
+            "description": "Start a long-running background shell command (dev server, watcher) inside the repo. Returns a process id.",
+            "parameters": { "type": "object", "required": ["command"], "properties": {
+                "command": { "type": "string" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "bg_logs",
+            "description": "Read the latest stdout/stderr lines and status of a background process started with bg_start.",
+            "parameters": { "type": "object", "required": ["id"], "properties": {
+                "id": { "type": "string" },
+                "tailLines": { "type": "integer" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "bg_stop",
+            "description": "Stop a running background process started with bg_start and clean up its process tree.",
+            "parameters": { "type": "object", "required": ["id"], "properties": {
+                "id": { "type": "string" }
             }}
         }}),
         json!({ "type": "function", "function": {
@@ -3197,10 +3233,68 @@ fn post_edit_diagnostics_note(repo_root: &Path, rel: &str) -> Option<String> {
     format_post_edit_diagnostics(rel, &report.diagnostics)
 }
 
+const MAX_BG_PROCS: usize = 4;
+const MAX_BG_LOG_BYTES: usize = 64 * 1024;
+const BG_PROC_MAX_TTL: Duration = Duration::from_secs(30 * 60);
+
+struct BgProcess {
+    child: Child,
+    logs: Arc<Mutex<Vec<u8>>>,
+    started_at: Instant,
+}
+
+fn bg_procs() -> &'static Mutex<std::collections::HashMap<String, BgProcess>> {
+    static BG_PROCS: std::sync::OnceLock<Mutex<std::collections::HashMap<String, BgProcess>>> =
+        std::sync::OnceLock::new();
+    BG_PROCS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn append_capped_bg_log(slot: &Arc<Mutex<Vec<u8>>>, chunk: &[u8]) {
+    if let Ok(mut buf) = slot.lock() {
+        buf.extend_from_slice(chunk);
+        if buf.len() > MAX_BG_LOG_BYTES {
+            let drain = buf.len() - MAX_BG_LOG_BYTES;
+            buf.drain(..drain);
+        }
+    }
+}
+
+fn spawn_bg_pipe_reader<R: Read + Send + 'static>(mut r: R, logs: Arc<Mutex<Vec<u8>>>) {
+    thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match r.read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => append_capped_bg_log(&logs, &buf[..n]),
+            }
+        }
+    });
+}
+
+fn prune_expired_bg_procs(map: &mut std::collections::HashMap<String, BgProcess>) {
+    let expired: Vec<String> = map
+        .iter()
+        .filter(|(_, p)| p.started_at.elapsed() > BG_PROC_MAX_TTL)
+        .map(|(k, _)| k.clone())
+        .collect();
+    for id in expired {
+        if let Some(mut proc) = map.remove(&id) {
+            crate::governor::kill_process_tree(&mut proc.child);
+        }
+    }
+}
+
 fn is_parallel_read_only_tool(name: &str) -> bool {
     matches!(
         name,
-        "read_file" | "list_dir" | "glob_files" | "search_text" | "git_status_diff" | "lsp_diagnostics" | "memory_recall"
+        "read_file"
+            | "list_dir"
+            | "glob_files"
+            | "search_text"
+            | "git_status_diff"
+            | "lsp_diagnostics"
+            | "memory_recall"
+            | "bg_logs"
     )
 }
 
@@ -3444,6 +3538,110 @@ pub(crate) fn execute_tool_with_runtime(
             }
             items.sort();
             Ok(items.join("\n"))
+        })(),
+        "bg_start" => (|| -> Result<String, String> {
+            static BG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let cmd_str = call
+                .args
+                .get("command")
+                .or_else(|| call.args.get("cmd"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            validate_shell_command(cmd_str)?;
+            let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
+            prune_expired_bg_procs(&mut map);
+            let mut active = 0usize;
+            for p in map.values_mut() {
+                if matches!(p.child.try_wait(), Ok(None)) {
+                    active += 1;
+                }
+            }
+            if active >= MAX_BG_PROCS {
+                return Err(format!(
+                    "Background process limit reached ({MAX_BG_PROCS}). Stop one with bg_stop first."
+                ));
+            }
+            #[cfg(unix)]
+            let mut cmd = no_window(Command::new("sh"));
+            #[cfg(unix)]
+            cmd.args(["-c", cmd_str]);
+            #[cfg(windows)]
+            let mut cmd = no_window(Command::new("cmd"));
+            #[cfg(windows)]
+            cmd.args(["/C", cmd_str]);
+            cmd.current_dir(repo_root)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            crate::governor::configure_process_group(&mut cmd);
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("Failed spawning background command: {e}"))?;
+            let logs = Arc::new(Mutex::new(Vec::new()));
+            if let Some(stdout) = child.stdout.take() {
+                spawn_bg_pipe_reader(stdout, Arc::clone(&logs));
+            }
+            if let Some(stderr) = child.stderr.take() {
+                spawn_bg_pipe_reader(stderr, Arc::clone(&logs));
+            }
+            let id = format!("bg-{}", BG_SEQ.fetch_add(1, Ordering::Relaxed));
+            map.insert(
+                id.clone(),
+                BgProcess {
+                    child,
+                    logs,
+                    started_at: Instant::now(),
+                },
+            );
+            Ok(format!("Started background process {id}: {cmd_str}"))
+        })(),
+        "bg_logs" => (|| -> Result<String, String> {
+            let id = call
+                .args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let tail_lines = call
+                .args
+                .get("tailLines")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(80)
+                .clamp(1, 400);
+            let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
+            let Some(proc) = map.get_mut(id) else {
+                return Err(format!("Unknown background process: {id}"));
+            };
+            let status = match proc.child.try_wait() {
+                Ok(None) => "running".to_string(),
+                Ok(Some(st)) => format!("exited({})", st.code().unwrap_or(-1)),
+                Err(e) => format!("error({e})"),
+            };
+            let raw = proc
+                .logs
+                .lock()
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default();
+            let lines: Vec<&str> = raw.lines().collect();
+            let start = lines.len().saturating_sub(tail_lines);
+            Ok(format!("status={status}\n{}", lines[start..].join("\n")))
+        })(),
+        "bg_stop" => (|| -> Result<String, String> {
+            let id = call
+                .args
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let mut proc = {
+                let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
+                map.remove(id)
+                    .ok_or_else(|| format!("Unknown background process: {id}"))?
+            };
+            crate::governor::kill_process_tree(&mut proc.child);
+            Ok(format!("Stopped background process {id}"))
         })(),
         "glob_files" => (|| -> Result<String, String> {
             let pattern = call
@@ -5294,6 +5492,7 @@ fn normalize_tool_call_args(tool_name: &str, args: &mut Value) {
             }
         }
         "run_command" => alias("command", &["cmd"]),
+        "bg_start" => alias("command", &["cmd"]),
         "glob_files" => {
             alias("pattern", &["glob"]);
             alias("path", &["dir", "directory"]);
@@ -8063,8 +8262,8 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 22);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 23);
+        assert_eq!(base_tools.as_array().unwrap().len(), 25);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 26);
         for required in [
             "edit_file",
             "create_dir",
@@ -8630,6 +8829,92 @@ mod tests {
     }
 
     #[test]
+    fn bg_process_start_logs_and_stop_lifecycle() {
+        let repo = temp_repo("bg-procs");
+        for bad in ["sudo ls", "rm -rf /"] {
+            let res = execute_tool(
+                &repo,
+                "company",
+                None,
+                &ToolCall {
+                    id: "bad".into(),
+                    name: "bg_start".into(),
+                    args: json!({ "command": bad }),
+                },
+            );
+            assert!(!res.ok, "expected {bad} to be blocked");
+        }
+        #[cfg(unix)]
+        let start_cmd = "echo bg_hello && sleep 30";
+        #[cfg(windows)]
+        let start_cmd = "echo bg_hello";
+        let started = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "b1".into(),
+                name: "bg_start".into(),
+                args: json!({ "command": start_cmd }),
+            },
+        );
+        assert!(started.ok, "{}", started.output);
+        let id = started
+            .output
+            .split_whitespace()
+            .find(|w| w.starts_with("bg-"))
+            .unwrap()
+            .trim_end_matches(':')
+            .to_string();
+
+        let mut saw_output = false;
+        for _ in 0..40 {
+            let logs = execute_tool(
+                &repo,
+                "company",
+                None,
+                &ToolCall {
+                    id: "b2".into(),
+                    name: "bg_logs".into(),
+                    args: json!({ "id": id }),
+                },
+            );
+            if logs.ok && logs.output.contains("bg_hello") {
+                saw_output = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert!(saw_output, "expected bg_hello in background logs");
+
+        let stopped = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "b3".into(),
+                name: "bg_stop".into(),
+                args: json!({ "id": id }),
+            },
+        );
+        assert!(stopped.ok, "{}", stopped.output);
+
+        let after = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "b4".into(),
+                name: "bg_logs".into(),
+                args: json!({ "id": id }),
+            },
+        );
+        assert!(!after.ok);
+        assert!(after.output.contains("Unknown background process"));
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
     fn gitignore_aware_search_and_glob_files_skip_ignored_paths() {
         let repo = temp_repo("gitignore-glob");
         fs::write(repo.join(".gitignore"), "*.log\nbuild/\n!keep.log\n").unwrap();
@@ -8954,7 +9239,7 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 5);
-        assert_eq!(full_tools.as_array().unwrap().len(), 22);
+        assert_eq!(full_tools.as_array().unwrap().len(), 25);
         assert!(is_read_only_tool("load_skill") && is_untrusted_external_tool("load_skill"));
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(
