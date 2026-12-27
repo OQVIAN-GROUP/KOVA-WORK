@@ -18,6 +18,22 @@ export interface EngineDoctorReport extends RuntimeHealth {
   };
 }
 
+export interface CheckpointRestorePreview {
+  id: string;
+  commit: string;
+  identical: boolean;
+  fileCount: number;
+  insertions: number;
+  deletions: number;
+  truncated: boolean;
+  files: Array<{
+    path: string;
+    status: string;
+    added: number;
+    removed: number;
+  }>;
+}
+
 export interface SandboxStatus {
   platform: string;
   backend: 'bwrap' | 'seatbelt' | 'none' | string;
@@ -159,6 +175,16 @@ export function pruneCheckpoints(
 ): Promise<{ pruned: number; kept: number }> {
   return invoke<{ pruned: number; kept: number }>('checkpoint_prune', {
     keepLast: keepLast ?? 20,
+    repoCwd: repoCwd ?? null,
+  });
+}
+
+export function previewCheckpointRestore(
+  id: string,
+  repoCwd?: string,
+): Promise<CheckpointRestorePreview> {
+  return invoke<CheckpointRestorePreview>('checkpoint_restore_preview', {
+    id,
     repoCwd: repoCwd ?? null,
   });
 }

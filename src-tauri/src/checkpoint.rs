@@ -466,6 +466,31 @@ pub async fn checkpoint_prune(
     .map_err(|e| format!("checkpoint_prune task failed: {e}"))?
 }
 
+pub fn checkpoint_restore_preview_blocking(
+    id: String,
+    repo_cwd: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let diff = checkpoint_diff_blocking(id, repo_cwd)?;
+    Ok(serde_json::json!({
+        "id": diff.id,
+        "commit": diff.commit,
+        "identical": diff.identical,
+        "fileCount": diff.file_count,
+        "insertions": diff.insertions,
+        "deletions": diff.deletions,
+        "truncated": diff.truncated,
+        "files": diff.files,
+    }))
+}
+
+#[tauri::command]
+pub async fn checkpoint_restore_preview(
+    id: String,
+    repo_cwd: Option<String>,
+) -> Result<serde_json::Value, String> {
+    crate::util::run_blocking(move || checkpoint_restore_preview_blocking(id, repo_cwd)).await
+}
+
 pub fn checkpoint_diff_blocking(id: String, repo_cwd: Option<String>) -> Result<CheckpointDiff, String> {
     if !valid_cp_id(&id) {
         return Err("invalid checkpoint id".to_string());
@@ -1122,6 +1147,24 @@ mod tests {
         assert_eq!(res["kept"], 1);
         let remaining = checkpoint_list_blocking(Some(dir_str)).expect("list");
         assert_eq!(remaining.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkpoint_restore_preview_reports_modified_files() {
+        let dir = init_temp_repo("restore_preview");
+        let dir_str = dir.to_string_lossy().to_string();
+        fs::write(dir.join("note.txt"), "v1\n").expect("write");
+        let _ = git_stdout(&dir, &["add", "note.txt"]).expect("git add");
+        let _ = git_stdout(&dir, &["commit", "-m", "init"]).expect("git commit");
+        let cp = checkpoint_save_blocking(Some("before-edit".into()), Some(dir_str.clone()))
+            .expect("save checkpoint");
+        fs::write(dir.join("note.txt"), "v2 changed\n").expect("edit");
+
+        let preview = checkpoint_restore_preview_blocking(cp.id, Some(dir_str))
+            .expect("restore preview");
+        assert_eq!(preview["identical"], false);
+        assert!(preview["fileCount"].as_u64().unwrap_or(0) >= 1);
         let _ = fs::remove_dir_all(&dir);
     }
 }

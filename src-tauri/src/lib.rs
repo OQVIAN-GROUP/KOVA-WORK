@@ -149,6 +149,7 @@ pub fn run() {
             checkpoint::checkpoint_restore,
             checkpoint::checkpoint_diff,
             checkpoint::checkpoint_prune,
+            checkpoint::checkpoint_restore_preview,
             runner::runner_start_task,
             runner::runner_finish_task,
             harness::harness_verify,

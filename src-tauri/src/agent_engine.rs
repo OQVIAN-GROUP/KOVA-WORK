@@ -4154,11 +4154,48 @@ pub(crate) fn execute_tool_with_runtime(
                 .and_then(Value::as_str)
                 .map(|s| s.trim().to_ascii_lowercase())
                 .unwrap_or_else(|| "status_diff".into());
-            if matches!(mode.as_str(), "log" | "staged" | "branch") {
+            let path_filter = call
+                .args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(p) = path_filter {
+                if p.starts_with('-') || p.contains("..") {
+                    return Err("Invalid git_status_diff 'path' filter".into());
+                }
+            }
+            let rev = call
+                .args
+                .get("rev")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("HEAD");
+            if rev.starts_with('-') || rev.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err("Invalid git_status_diff 'rev' value".into());
+            }
+            if matches!(mode.as_str(), "log" | "staged" | "branch" | "show") {
                 let mut cmd = no_window(Command::new("git"));
                 match mode.as_str() {
-                    "log" => { cmd.args(["log", "-n", "20", "--oneline", "--decorate"]); }
-                    "staged" => { cmd.args(["diff", "--cached", "--no-color"]); }
+                    "log" => {
+                        cmd.args(["log", "-n", "20", "--oneline", "--decorate"]);
+                        if let Some(p) = path_filter {
+                            cmd.args(["--", p]);
+                        }
+                    }
+                    "staged" => {
+                        cmd.args(["diff", "--cached", "--no-color"]);
+                        if let Some(p) = path_filter {
+                            cmd.args(["--", p]);
+                        }
+                    }
+                    "show" => {
+                        cmd.args(["show", "--stat", "--no-color", rev]);
+                        if let Some(p) = path_filter {
+                            cmd.args(["--", p]);
+                        }
+                    }
                     _ => { cmd.args(["branch", "-vv"]); }
                 }
                 cmd.current_dir(repo_root);
@@ -4210,7 +4247,11 @@ pub(crate) fn execute_tool_with_runtime(
                 return Err(cap_utf8(&err, MAX_TOOL_OUTPUT_BYTES));
             }
             let mut diff_cmd = no_window(Command::new("git"));
-            diff_cmd.args(["diff", "--no-color"]).current_dir(repo_root);
+            diff_cmd.args(["diff", "--no-color"]);
+            if let Some(p) = path_filter {
+                diff_cmd.args(["--", p]);
+            }
+            diff_cmd.current_dir(repo_root);
             let diff = run_command_captured_with_timeout(
                 &mut diff_cmd,
                 GIT_TIMEOUT,
@@ -13249,6 +13290,56 @@ mod tests {
         assert!(report.get("sandbox").is_some());
         assert!(report["tools"].get("git").is_some());
         assert_eq!(report["repo"]["exists"], true);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_status_diff_supports_path_filter_and_show_mode() {
+        let dir = temp_repo("git_show_path");
+        let git = |args: &[&str]| {
+            let out = crate::util::no_window(Command::new("git"))
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {:?} failed", args);
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        fs::write(dir.join("a.txt"), "a1\n").unwrap();
+        fs::write(dir.join("b.txt"), "b1\n").unwrap();
+        git(&["add", "a.txt", "b.txt"]);
+        git(&["commit", "-m", "init commit"]);
+        fs::write(dir.join("a.txt"), "a2\n").unwrap();
+        fs::write(dir.join("b.txt"), "b2\n").unwrap();
+
+        let show = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "gs1".into(),
+                name: "git_status_diff".into(),
+                args: json!({ "mode": "show" }),
+            },
+        );
+        assert!(show.ok, "{}", show.output);
+        assert!(show.output.contains("init commit"), "{}", show.output);
+
+        let scoped = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "gs2".into(),
+                name: "git_status_diff".into(),
+                args: json!({ "mode": "status_diff", "path": "a.txt" }),
+            },
+        );
+        assert!(scoped.ok, "{}", scoped.output);
+        assert!(scoped.output.contains("+a2"), "{}", scoped.output);
+        assert!(!scoped.output.contains("+b2"), "{}", scoped.output);
         let _ = fs::remove_dir_all(&dir);
     }
 }
