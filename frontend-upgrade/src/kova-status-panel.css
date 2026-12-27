@@ -569,3 +569,16 @@
   color: var(--warning);
   border-color: color-mix(in srgb, var(--warning) 55%, transparent);
 }
+
+/* Session status badge states (#320) */
+.ksp-group-meta[data-state="live"] {
+  color: var(--success, #2f9e68);
+}
+
+.ksp-group-meta[data-state="warn"] {
+  color: var(--warning, #d97706);
+}
+
+.ksp-group-meta[data-state="off"] {
+  color: var(--muted);
+}
