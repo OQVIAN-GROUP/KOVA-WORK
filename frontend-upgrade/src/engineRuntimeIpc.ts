@@ -8,6 +8,32 @@ export interface RuntimeHealth {
   platform: string;
 }
 
+export interface EngineDoctorReport extends RuntimeHealth {
+  sandbox: SandboxStatus;
+  tools: Record<string, boolean>;
+  repo: {
+    exists: boolean;
+    isGitRepo: boolean;
+    stack: string;
+  };
+}
+
+export interface CheckpointRestorePreview {
+  id: string;
+  commit: string;
+  identical: boolean;
+  fileCount: number;
+  insertions: number;
+  deletions: number;
+  truncated: boolean;
+  files: Array<{
+    path: string;
+    status: string;
+    added: number;
+    removed: number;
+  }>;
+}
+
 export interface SandboxStatus {
   platform: string;
   backend: 'bwrap' | 'seatbelt' | 'none' | string;
@@ -121,6 +147,12 @@ export function getRuntimeHealth(): Promise<RuntimeHealth> {
   return invoke<RuntimeHealth>('engine_runtime_health');
 }
 
+export function getEngineDoctorReport(repoCwd?: string): Promise<EngineDoctorReport> {
+  return invoke<EngineDoctorReport>('engine_doctor_report', {
+    repoCwd: repoCwd ?? null,
+  });
+}
+
 export function getSandboxStatus(): Promise<SandboxStatus> {
   return invoke<SandboxStatus>('harness_sandbox_status');
 }
@@ -161,6 +193,16 @@ export function pruneCheckpoints(
 ): Promise<{ pruned: number; kept: number }> {
   return invoke<{ pruned: number; kept: number }>('checkpoint_prune', {
     keepLast: keepLast ?? 20,
+    repoCwd: repoCwd ?? null,
+  });
+}
+
+export function previewCheckpointRestore(
+  id: string,
+  repoCwd?: string,
+): Promise<CheckpointRestorePreview> {
+  return invoke<CheckpointRestorePreview>('checkpoint_restore_preview', {
+    id,
     repoCwd: repoCwd ?? null,
   });
 }
@@ -286,4 +328,22 @@ export function mergeWorktreeSubagent(
     branch,
     squash,
   });
+}
+
+export function startWorktreeSubagentBatch(params: {
+  workspaceId: string;
+  provider: string;
+  model: string;
+  repoCwd: string;
+  slices: Array<{ taskId: string; prompt: string }>;
+  secretName?: string;
+  maxTurns?: number;
+  permissionMode?: string;
+  systemPrompt?: string;
+  effort?: string;
+}): Promise<{
+  started: WorktreeSubagentHandle[];
+  errors: Array<{ taskId: string; error: string }>;
+}> {
+  return invoke('engine_subagent_worktree_batch', params);
 }

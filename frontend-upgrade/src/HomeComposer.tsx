@@ -536,20 +536,33 @@ export default function HomeComposer({
     const fetchModels = () => {
       const current = ++request;
       setModelsStatus('Loading models…');
-      invoke<Array<{ providerId: string; providerLabel: string; id: string; name: string; free: boolean }>>('providers_fetch_models')
-        .then(items => {
+      invoke<{
+        models: Array<{ providerId: string; providerLabel: string; id: string; name: string; free: boolean }>;
+        providers: Array<{ providerId: string; providerLabel: string; state: string; summary: string; modelCount: number }>;
+      }>('providers_fetch_catalog')
+        .then(catalog => {
           if (!active || current !== request) return;
-          if (Array.isArray(items) && items.length > 0) {
+          const items = Array.isArray(catalog?.models) ? catalog.models : [];
+          const providers = Array.isArray(catalog?.providers) ? catalog.providers : [];
+          if (items.length > 0) {
             setLiveModels(items.map(m => ({
               key: `${m.providerId}::${m.id}`,
               name: m.name,
               group: m.providerLabel,
               free: m.free,
             })));
-            setModelsStatus('');
+            const unavailable = providers.filter(p =>
+              p.state !== 'available' && p.providerId !== 'opencode-sub',
+            );
+            setModelsStatus(unavailable.length > 0
+              ? unavailable.map(p => `${p.providerLabel}: ${p.summary}`).join(' · ')
+              : '');
           } else {
             setLiveModels([]);
-            setModelsStatus('No live models returned — check API keys in Settings → Providers.');
+            const unavailable = providers.filter(p => p.state !== 'available');
+            setModelsStatus(unavailable.length > 0
+              ? unavailable.map(p => `${p.providerLabel}: ${p.summary}`).join(' · ')
+              : 'No live models returned — check provider connections in Settings → Providers.');
           }
         })
         .catch(() => {
