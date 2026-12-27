@@ -35,6 +35,7 @@ import { WORKBENCH_LAUNCHER_ITEMS, type WorkbenchView, type WorkbenchWidthMode }
 import FloatingAgent from './FloatingAgent';
 import ShortcutsHelp from './ShortcutsHelp';
 import ConnectProviderModal from './components/ConnectProviderModal';
+import BgProcessIndicator from './components/BgProcessIndicator';
 import { isShortcutsHelpTrigger } from './shortcuts';
 import { safeGetItem, safeSetItem } from './storage';
 import { DEFAULT_LAST_MODEL, loadLastModel, saveLastModel, type CliProviderId, type LastModelSelection } from './lastModel';
@@ -492,6 +493,7 @@ function App() {
     if (!inSidebar) {
       return (
         <>
+          <BgProcessIndicator variant="rail" active={sidebarHidden || inSettings} />
           <button type="button" title="Search pages (Ctrl K)" aria-label="Search pages" onClick={() => setPaletteOpen(true)}><Icon name="search" /></button>
           <div className="profile rail-profile">
             <button type="button" title="Account & Settings" aria-label="Account & Settings" aria-expanded={menu} onClick={() => setMenu(!menu)}>
@@ -524,7 +526,9 @@ function App() {
       );
     }
     return (
-      <div className="profile kova-account-footer">
+      <>
+        <BgProcessIndicator variant="sidebar" active={!sidebarHidden && !inSettings} />
+        <div className="profile kova-account-footer">
         {menu && (
           <div className="menu sidebar-profile-menu kova-account-menu" role="menu">
             <button type="button" role="menuitem" onClick={() => { navigateSection('Workspace settings'); setMenu(false); }}>
@@ -554,7 +558,8 @@ function App() {
           </span>
           <PageIcon name="chevron-down" size={12} strokeWidth={1.9} className={menu ? 'kova-account-chev is-open' : 'kova-account-chev'} />
         </button>
-      </div>
+        </div>
+      </>
     );
   }
   return <div

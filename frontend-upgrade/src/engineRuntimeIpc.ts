@@ -30,10 +30,9 @@ export interface ActiveRunSummary {
 
 export interface BgProcSummary {
   id: string;
-  pid: number;
-  command: string;
-  running: boolean;
-  uptimeSecs?: number;
+  status: string;
+  uptimeSecs: number;
+  lastLine: string;
 }
 
 export interface McpPoolSession {
