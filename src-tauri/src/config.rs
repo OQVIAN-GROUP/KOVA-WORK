@@ -93,9 +93,9 @@ pub struct HarnessSettings {
 impl Default for HarnessSettings {
     fn default() -> Self {
         Self {
-            max_turns: 40,
-            max_minutes: 30,
-            max_cost_usd: 5.0,
+            max_turns: 500,
+            max_minutes: 1440,
+            max_cost_usd: 1000.0,
             auto_verify: true,
             worktree_non_force_default: true,
         }
@@ -870,7 +870,7 @@ mod tests {
         assert_eq!(updated.theme, ThemeMode::Dark);
         assert_eq!(updated.default_relay_sender, "Ahnaf");
         assert_eq!(updated.harness.max_turns, 80);
-        assert_eq!(updated.harness.max_minutes, 30);
+        assert_eq!(updated.harness.max_minutes, 1440);
         assert!((updated.harness.max_cost_usd - 12.35).abs() < f64::EPSILON);
 
         let raw = read_config_from(&path).unwrap();

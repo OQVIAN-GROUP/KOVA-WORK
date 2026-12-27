@@ -788,7 +788,7 @@ pub fn harness_budget_check(
     let val = read_json_capped(
         &path,
         MAX_JSON_BYTES,
-        json!({ "maxTurns": 40, "maxMinutes": 30.0, "maxCostUsd": 5.0 }),
+        json!({ "maxTurns": 500, "maxMinutes": 1440.0, "maxCostUsd": 1000.0 }),
     )?;
     let (max_turns, max_minutes, max_cost_usd) = parse_budget_values(&val, &path)?;
     Ok(evaluate_budget(
