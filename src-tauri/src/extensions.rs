@@ -2068,8 +2068,8 @@ pub(crate) struct DiscoveredSkill {
 }
 
 const MAX_DISCOVERED_SKILLS: usize = 48;
-const MAX_SKILL_CATALOG_BYTES: usize = 1500;
-const MAX_LOADED_SKILLS: usize = 2;
+const MAX_SKILL_CATALOG_BYTES: usize = 16 * 1024;
+const MAX_LOADED_SKILLS: usize = 8;
 
 fn contains_skill_word(haystack: &str, needle: &str) -> bool {
     if needle.len() < 4 {

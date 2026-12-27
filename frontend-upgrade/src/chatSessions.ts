@@ -8,9 +8,9 @@ export interface ChatSessionItem {
   engineSessionId?: string;
 }
 
-export const MAX_CHAT_SESSIONS = 20;
+export const MAX_CHAT_SESSIONS = 100;
 const MAX_TITLE_LENGTH = 44;
-const MAX_DRAFT_LENGTH = 8192;
+const MAX_DRAFT_LENGTH = 256 * 1024;
 const CONTROL_RE = /[\u0000-\u001f\u007f]/g;
 
 function storageKey(scope: string): string {

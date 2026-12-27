@@ -1,9 +1,9 @@
 import { safeGetItem, safeRemoveItem, safeSetItem } from './storage.ts';
 
-export const MAX_SAVED_TURNS = 40;
-export const MAX_SAVED_TURN_OUTPUT = 24_000;
-export const MAX_SAVED_TOOL_CALLS = 40;
-export const MAX_SAVED_TOOL_OUTPUT = 2000;
+export const MAX_SAVED_TURNS = 200;
+export const MAX_SAVED_TURN_OUTPUT = 512_000;
+export const MAX_SAVED_TOOL_CALLS = 200;
+export const MAX_SAVED_TOOL_OUTPUT = 32_000;
 const SESSION_TURNS_PREFIX = 'kova-session-turns:';
 
 export type SavedTurn = {

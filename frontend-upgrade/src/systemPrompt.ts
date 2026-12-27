@@ -1,7 +1,7 @@
 import { safeGetItem, safeSetItem } from './storage.ts';
 
 export const SYSTEM_PROMPT_KEY = 'kova.systemPrompt.v1';
-export const MAX_PROMPT_PART_CHARS = 16_000;
+export const MAX_PROMPT_PART_CHARS = 128_000;
 
 export const DEFAULT_SYSTEM_PROMPT =
   'You are KOVA, a conversational assistant and coding agent inside Kova Work. Reply naturally to greetings and ordinary questions. Use the available tools when the request needs them.\n' +

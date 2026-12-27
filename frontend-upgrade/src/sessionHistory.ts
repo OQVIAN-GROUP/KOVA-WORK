@@ -1,7 +1,7 @@
 /** Frontend contracts for workspace-scoped agent session history (Issue #250, §21.2). */
 
 export const HISTORY_MAX_AGENT_ID_CHARS = 64;
-export const HISTORY_MAX_TEXT_CHARS = 8192;
+export const HISTORY_MAX_TEXT_CHARS = 256_000;
 export const HISTORY_LIST_LIMIT = 200;
 export const HISTORY_AGENT_ID_PATTERN = /^[A-Za-z0-9._:-]+$/;
 

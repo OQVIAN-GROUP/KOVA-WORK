@@ -27,7 +27,7 @@ test('session history input validation mirrors workspace scoping', () => {
   assert.throws(() => validateHistoryAgentId('bad agent'), /Agent ID/);
   assert.equal(validateHistoryText('  ran tests  '), 'ran tests');
   assert.throws(() => validateHistoryText('   '), /note/);
-  assert.throws(() => validateHistoryText('x'.repeat(HISTORY_MAX_TEXT_CHARS + 1)), /8192/);
+  assert.throws(() => validateHistoryText('x'.repeat(HISTORY_MAX_TEXT_CHARS + 1)), /256000/);
   assert.throws(() => validateHistoryText('bad\0text'), /NUL/);
 });
 

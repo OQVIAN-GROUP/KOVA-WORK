@@ -3,7 +3,7 @@
 export const AGENT_RUN_WORKSPACE_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 export const AGENT_RUN_ROUTE_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
 export const AGENT_RUN_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
-export const AGENT_RUN_PROMPT_MAX_BYTES = 64 * 1024;
+export const AGENT_RUN_PROMPT_MAX_BYTES = 2 * 1024 * 1024;
 export const AGENT_RUN_POLL_MS = 250;
 export const AGENT_RUN_EFFORTS = ['low', 'medium', 'high', 'extra', 'max'] as const;
 

@@ -52,24 +52,24 @@ use tauri::State;
 static ENGINE_RUN_SEQ: AtomicU64 = AtomicU64::new(1);
 static TEMP_PROFILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-const HARD_MAX_TURNS: usize = 200;
+const HARD_MAX_TURNS: usize = 500;
 const MAX_TOOL_OUTPUT_BYTES: usize = 128 * 1024;
-const MAX_WRITE_BYTES: usize = 256 * 1024;
-const MAX_SEARCH_MATCHES: usize = 50;
+const MAX_WRITE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SEARCH_MATCHES: usize = 200;
 const MAX_STORED_ENGINE_RUNS: usize = 16;
-pub(crate) const MAX_DYNAMIC_MCP_TOOLS: usize = 24;
+pub(crate) const MAX_DYNAMIC_MCP_TOOLS: usize = 128;
 /// Total cap for one streaming HTTP turn. Long enough that any realistic
 /// provider generation finishes; the real guard is the 20s low-speed idle
 /// timeout, so a stalled stream still fails fast while an active stream can
 /// run well past the old fixed 90s deadline.
 const HTTP_STREAM_MAX_SECS: u64 = 3600;
 /// Seconds with transfer speed under 1 byte/s before curl aborts a stream.
-const HTTP_STREAM_IDLE_SECS: u64 = 45;
+const HTTP_STREAM_IDLE_SECS: u64 = 300;
 const MAX_IDENTICAL_TOOL_CALLS: usize = 3;
 const MAX_CONSECUTIVE_TOOL_FAILURES: usize = 3;
 const MAX_TOOL_CALLS_PER_TURN: usize = 64;
-const MAX_RUN_TOTAL_TOKENS: u64 = 1_000_000;
-const MAX_MESSAGES_CONTEXT_BYTES: usize = 256 * 1024;
+const MAX_RUN_TOTAL_TOKENS: u64 = 10_000_000;
+const MAX_MESSAGES_CONTEXT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_STREAM_TEXT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SUBPROCESS_RETAIN_BYTES: usize = 128 * 1024;
 const MAX_SUBPROCESS_KILL_BYTES: usize = 32 * 1024 * 1024;
@@ -1125,7 +1125,7 @@ const PROJECT_INSTRUCTION_FILES: &[&str] = &[
     "CLAUDE.md",
     "GEMINI.md",
 ];
-const MAX_INSTRUCTION_FILE_BYTES: usize = 2048;
+const MAX_INSTRUCTION_FILE_BYTES: usize = 32 * 1024;
 
 fn read_confined_md_file(base_dir: &Path, filename: &str, max_bytes: usize) -> Option<String> {
     let Ok(canon_base) = fs::canonicalize(base_dir) else {
@@ -3244,7 +3244,7 @@ fn search_recursive(
                 matches,
                 max_matches,
             );
-        } else if meta.is_file() && meta.len() <= 256 * 1024 {
+        } else if meta.is_file() && meta.len() <= MAX_WRITE_BYTES as u64 {
             if let Some(pat) = include_glob {
                 if !glob_matches(pat, &rel) && !glob_matches(pat, &name) {
                     continue;
@@ -3358,8 +3358,8 @@ fn post_edit_diagnostics_note(repo_root: &Path, rel: &str) -> Option<String> {
     format_post_edit_diagnostics(rel, &report.diagnostics)
 }
 
-const MAX_BG_PROCS: usize = 4;
-const MAX_BG_LOG_BYTES: usize = 64 * 1024;
+const MAX_BG_PROCS: usize = 16;
+const MAX_BG_LOG_BYTES: usize = 512 * 1024;
 const BG_PROC_MAX_TTL: Duration = Duration::from_secs(30 * 60);
 
 struct BgProcess {
@@ -3688,8 +3688,8 @@ pub(crate) fn execute_tool_with_runtime(
             Ok(msg)
         })(),
         "apply_patch" => (|| -> Result<String, String> {
-            const MAX_PATCH_FILES: usize = 16;
-            const MAX_PATCH_HUNKS: usize = 64;
+            const MAX_PATCH_FILES: usize = 64;
+            const MAX_PATCH_HUNKS: usize = 256;
             let files = call
                 .args
                 .get("files")
@@ -5642,7 +5642,7 @@ struct SseTurnAccumulator {
     reasoning: String,
 }
 
-const MAX_REASONING_BYTES: usize = 32 * 1024;
+const MAX_REASONING_BYTES: usize = 256 * 1024;
 
 impl SseTurnAccumulator {
     fn push_reasoning_capped(&mut self, delta: &str) {
@@ -6690,7 +6690,7 @@ where
     None
 }
 
-const MAX_TRANSIENT_TURN_RETRIES: usize = 2;
+const MAX_TRANSIENT_TURN_RETRIES: usize = 5;
 
 fn is_context_length_error(err: &str) -> bool {
     let l = err.to_ascii_lowercase();
@@ -11656,7 +11656,7 @@ mod tests {
         let _ = fs::remove_dir_all(&repo);
         fs::create_dir_all(repo.join(".git")).unwrap();
         let big = repo.join("big.txt");
-        let original = "hello\n".repeat(50_000); // ~300 KB > 256 KB limit
+        let original = "hello\n".repeat(MAX_WRITE_BYTES / 6 + 100);
         fs::write(&big, &original).unwrap();
         fs::write(repo.join(".git/config"), "[core]\n").unwrap();
 

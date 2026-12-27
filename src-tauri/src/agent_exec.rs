@@ -41,7 +41,7 @@ use tauri::State;
 
 const MAX_PROMPT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_CLI_PROMPT_BYTES: usize = 1024 * 1024;
-const MAX_EXTENSIONS_CONTEXT_BYTES: usize = 2048;
+const MAX_EXTENSIONS_CONTEXT_BYTES: usize = 32 * 1024;
 const MAX_OUTPUT_BYTES: usize = 64 * 1024 * 1024;
 
 pub fn bind_prompt_with_extensions(
