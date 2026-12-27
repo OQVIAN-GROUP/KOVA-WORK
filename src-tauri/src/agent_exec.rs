@@ -1082,6 +1082,72 @@ fn start_direct_api_run(
     })
 }
 
+const MAX_CLI_STDERR_BYTES: usize = 64 * 1024;
+
+fn append_stderr_capped(buf: &mut String, bytes: &[u8]) {
+    if bytes.is_empty() || buf.len() >= MAX_CLI_STDERR_BYTES {
+        return;
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let remaining = MAX_CLI_STDERR_BYTES - buf.len();
+    if text.len() <= remaining {
+        buf.push_str(&text);
+    } else {
+        let mut cut = remaining;
+        while cut > 0 && !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        buf.push_str(&text[..cut]);
+    }
+}
+
+fn finalize_cli_run(
+    buf: &mut RunBuffer,
+    code: Option<i32>,
+    cancelled: bool,
+    free_chat: bool,
+    stderr_text: &str,
+) {
+    buf.exit_code = code;
+    buf.done = true;
+    if cancelled {
+        buf.status = AgentRunStatus::Cancelled;
+    } else if free_chat && (buf.error.is_some() || buf.output.is_empty()) {
+        buf.status = AgentRunStatus::Failed;
+        if buf.error.is_none() {
+            buf.error = Some(
+                "OpenCode returned no response. Check its connection and free usage limit.".into(),
+            );
+        }
+    } else if code == Some(0) {
+        if buf.output.trim().is_empty() && !stderr_text.trim().is_empty() {
+            append_text_capped(buf, stderr_text.trim());
+        }
+        buf.status = AgentRunStatus::Completed;
+    } else {
+        buf.status = AgentRunStatus::Failed;
+        let err_detail = stderr_text.trim();
+        if !err_detail.is_empty() {
+            let start = if err_detail.len() > 1000 {
+                let mut s = err_detail.len() - 1000;
+                while s < err_detail.len() && !err_detail.is_char_boundary(s) {
+                    s += 1;
+                }
+                s
+            } else {
+                0
+            };
+            buf.error = Some(format!(
+                "Exited with code {}: {}",
+                code.unwrap_or(-1),
+                &err_detail[start..]
+            ));
+        } else {
+            buf.error = Some(format!("Exited with code {}", code.unwrap_or(-1)));
+        }
+    }
+}
+
 fn start_cli_run(
     state: State<'_, AgentExecState>,
     harness_lock: State<'_, HarnessLock>,
@@ -1211,8 +1277,9 @@ fn start_cli_run(
         });
         (handle, sig)
     });
+    let stderr_buf = Arc::new(Mutex::new(String::new()));
     let err_reader = stderr.map(|se| {
-        let b = Arc::clone(&buf);
+        let sb = Arc::clone(&stderr_buf);
         let sig = ReaderSignal::new();
         let sig_w = Arc::clone(&sig);
         let handle = thread::spawn(move || {
@@ -1223,10 +1290,8 @@ fn start_cli_run(
                 match reader.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        if !free_chat {
-                            if let Ok(mut guard) = b.lock() {
-                                append_capped(&mut guard, &chunk[..n]);
-                            }
+                        if let Ok(mut guard) = sb.lock() {
+                            append_stderr_capped(&mut guard, &chunk[..n]);
                         }
                     }
                 }
@@ -1236,6 +1301,7 @@ fn start_cli_run(
     });
 
     let wait_buf = Arc::clone(&buf);
+    let wait_stderr = Arc::clone(&stderr_buf);
     let wait_child = Arc::clone(&child_arc);
     let wait_cancelled = Arc::clone(&cancelled);
     thread::spawn(move || {
@@ -1247,25 +1313,15 @@ fn start_cli_run(
             .and_then(|st| st.code());
         join_reader_bounded(out_reader, PIPE_JOIN_TIMEOUT);
         join_reader_bounded(err_reader, PIPE_JOIN_TIMEOUT);
+        let stderr_text = wait_stderr.lock().map(|g| g.clone()).unwrap_or_default();
         if let Ok(mut guard) = wait_buf.lock() {
-            guard.exit_code = code;
-            guard.done = true;
-            if wait_cancelled.load(Ordering::Relaxed) {
-                guard.status = AgentRunStatus::Cancelled;
-            } else if free_chat && (guard.error.is_some() || guard.output.is_empty()) {
-                guard.status = AgentRunStatus::Failed;
-                if guard.error.is_none() {
-                    guard.error = Some(
-                        "OpenCode returned no response. Check its connection and free usage limit."
-                            .into(),
-                    );
-                }
-            } else if code == Some(0) {
-                guard.status = AgentRunStatus::Completed;
-            } else {
-                guard.status = AgentRunStatus::Failed;
-                guard.error = Some(format!("Exited with code {}", code.unwrap_or(-1)));
-            }
+            finalize_cli_run(
+                &mut guard,
+                code,
+                wait_cancelled.load(Ordering::Relaxed),
+                free_chat,
+                &stderr_text,
+            );
         }
     });
 
@@ -2011,6 +2067,48 @@ mod tests {
         assert_eq!(snap.status, AgentRunStatus::Cancelled);
         assert_eq!(snap.text, "partial");
         assert!(cancel_run_in_state(&state, "missing-run").is_err());
+    }
+
+    #[test]
+    fn cli_stderr_is_kept_out_of_stdout_on_success_and_surfaced_on_failure() {
+        let mut ok_buf = RunBuffer {
+            cli_session: None,
+            output: "Done.".into(),
+            status: AgentRunStatus::Running,
+            usage: None,
+            done: false,
+            exit_code: None,
+            error: None,
+        };
+        finalize_cli_run(&mut ok_buf, Some(0), false, false, "exec\nnpm run build...");
+        assert_eq!(ok_buf.status, AgentRunStatus::Completed);
+        assert_eq!(ok_buf.output, "Done.");
+
+        let mut fallback_buf = RunBuffer {
+            cli_session: None,
+            output: String::new(),
+            status: AgentRunStatus::Running,
+            usage: None,
+            done: false,
+            exit_code: None,
+            error: None,
+        };
+        finalize_cli_run(&mut fallback_buf, Some(0), false, false, "Only stderr");
+        assert_eq!(fallback_buf.status, AgentRunStatus::Completed);
+        assert_eq!(fallback_buf.output, "Only stderr");
+
+        let mut fail_buf = RunBuffer {
+            cli_session: None,
+            output: String::new(),
+            status: AgentRunStatus::Running,
+            usage: None,
+            done: false,
+            exit_code: None,
+            error: None,
+        };
+        finalize_cli_run(&mut fail_buf, Some(1), false, false, "auth expired");
+        assert_eq!(fail_buf.status, AgentRunStatus::Failed);
+        assert!(fail_buf.error.as_deref().unwrap().contains("auth expired"));
     }
 
     #[test]
