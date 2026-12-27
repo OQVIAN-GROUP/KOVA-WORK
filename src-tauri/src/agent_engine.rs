@@ -13113,6 +13113,11 @@ mod tests {
         append_event(&conn, &sess.id, "assistant_message", &json!({ "text": "done" }).to_string()).unwrap();
         let renamed = rename_session(&conn, &sess.id, "Auth Fix").unwrap();
         assert_eq!(renamed.title, "Auth Fix");
+        drop(conn);
+        drop(store);
+        let store = AgentStoreState::open(&db).unwrap();
+        let conn = store.0.lock().unwrap();
+        assert_eq!(get_session(&conn, &sess.id).unwrap().title, "Auth Fix");
         let hits = search_sessions(&conn, "company", "RS256", 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].id, sess.id);
@@ -13125,6 +13130,14 @@ mod tests {
         let conn = store.0.lock().unwrap();
         assert!(delete_session(&conn, &sess.id).unwrap());
         assert!(!delete_session(&conn, &sess.id).unwrap());
+        drop(conn);
+        drop(store);
+        let store = AgentStoreState::open(&db).unwrap();
+        let conn = store.0.lock().unwrap();
+        assert!(get_session(&conn, &sess.id).is_err());
+        assert!(search_sessions(&conn, "company", "RS256", 10).unwrap().is_empty());
+        drop(conn);
+        drop(store);
         let _ = fs::remove_file(&db);
     }
 
