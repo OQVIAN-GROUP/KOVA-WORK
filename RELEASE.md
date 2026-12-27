@@ -1,7 +1,16 @@
-# KOVA AGENT v0.9.4
+# KOVA AGENT v0.9.5
 
-Current release: **`v0.9.4`**
+Current release: **`v0.9.5`**
 Repository: https://github.com/OQVIAN-GROUP/KOVA-WORK
+
+## What Improved in v0.9.5 (Linux & Windows)
+
+- **OS-level command sandboxing:** Linux `bwrap` (`--unshare-net` when `allow_network` is disabled), macOS `sandbox-exec` Seatbelt profiles, Windows Job Object policy metadata, plus `harness_sandbox_status` and `harness_sandbox_preview`.
+- **Worktree subagent isolation:** LLM-callable `spawn_subagent` tool plus `engine_subagent_worktree_start`, `batch`, `list` (with dirty-file counts), `diff`, `merge` (`ox/*` branches with conflict abort), and `cleanup`.
+- **Code intelligence:** pure-Rust BM25 ranked codebase search (`search_text` `mode: "semantic"` / `engine_code_search_ranked`) and multi-language symbol indexer (`symbolsOnly: true`, `read_file` `outlineOnly: true`, `engine_code_symbols`).
+- **Edit & recovery safety:** live stale-read external-modification guard, `dryRun: true` on `edit_file` and `apply_patch`, unique trailing-whitespace-tolerant fuzzy `edit_file`, `checkpoint_prune` + `checkpoint_restore_preview`, and `git_status_diff` `show` mode + file-scoped `path` filter.
+- **Model-tuned harness & providers:** `ModelHarnessProfile` (`Claude` / `OpenAiCodex` / `Gemini` / `OpenWeight`) injected into live runs with per-model turn tool-cap guidance, cross-provider JSON tool-arg auto-repair, live provider error hints (HTTP 401/402/404/429/503/529), subscription model discovery, and real per-model pricing.
+- **Full runtime & memory UX:** SQLite session CRUD/search/export/stats, FTS5 memory CRUD/browser, `engine_doctor_report`, `engine_repo_git_summary`, warm MCP pool status/evict, background process drawer, and `Runtime & Safety` controls in `KovaStatusPanel`.
 
 ## What Improved in v0.9.4 (Linux & Windows)
 
