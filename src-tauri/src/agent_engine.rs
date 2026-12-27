@@ -7549,15 +7549,24 @@ where
                             compact_messages_to_budget(protocol, &mut messages, target);
                             continue;
                         }
+                        let is_open_weight = model_profile
+                            .as_ref()
+                            .map(|p| p.family == ModelFamily::OpenWeight)
+                            .unwrap_or(false);
                         if transient_retries < MAX_TRANSIENT_TURN_RETRIES
-                            && is_transient_turn_retryable(&err)
+                            && (is_transient_turn_retryable(&err)
+                                || (is_open_weight && is_transient_free_model_error(&err)))
                             && !cancelled.load(Ordering::Relaxed)
                         {
                             transient_retries += 1;
                             #[cfg(test)]
                             let delay = Duration::from_millis(5);
                             #[cfg(not(test))]
-                            let delay = Duration::from_millis(1000 * (1u64 << (transient_retries - 1)));
+                            let delay = if is_open_weight {
+                                Duration::from_millis(free_model_retry_delay_ms(transient_retries - 1))
+                            } else {
+                                Duration::from_millis(1000 * (1u64 << (transient_retries - 1)))
+                            };
                             if !sleep_cancellable(delay, cancelled) {
                                 return Err("Run cancelled".into());
                             }
@@ -10204,7 +10213,6 @@ pub(crate) fn context_budget_bytes_for_profile(
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn is_transient_free_model_error(err: &str) -> bool {
     let e = err.to_ascii_lowercase();
     e.contains("429")
@@ -10216,7 +10224,6 @@ pub(crate) fn is_transient_free_model_error(err: &str) -> bool {
         || e.contains("upstream")
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn free_model_retry_delay_ms(attempt: usize) -> u64 {
     match attempt {
         0 => 1500,
@@ -14176,5 +14183,54 @@ mod tests {
         assert_eq!(free_model_retry_delay_ms(1), 3500);
         assert_eq!(free_model_retry_delay_ms(2), 6000);
         assert_eq!(free_model_retry_delay_ms(5), 6000);
+    }
+
+    #[test]
+    fn open_weight_turn_retries_transient_429_and_succeeds() {
+        let dir = temp_repo("ow_retry_429");
+        let cancelled = AtomicBool::new(false);
+        let active_child = Arc::new(Mutex::new(None));
+        let mut attempts = 0usize;
+        let snap = run_agent_loop_with_options(
+            ApiProtocol::OpenAiCompat,
+            &dir,
+            "company",
+            "ow-retry-sess",
+            None,
+            &[],
+            &[],
+            "say hi",
+            3,
+            &cancelled,
+            false,
+            PermissionMode::Bypass,
+            LoopOptions {
+                active_child: &active_child,
+                max_total_tokens: MAX_RUN_TOTAL_TOKENS,
+                enforce_persisted_budget: false,
+                saw_untrusted_flag: None,
+                skip_initial_user_prompt_event: true,
+                fallback_from: None,
+                last_event_seq: None,
+                on_tool_chunk: None,
+                steer_queue: None,
+                ask_user: None,
+                pricing: Some(("kilocode-api", "kilo-auto/free")),
+            },
+            |_, _| ApprovalDecision::Approve,
+            |_| {
+                attempts += 1;
+                if attempts == 1 {
+                    Err("HTTP 429 rate limit exceeded".into())
+                } else {
+                    Ok(plain_turn_response("recovered".into(), vec![], 5, 5))
+                }
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(attempts, 2);
+        assert_eq!(snap.text, "recovered");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
