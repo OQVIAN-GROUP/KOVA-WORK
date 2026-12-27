@@ -1041,6 +1041,66 @@ fn evict_warm_session(mut sess: WarmStdioSession) {
     crate::governor::kill_process_tree(&mut sess.child);
 }
 
+pub(crate) fn evict_all_warm_mcp_sessions() -> usize {
+    let drained: Vec<_> = match warm_stdio_pool().lock() {
+        Ok(mut pool) => pool.drain().collect(),
+        Err(_) => return 0,
+    };
+    let count = drained.len();
+    for (_, sess) in drained {
+        evict_warm_session(sess);
+    }
+    count
+}
+
+pub(crate) fn warm_mcp_pool_count() -> usize {
+    match warm_stdio_pool().lock() {
+        Ok(mut pool) => {
+            prune_warm_sessions(&mut pool);
+            pool.len()
+        }
+        Err(_) => 0,
+    }
+}
+
+#[tauri::command]
+pub fn extensions_mcp_pool_status() -> Result<Vec<Value>, String> {
+    let mut pool = warm_stdio_pool().lock().map_err(|_| "mcp pool lock poisoned")?;
+    prune_warm_sessions(&mut pool);
+    let mut out = Vec::new();
+    for (server_id, sess) in pool.iter() {
+        out.push(json!({
+            "serverId": server_id,
+            "pid": sess.child.id(),
+            "idleSecs": sess.last_used.elapsed().as_secs(),
+            "requestsHandled": sess.next_id.saturating_sub(1),
+        }));
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn extensions_mcp_pool_evict(server_id: Option<String>) -> Result<Value, String> {
+    let target = server_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    match target.as_deref() {
+        None | Some("all") => Ok(json!({ "evicted": evict_all_warm_mcp_sessions() })),
+        Some(id) => {
+            let removed = {
+                let mut pool = warm_stdio_pool().lock().map_err(|_| "mcp pool lock poisoned")?;
+                pool.remove(id)
+            };
+            if let Some(sess) = removed {
+                evict_warm_session(sess);
+                Ok(json!({ "evicted": 1 }))
+            } else {
+                Ok(json!({ "evicted": 0 }))
+            }
+        }
+    }
+}
+
 fn prune_warm_sessions(pool: &mut HashMap<String, WarmStdioSession>) {
     let stale: Vec<String> = pool
         .iter_mut()

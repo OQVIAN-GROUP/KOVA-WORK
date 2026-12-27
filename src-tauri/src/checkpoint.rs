@@ -428,6 +428,44 @@ pub async fn checkpoint_diff(id: String, repo_cwd: Option<String>) -> Result<Che
     crate::util::run_blocking(move || checkpoint_diff_blocking(id, repo_cwd)).await
 }
 
+pub fn checkpoint_prune_blocking(
+    keep_last: usize,
+    repo_cwd: Option<String>,
+) -> Result<serde_json::Value, String> {
+    let _guard = CHECKPOINT_MUTATION.lock().map_err(|_| "checkpoint lock poisoned")?;
+    let keep = keep_last.clamp(1, 200);
+    let list = checkpoint_list_blocking(repo_cwd.clone())?;
+    if list.len() <= keep {
+        return Ok(serde_json::json!({ "pruned": 0, "kept": list.len() }));
+    }
+    let dir = resolve_git_dir(repo_cwd)?;
+    let root = repo_root(&dir)?;
+    let meta_dir = metadata_dir(&root)?;
+    let mut pruned = 0usize;
+    for cp in list.iter().skip(keep) {
+        if !valid_cp_id(&cp.id) {
+            continue;
+        }
+        let ref_name = format!("{REF_PREFIX}{}", cp.id);
+        let _ = git_stdout(&root, &["update-ref", "-d", &ref_name]);
+        let _ = fs::remove_file(meta_dir.join(format!("{}.json", cp.id)));
+        pruned += 1;
+    }
+    Ok(serde_json::json!({ "pruned": pruned, "kept": keep }))
+}
+
+#[tauri::command]
+pub async fn checkpoint_prune(
+    keep_last: Option<usize>,
+    repo_cwd: Option<String>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        checkpoint_prune_blocking(keep_last.unwrap_or(20), repo_cwd)
+    })
+    .await
+    .map_err(|e| format!("checkpoint_prune task failed: {e}"))?
+}
+
 pub fn checkpoint_diff_blocking(id: String, repo_cwd: Option<String>) -> Result<CheckpointDiff, String> {
     if !valid_cp_id(&id) {
         return Err("invalid checkpoint id".to_string());

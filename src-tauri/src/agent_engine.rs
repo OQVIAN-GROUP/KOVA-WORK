@@ -566,6 +566,7 @@ impl AgentEngineState {
         }
         drop(runs);
         let _ = stop_all_bg_procs_inner();
+        let _ = crate::extensions::evict_all_warm_mcp_sessions();
     }
 }
 
@@ -9230,6 +9231,33 @@ pub(crate) fn repo_overview_inner(repo_root: &Path) -> Result<Value, String> {
         "instructionFiles": instruction_files,
         "topLevelEntries": top_level,
         "npmScripts": npm_scripts,
+    }))
+}
+
+#[tauri::command]
+pub fn engine_runtime_health(engine_state: State<'_, AgentEngineState>) -> Result<Value, String> {
+    let active_runs = engine_state
+        .0
+        .lock()
+        .map(|runs| {
+            runs.values()
+                .filter(|r| r.snap.lock().map(|s| !s.done).unwrap_or(false))
+                .count()
+        })
+        .unwrap_or(0);
+    let bg_count = bg_procs()
+        .lock()
+        .map(|mut map| {
+            prune_expired_bg_procs(&mut map);
+            map.len()
+        })
+        .unwrap_or(0);
+    Ok(json!({
+        "activeRuns": active_runs,
+        "backgroundProcs": bg_count,
+        "warmMcpSessions": crate::extensions::warm_mcp_pool_count(),
+        "openBreakers": open_breaker_ids(),
+        "platform": std::env::consts::OS,
     }))
 }
 
