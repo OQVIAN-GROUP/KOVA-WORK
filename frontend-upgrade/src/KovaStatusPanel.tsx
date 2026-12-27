@@ -693,7 +693,7 @@ export default function KovaStatusPanel({
                   <span className="ksp-row-key"><span>OS sandbox</span></span>
                   <span className="ksp-row-val">{available ? formatSandboxLabel(sandboxStatus) : 'Preview'}</span>
                 </div>
-                <div className="ksp-row" style={{ flexWrap: 'wrap', gap: 4 }}>
+                <div className="ksp-row ksp-runtime-actions">
                   <button
                     type="button"
                     disabled={!available || !runtimeHealth || runtimeHealth.openBreakers.length === 0}
