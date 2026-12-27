@@ -536,6 +536,7 @@ pub struct EngineRunHandle {
 
 struct EngineRunEntry {
     snap: Arc<Mutex<EngineRunSnapshot>>,
+    deskdive_tools_mounted: Arc<Mutex<Option<bool>>>,
     cancelled: Arc<AtomicBool>,
     gate: Arc<ApprovalGate>,
     question_gate: Arc<QuestionGate>,
@@ -8466,6 +8467,7 @@ pub(crate) fn start_engine_run_inner(
     let cancelled = Arc::new(AtomicBool::new(false));
     let gate = Arc::new(ApprovalGate::default());
     let active_child = Arc::new(Mutex::new(None));
+    let deskdive_tools_mounted = Arc::new(Mutex::new(None));
     {
         let mut runs = engine_state.0.lock().map_err(|_| "engine lock poisoned")?;
         if runs.len() >= MAX_STORED_ENGINE_RUNS {
@@ -8487,6 +8489,7 @@ pub(crate) fn start_engine_run_inner(
             run_id.clone(),
             EngineRunEntry {
                 snap: Arc::clone(&snap),
+                deskdive_tools_mounted: Arc::clone(&deskdive_tools_mounted),
                 cancelled: Arc::clone(&cancelled),
                 gate: Arc::clone(&gate),
                 question_gate: Arc::clone(&question_gate),
@@ -8544,6 +8547,9 @@ pub(crate) fn start_engine_run_inner(
         } else {
             Vec::new()
         };
+        if let Ok(mut mounted) = deskdive_tools_mounted.lock() {
+            *mounted = Some(crate::desktop::deskdive_mcp_discovered(&dynamic_mcp));
+        }
         if !dynamic_mcp.is_empty() {
             if let Ok(conn) = store_worker.0.lock() {
                 let names: Vec<&str> = dynamic_mcp.iter().map(|m| m.fn_name.as_str()).collect();
@@ -9652,6 +9658,7 @@ pub fn engine_active_runs_list(engine_state: State<'_, AgentEngineState>) -> Res
                 "permissionMode": s.permission_mode,
                 "hasPendingApproval": s.pending_approval.is_some(),
                 "hasPendingQuestion": s.pending_question.is_some(),
+                "deskdiveToolsMounted": entry.deskdive_tools_mounted.lock().ok().and_then(|v| *v),
             }));
         }
     }
@@ -10572,6 +10579,31 @@ mod tests {
         );
         assert!(!out.ok);
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn deskdive_run_status_tracks_mounted_tool_definitions() {
+        let tools: Vec<_> = [
+            "desktop_observe", "desktop_act", "overlay_annotate", "session_status",
+            "session_resume", "session_stop",
+        ]
+        .iter()
+        .map(|name| MountedMcpTool {
+            fn_name: crate::extensions::dynamic_mcp_tool_name("deskdive", name),
+            server_id: "deskdive".into(),
+            tool_name: (*name).into(),
+            description: String::new(),
+        })
+        .collect();
+        assert!(!crate::desktop::deskdive_mcp_discovered(&[]));
+        assert!(!crate::desktop::deskdive_mcp_discovered(&tools[..5]));
+        assert!(crate::desktop::deskdive_mcp_discovered(&tools));
+        let definitions = tool_definitions_openai_with_mcp(&tools);
+        for tool in tools {
+            assert!(definitions.as_array().unwrap().iter().any(|definition| {
+                definition["function"]["name"] == tool.fn_name
+            }));
+        }
     }
 
     #[test]
