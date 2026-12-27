@@ -21,6 +21,7 @@ use crate::extensions::{
 use crate::governor::{
     add_reflection_internal, harness_budget_check, open_breaker_ids, record_breaker_internal,
     release_breaker_probe, run_command_captured_with_timeout, try_acquire_breaker_slot,
+    evaluate_intent_contract, wrap_command_in_sandbox, IntentContract, PolicyVerdict,
 };
 use crate::harness::{read_trusted_repos, resolve_trusted_repo_with_list, HarnessLock};
 use crate::lsp_diag::run_lsp_diagnostics_with_trusted;
@@ -3371,8 +3372,10 @@ pub(crate) fn execute_tool_with_runtime(
             }
             discard_trailing_stderr_null_redirect(&bin, &mut args);
             validate_allowed_command(&bin, &args)?;
-            let mut cmd = no_window(Command::new(bin.trim()));
-            cmd.args(&args).current_dir(repo_root);
+            let sandbox_enabled = std::env::var("KOVA_SANDBOX")
+                .map(|v| matches!(v.trim(), "1" | "true" | "yes"))
+                .unwrap_or(false);
+            let mut cmd = wrap_command_in_sandbox(bin.trim(), &args, repo_root, sandbox_enabled);
             let out = run_command_captured_with_timeout(
                 &mut cmd,
                 CMD_TIMEOUT,
@@ -5305,8 +5308,29 @@ fn execute_gated_tool(
     active_child: &Arc<Mutex<Option<Child>>>,
     last_event_seq: Option<&AtomicI64>,
     tc: &ToolCall,
+    contract: &IntentContract,
+    writes_so_far: usize,
     approve: &mut impl FnMut(&ToolCall, PermissionMode) -> ApprovalDecision,
 ) -> (ToolOutcome, bool) {
+    let contract_verdict = evaluate_intent_contract(contract, &tc.name, &tc.args, writes_so_far);
+    if let PolicyVerdict::Deny(reason) = &contract_verdict {
+        let outcome = ToolOutcome {
+            call_id: tc.id.clone(),
+            name: tc.name.clone(),
+            summary: activity_summary(tc),
+            running: false,
+            change: None,
+            ok: false,
+            output: format!("Blocked by Intent Contract: {reason}"),
+        };
+        if let Some(st) = store {
+            if let Ok(conn) = st.0.lock() {
+                let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
+            }
+        }
+        return (outcome, false);
+    }
+    let force_approval = matches!(contract_verdict, PolicyVerdict::RequireApproval(_));
     if let Some(st) = store {
         if let Ok(conn) = st.0.lock() {
             if let Ok(ev) = append_event(&conn, session_id, "tool_call", &json!(tc).to_string()) {
@@ -5315,7 +5339,7 @@ fn execute_gated_tool(
         }
     }
     let mut executed = false;
-    let outcome = if requires_approval_with_context(*mode, &tc.name, saw_untrusted_data) {
+    let outcome = if force_approval || requires_approval_with_context(*mode, &tc.name, saw_untrusted_data) {
         let decision = approve(tc, *mode);
         if let Some(st) = store {
             if let Ok(conn) = st.0.lock() {
@@ -5601,6 +5625,12 @@ where
     let mut halt_no_progress = false;
     let mut last_read_results: HashMap<(String, String), (String, usize)> = HashMap::new();
     let mut consecutive_tool_fails: HashMap<String, usize> = HashMap::new();
+    let intent_contract = IntentContract {
+        goal: prompt.to_string(),
+        ..IntentContract::default()
+    };
+    let mut file_writes_count: usize = 0;
+    let mut auto_checkpoint_taken = false;
     let mut file_hash_history: HashMap<String, Vec<String>> = HashMap::new();
     let mut saw_untrusted_data = false;
     let mut last_event_seq: Option<i64> = opts
@@ -5988,6 +6018,32 @@ where
             let before_text = edit_key
                 .as_deref()
                 .and_then(|path| file_change_text(repo_root, path));
+            if !auto_checkpoint_taken
+                && store.is_some()
+                && matches!(tc.name.as_str(), "write_file" | "edit_file" | "delete_file" | "move_file")
+                && repo_root.join(".git").exists()
+            {
+                auto_checkpoint_taken = true;
+                if let Ok(cp) = crate::checkpoint::checkpoint_save_blocking(
+                    Some(format!("auto-before-run-{session_id}")),
+                    Some(repo_root.to_string_lossy().to_string()),
+                ) {
+                    if let Some(st) = store {
+                        if let Ok(conn) = st.0.lock() {
+                            if let Ok(ev) = append_event(
+                                &conn,
+                                session_id,
+                                "checkpoint_created",
+                                &json!({ "id": cp.id, "label": cp.label }).to_string(),
+                            ) {
+                                last_event_seq =
+                                    Some(last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)));
+                                record_event_seq(opts.last_event_seq, ev.seq);
+                            }
+                        }
+                    }
+                }
+            }
             let (mut outcome, executed) = execute_gated_tool(
                 repo_root,
                 workspace_id,
@@ -6000,8 +6056,19 @@ where
                 opts.active_child,
                 opts.last_event_seq,
                 tc,
+                &intent_contract,
+                file_writes_count,
                 &mut approve,
             );
+            if executed
+                && outcome.ok
+                && matches!(
+                    tc.name.as_str(),
+                    "write_file" | "edit_file" | "delete_file" | "move_file" | "create_dir"
+                )
+            {
+                file_writes_count += 1;
+            }
             if outcome.ok {
                 if let (Some(path), Some(before)) = (edit_key.as_deref(), before_text.as_deref()) {
                     outcome.change = file_change_text(repo_root, path)
@@ -7184,6 +7251,52 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("Loop brake triggered"), "{err}");
         assert_eq!(turn, MAX_CONSECUTIVE_TOOL_FAILURES);
+    }
+
+    #[test]
+    fn intent_contract_blocks_env_write_and_force_push_even_in_bypass_mode() {
+        let repo = temp_repo("contract");
+        let cancelled = AtomicBool::new(false);
+        let active_child = Arc::new(Mutex::new(None));
+        let mut step = 0usize;
+        let res = run_agent_loop_with_options(
+            ApiProtocol::OpenAiCompat,
+            &repo,
+            "company",
+            "s-contract",
+            None,
+            &[],
+            &[],
+            "x",
+            10,
+            &cancelled,
+            false,
+            PermissionMode::Bypass,
+            LoopOptions {
+                active_child: &active_child,
+                max_total_tokens: 1_000_000,
+                enforce_persisted_budget: false,
+                saw_untrusted_flag: None,
+                skip_initial_user_prompt_event: false,
+                fallback_from: None,
+                last_event_seq: None,
+            },
+            |_, _| ApprovalDecision::Approve,
+            |_| {
+                step += 1;
+                Ok(match step {
+                    1 => plain_turn_response(String::new(), vec![ToolCall { id: "a".into(), name: "write_file".into(), args: json!({"path": ".env", "content": "S=1"}) }], 1, 1),
+                    2 => plain_turn_response(String::new(), vec![ToolCall { id: "b".into(), name: "run_command".into(), args: json!({"bin": "git", "args": ["push", "--force"]}) }], 1, 1),
+                    _ => plain_turn_response("done".into(), vec![], 1, 1),
+                })
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        assert!(res.tool_calls.iter().all(|o| !o.ok && o.output.contains("Blocked by Intent Contract")), "{:?}", res.tool_calls);
+        assert_eq!(res.tool_calls.len(), 2);
+        assert!(!repo.join(".env").exists());
+        let _ = fs::remove_dir_all(&repo);
     }
 
     fn temp_repo(tag: &str) -> PathBuf {

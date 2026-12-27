@@ -8,7 +8,7 @@ use crate::util::{
 use std::io::Read;
 use std::path::Path;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -857,8 +857,7 @@ impl Drop for ActiveChildClearGuard<'_> {
         let mut slot = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(mut child) = slot.take() {
             if matches!(child.try_wait(), Ok(None)) {
-                let _ = child.kill();
-                let _ = child.wait();
+                kill_process_tree(&mut child);
             }
         }
     }
@@ -874,6 +873,7 @@ pub(crate) fn run_command_captured_with_timeout(
     cancelled: Option<&AtomicBool>,
     active_child: Option<&Arc<Mutex<Option<Child>>>>,
 ) -> Result<CapturedProcessOutput, String> {
+    configure_process_group(cmd);
     let mut child = cmd
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -923,16 +923,14 @@ pub(crate) fn run_command_captured_with_timeout(
         if cancelled.is_some_and(|c| c.load(Ordering::Relaxed)) {
             let mut slot = slot_ref.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mut c) = slot.take() {
-                let _ = c.kill();
-                let _ = c.wait();
+                kill_process_tree(&mut c);
             }
             return Err("Run cancelled".into());
         }
         if overflow.load(Ordering::Relaxed) {
             let mut slot = slot_ref.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mut c) = slot.take() {
-                let _ = c.kill();
-                let _ = c.wait();
+                kill_process_tree(&mut c);
             }
             return Err(format!(
                 "Process output exceeded safety limit ({kill_bytes} bytes) and was terminated"
@@ -948,8 +946,7 @@ pub(crate) fn run_command_captured_with_timeout(
                     }
                     Ok(None) => None,
                     Err(e) => {
-                        let _ = c.kill();
-                        let _ = c.wait();
+                        kill_process_tree(c);
                         let _ = slot.take();
                         Some(Err(format!("Failed waiting on process: {e}")))
                     }
@@ -963,8 +960,7 @@ pub(crate) fn run_command_captured_with_timeout(
         if Instant::now() >= deadline {
             let mut slot = slot_ref.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(mut c) = slot.take() {
-                let _ = c.kill();
-                let _ = c.wait();
+                kill_process_tree(&mut c);
             }
             return Err(format!(
                 "Process timed out after {:.1}s",
@@ -988,6 +984,208 @@ pub(crate) fn run_command_captured_with_timeout(
         stdout_truncated,
         stderr_truncated,
     })
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "verdict", content = "reason", rename_all = "snake_case")]
+pub enum PolicyVerdict {
+    Allow,
+    RequireApproval(String),
+    Deny(String),
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct IntentContract {
+    pub goal: String,
+    pub allowed_paths: Vec<String>,
+    pub denied_paths: Vec<String>,
+    pub denied_tools: Vec<String>,
+    pub denied_command_patterns: Vec<String>,
+    pub allow_network: bool,
+    pub max_file_writes: Option<usize>,
+}
+
+impl Default for IntentContract {
+    fn default() -> Self {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        Self {
+            goal: String::new(),
+            allowed_paths: Vec::new(),
+            denied_paths: s(&[
+                ".env", ".env.*", ".git/config", ".git/hooks/", ".ssh/", "id_rsa", "id_ed25519",
+                "*.pem", "*.key",
+            ]),
+            denied_tools: Vec::new(),
+            denied_command_patterns: s(&[
+                "git push --force", "git push -f", "git reset --hard", "rm -rf /", "rm -rf ~",
+                "chmod 777", "sudo ",
+            ]),
+            allow_network: true,
+            max_file_writes: None,
+        }
+    }
+}
+
+fn path_matches_pattern(raw_path: &str, pattern: &str) -> bool {
+    let mut norm = raw_path.replace('\\', "/");
+    while let Some(rest) = norm.strip_prefix("./") {
+        norm = rest.to_string();
+    }
+    let norm = norm.trim_start_matches('/').to_string();
+    let basename = norm.rsplit('/').next().unwrap_or(&norm).to_string();
+    if let Some(ext) = pattern.strip_prefix('*') {
+        return basename.ends_with(ext);
+    }
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        return basename.starts_with(prefix);
+    }
+    if pattern.ends_with('/') {
+        return norm.starts_with(pattern) || norm.contains(&format!("/{pattern}"));
+    }
+    norm == pattern || basename == pattern || norm.starts_with(&format!("{pattern}/"))
+}
+
+pub fn evaluate_intent_contract(
+    contract: &IntentContract,
+    tool_name: &str,
+    args: &Value,
+    writes_so_far: usize,
+) -> PolicyVerdict {
+    if contract.denied_tools.iter().any(|t| t == tool_name) {
+        return PolicyVerdict::Deny(format!(
+            "Tool '{tool_name}' is forbidden by the active intent contract."
+        ));
+    }
+    if !contract.allow_network
+        && matches!(
+            tool_name,
+            "web_search" | "web_fetch" | "browser_tabs" | "browser_snapshot" | "browser_action"
+        )
+    {
+        return PolicyVerdict::Deny("Network tools are disabled by the active intent contract.".into());
+    }
+    if matches!(
+        tool_name,
+        "write_file" | "edit_file" | "delete_file" | "move_file" | "create_dir"
+    ) {
+        for key in ["path", "from", "to"] {
+            let Some(p) = args.get(key).and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(pat) = contract.denied_paths.iter().find(|pat| path_matches_pattern(p, pat)) {
+                return PolicyVerdict::Deny(format!(
+                    "Path '{p}' is protected by the intent contract ({pat})."
+                ));
+            }
+            if !contract.allowed_paths.is_empty()
+                && !contract.allowed_paths.iter().any(|pre| path_matches_pattern(p, pre))
+            {
+                return PolicyVerdict::Deny(format!(
+                    "Path '{p}' is outside the intent contract's allowed paths."
+                ));
+            }
+        }
+        if let Some(max) = contract.max_file_writes {
+            if writes_so_far >= max {
+                return PolicyVerdict::RequireApproval(format!(
+                    "Run reached intent contract write limit ({max} file mutations)."
+                ));
+            }
+        }
+    }
+    if tool_name == "run_command" {
+        let bin = ["bin", "command", "cmd"]
+            .iter()
+            .find_map(|k| args.get(*k).and_then(Value::as_str))
+            .unwrap_or("");
+        let rest = args
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
+            .unwrap_or_default();
+        let full = format!("{bin} {rest}").to_ascii_lowercase();
+        let full = full.split_whitespace().collect::<Vec<_>>().join(" ");
+        for pat in &contract.denied_command_patterns {
+            if full.contains(pat.trim_end()) && (full.contains(pat.as_str()) || full.ends_with(pat.trim_end())) {
+                return PolicyVerdict::Deny(format!(
+                    "Command matches forbidden pattern '{pat}' in intent contract."
+                ));
+            }
+        }
+    }
+    PolicyVerdict::Allow
+}
+
+pub(crate) fn configure_process_group(cmd: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = cmd;
+    }
+}
+
+pub(crate) fn kill_process_tree(child: &mut Child) {
+    let pid = child.id();
+    #[cfg(unix)]
+    {
+        let _ = Command::new("kill")
+            .args(["-9", &format!("-{pid}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        let _ = crate::util::no_window(Command::new("taskkill"))
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    let _ = pid;
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+pub(crate) fn build_bwrap_args(bin: &str, args: &[String], cwd: &Path) -> Vec<String> {
+    let c = cwd.to_string_lossy().to_string();
+    let mut v: Vec<String> = [
+        "--unshare-pid", "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--dev",
+        "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    v.push(c.clone());
+    v.push(c.clone());
+    v.push("--chdir".into());
+    v.push(c);
+    v.push("--".into());
+    v.push(bin.to_string());
+    v.extend(args.iter().cloned());
+    v
+}
+
+pub(crate) fn wrap_command_in_sandbox(bin: &str, args: &[String], cwd: &Path, enabled: bool) -> Command {
+    #[cfg(target_os = "linux")]
+    {
+        if enabled && cli_available("bwrap") {
+            let mut c = crate::util::no_window(Command::new("bwrap"));
+            c.args(build_bwrap_args(bin, args, cwd));
+            return c;
+        }
+    }
+    let _ = enabled;
+    let mut c = crate::util::no_window(Command::new(bin));
+    c.args(args).current_dir(cwd);
+    c
 }
 
 fn cli_available(bin: &str) -> bool {
@@ -1104,6 +1302,50 @@ fn harness_cli_status_blocking() -> Vec<CliStatus> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn intent_contract_blocks_sensitive_paths_and_dangerous_commands() {
+        let c = IntentContract::default();
+        let deny = |t: &str, a: Value| matches!(evaluate_intent_contract(&c, t, &a, 0), PolicyVerdict::Deny(_));
+        assert!(deny("write_file", json!({"path": ".env"})));
+        assert!(deny("write_file", json!({"path": "app/.env.local"})));
+        assert!(deny("edit_file", json!({"path": ".ssh/id_rsa"})));
+        assert!(deny("write_file", json!({"path": "certs/server.pem"})));
+        assert!(!deny("write_file", json!({"path": "src/main.rs"})));
+        assert!(deny("run_command", json!({"bin": "git", "args": ["push", "--force"]})));
+        assert!(deny("run_command", json!({"bin": "git push -f origin main"})));
+        assert!(deny("run_command", json!({"bin": "rm", "args": ["-rf", "/"]})));
+        assert!(!deny("run_command", json!({"bin": "git", "args": ["status"]})));
+        let net = IntentContract { allow_network: false, ..IntentContract::default() };
+        assert!(matches!(evaluate_intent_contract(&net, "web_fetch", &json!({}), 0), PolicyVerdict::Deny(_)));
+        let scoped = IntentContract { allowed_paths: vec!["src/".into()], ..IntentContract::default() };
+        assert_eq!(evaluate_intent_contract(&scoped, "write_file", &json!({"path": "src/a.rs"}), 0), PolicyVerdict::Allow);
+        assert!(matches!(evaluate_intent_contract(&scoped, "write_file", &json!({"path": "docs/a.md"}), 0), PolicyVerdict::Deny(_)));
+        let lim = IntentContract { max_file_writes: Some(2), ..IntentContract::default() };
+        assert!(matches!(evaluate_intent_contract(&lim, "write_file", &json!({"path": "a"}), 2), PolicyVerdict::RequireApproval(_)));
+        assert_eq!(evaluate_intent_contract(&lim, "write_file", &json!({"path": "a"}), 1), PolicyVerdict::Allow);
+    }
+
+    #[test]
+    fn bwrap_sandbox_args_isolate_root_and_bind_repo_cwd() {
+        let v = build_bwrap_args("ls", &["-la".to_string()], Path::new("/work/repo"));
+        let j = v.join(" ");
+        assert!(j.contains("--unshare-pid --die-with-parent"));
+        assert!(j.contains("--ro-bind / /"));
+        assert!(j.contains("--bind /work/repo /work/repo"));
+        assert!(j.ends_with("-- ls -la"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn process_tree_kill_cleans_up_spawned_child_on_timeout() {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30");
+        let start = Instant::now();
+        let err = run_command_captured_with_timeout(&mut cmd, Duration::from_millis(200), 1024, 4096, None, None).err().expect("timeout");
+        assert!(err.contains("timed out"), "{err}");
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
     use super::*;
 
     #[test]
