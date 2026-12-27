@@ -92,6 +92,13 @@ export interface WorktreeSubagentHandle {
   branch: string;
 }
 
+export interface WorktreeDiffSummary {
+  branch: string;
+  changedFiles: string[];
+  diffStat: string;
+  diff: string;
+}
+
 export function getRuntimeHealth(): Promise<RuntimeHealth> {
   return invoke<RuntimeHealth>('engine_runtime_health');
 }
@@ -237,4 +244,12 @@ export function cleanupWorktreeSubagent(
     'engine_subagent_worktree_cleanup',
     { taskId, repoCwd, force },
   );
+}
+
+export function getWorktreeSubagentDiff(
+  worktreePath: string,
+): Promise<WorktreeDiffSummary> {
+  return invoke<WorktreeDiffSummary>('engine_subagent_worktree_diff', {
+    worktreePath,
+  });
 }

@@ -4054,6 +4054,22 @@ pub(crate) fn execute_tool_with_runtime(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
+            let symbols_only = call
+                .args
+                .get("symbolsOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if symbols_only {
+                let syms = crate::context::index_repo_symbols(&start, Some(query), include_glob, max)?;
+                if syms.is_empty() {
+                    return Ok("(no matching symbols)".into());
+                }
+                let lines: Vec<String> = syms
+                    .iter()
+                    .map(|s| format!("{}:{} [{}] {}", s.file, s.line, s.kind, s.signature))
+                    .collect();
+                return Ok(format!("[{} symbol(s)]\n{}", syms.len(), lines.join("\n")));
+            }
             let context_lines = call
                 .args
                 .get("contextLines")
@@ -9389,6 +9405,49 @@ pub async fn engine_subagent_worktree_cleanup(
     Ok(json!({ "removed": removed, "taskId": task_id }))
 }
 
+pub(crate) fn worktree_diff_summary_inner(wt_path: &Path) -> Result<Value, String> {
+    if !wt_path.is_dir() {
+        return Err("Worktree path does not exist".into());
+    }
+    let run_git = |args: &[&str]| -> Result<String, String> {
+        let out = crate::util::no_window(Command::new("git"))
+            .args(args)
+            .current_dir(wt_path)
+            .output()
+            .map_err(|e| format!("git spawn failed: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    };
+    let branch = run_git(&["rev-parse", "--abbrev-ref", "HEAD"])?.trim().to_string();
+    let status = run_git(&["status", "--short"])?;
+    let changed_files: Vec<String> = status
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(ToString::to_string)
+        .collect();
+    let diff_stat = run_git(&["diff", "--stat"])?.trim().to_string();
+    let diff = cap_head_tail_utf8(&run_git(&["diff"])?, 32_768);
+    Ok(json!({
+        "branch": branch,
+        "changedFiles": changed_files,
+        "diffStat": diff_stat,
+        "diff": diff,
+    }))
+}
+
+#[tauri::command]
+pub async fn engine_subagent_worktree_diff(worktree_path: String) -> Result<Value, String> {
+    let p = PathBuf::from(worktree_path.trim());
+    crate::util::run_blocking(move || worktree_diff_summary_inner(&p)).await
+}
+
 #[tauri::command]
 pub fn engine_code_symbols(
     repo_cwd: String,
@@ -12715,5 +12774,68 @@ mod tests {
         assert_eq!(ow.family, ModelFamily::OpenWeight);
         assert!(!ow.prefer_parallel_reads);
         assert_eq!(ow.max_tools_per_turn, 4);
+    }
+
+    #[test]
+    fn search_text_symbols_only_returns_indexed_declarations() {
+        let dir = temp_repo("sym_mode");
+        fs::write(
+            dir.join("score.rs"),
+            "pub fn compute_score(x: i32) -> i32 { x * 2 }\n",
+        )
+        .unwrap();
+        let out = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "sym1".into(),
+                name: "search_text".into(),
+                args: json!({ "query": "compute_score", "symbolsOnly": true }),
+            },
+        );
+        assert!(out.ok, "{}", out.output);
+        assert!(out.output.contains("[fn]"), "{}", out.output);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_diff_summary_reports_branch_and_changes() {
+        let dir = temp_repo("wt_diff");
+        let _ = crate::util::no_window(Command::new("git"))
+            .args(["init"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let _ = crate::util::no_window(Command::new("git"))
+            .args(["config", "user.email", "test@example.com"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let _ = crate::util::no_window(Command::new("git"))
+            .args(["config", "user.name", "Test"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        fs::write(dir.join("a.txt"), "hello\n").unwrap();
+        let _ = crate::util::no_window(Command::new("git"))
+            .args(["add", "a.txt"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let _ = crate::util::no_window(Command::new("git"))
+            .args(["commit", "-m", "init"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        fs::write(dir.join("a.txt"), "hello world\n").unwrap();
+        let summary = worktree_diff_summary_inner(&dir).unwrap();
+        assert!(summary["changedFiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v.as_str().unwrap_or("").contains("a.txt")));
+        assert!(summary["diff"].as_str().unwrap_or("").contains("hello world"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -1267,15 +1267,25 @@ pub(crate) fn kill_process_tree(child: &mut Child) {
 
 #[cfg(target_os = "linux")]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) fn build_bwrap_args(bin: &str, args: &[String], cwd: &Path) -> Vec<String> {
+pub(crate) fn build_bwrap_args_with_net(
+    bin: &str,
+    args: &[String],
+    cwd: &Path,
+    allow_network: bool,
+) -> Vec<String> {
     let c = cwd.to_string_lossy().to_string();
-    let mut v: Vec<String> = [
-        "--unshare-pid", "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--dev",
-        "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
+    let mut v: Vec<String> = vec!["--unshare-pid".into()];
+    if !allow_network {
+        v.push("--unshare-net".into());
+    }
+    v.extend(
+        [
+            "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev",
+            "--proc", "/proc", "--tmpfs", "/tmp", "--bind",
+        ]
+        .iter()
+        .map(|s| s.to_string()),
+    );
     v.push(c.clone());
     v.push(c.clone());
     v.push("--chdir".into());
@@ -1284,6 +1294,11 @@ pub(crate) fn build_bwrap_args(bin: &str, args: &[String], cwd: &Path) -> Vec<St
     v.push(bin.to_string());
     v.extend(args.iter().cloned());
     v
+}
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn build_bwrap_args(bin: &str, args: &[String], cwd: &Path) -> Vec<String> {
+    build_bwrap_args_with_net(bin, args, cwd, true)
 }
 
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -1313,11 +1328,13 @@ pub fn sandbox_status_info() -> Value {
         .ok()
         .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
         .unwrap_or(false);
+    let policy = load_intent_policy_internal();
     json!({
         "platform": std::env::consts::OS,
         "backend": backend,
         "available": backend != "none",
-        "policyEnabled": load_intent_policy_internal().sandbox_enabled,
+        "policyEnabled": policy.sandbox_enabled,
+        "allowNetwork": policy.allow_network,
         "envOverride": env_override,
     })
 }
@@ -1328,11 +1345,12 @@ pub fn harness_sandbox_status() -> Result<Value, String> {
 }
 
 pub(crate) fn wrap_command_in_sandbox(bin: &str, args: &[String], cwd: &Path, enabled: bool) -> Command {
+    let allow_network = load_intent_policy_internal().allow_network;
     #[cfg(target_os = "linux")]
     {
         if enabled && cli_available("bwrap") {
             let mut c = crate::util::no_window(Command::new("bwrap"));
-            c.args(build_bwrap_args(bin, args, cwd));
+            c.args(build_bwrap_args_with_net(bin, args, cwd, allow_network));
             return c;
         }
     }
@@ -1341,14 +1359,14 @@ pub(crate) fn wrap_command_in_sandbox(bin: &str, args: &[String], cwd: &Path, en
         if enabled && cli_available("sandbox-exec") {
             let mut c = crate::util::no_window(Command::new("sandbox-exec"));
             c.arg("-p")
-                .arg(build_seatbelt_profile(cwd, true))
+                .arg(build_seatbelt_profile(cwd, allow_network))
                 .arg(bin)
                 .args(args)
                 .current_dir(cwd);
             return c;
         }
     }
-    let _ = enabled;
+    let _ = (enabled, allow_network);
     let mut c = crate::util::no_window(Command::new(bin));
     c.args(args).current_dir(cwd);
     c
@@ -2046,5 +2064,15 @@ mod spam_tests {
         assert!(status.get("backend").is_some());
         assert!(status.get("available").is_some());
         assert!(status.get("policyEnabled").is_some());
+        assert!(status.get("allowNetwork").is_some());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn bwrap_unshare_net_toggles_with_allow_network() {
+        let isolated = build_bwrap_args_with_net("ls", &[], Path::new("/work/repo"), false);
+        assert!(isolated.contains(&"--unshare-net".to_string()));
+        let networked = build_bwrap_args_with_net("ls", &[], Path::new("/work/repo"), true);
+        assert!(!networked.contains(&"--unshare-net".to_string()));
     }
 }
