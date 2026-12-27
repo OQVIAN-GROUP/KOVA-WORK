@@ -2754,4 +2754,18 @@ mod tests {
         assert!(allowlisted_cli_login_spec("custom-evil").is_none());
         assert!(allowlisted_cli_login_spec("").is_none());
     }
+
+    #[test]
+    fn summarize_provider_capabilities_classifies_cli_local_and_api() {
+        let all = default_providers();
+        let codex = all.iter().find(|p| p.id == "codex-sub").expect("codex-sub");
+        let codex_cap = summarize_provider_capabilities(codex);
+        assert!(codex_cap.is_cli && !codex_cap.is_local && codex_cap.supports_reasoning_effort);
+        let openai = all.iter().find(|p| p.id == "openai-api").expect("openai-api");
+        let openai_cap = summarize_provider_capabilities(openai);
+        assert!(!openai_cap.is_cli && !openai_cap.is_local && openai_cap.supports_reasoning_effort);
+        let ollama = all.iter().find(|p| p.id == "ollama-local").expect("ollama-local");
+        let ollama_cap = summarize_provider_capabilities(ollama);
+        assert!(ollama_cap.is_local && !ollama_cap.is_cli);
+    }
 }

@@ -807,4 +807,16 @@ mod origin_matrix_tests {
         assert_eq!(alert.source, "budget");
         assert_eq!(classify_source("relay_message", "system", &json!({})), "relay");
     }
+
+    #[test]
+    fn snapshot_filtered_filters_by_severity_and_source() {
+        publish(
+            "usage_alert",
+            "agent-f",
+            json!({ "severity": "critical", "reason": "budget_exceeded" }),
+        );
+        let crits = snapshot_filtered(Some("critical"), Some("budget"), 50);
+        assert!(crits.iter().all(|e| e.severity == "critical" && e.source == "budget"));
+        assert!(!crits.is_empty());
+    }
 }

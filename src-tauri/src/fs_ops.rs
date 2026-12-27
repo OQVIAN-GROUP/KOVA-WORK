@@ -260,4 +260,32 @@ mod tests {
 
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn stat_trusted_paths_respects_trusted_roots() {
+        let base = std::env::temp_dir().join(format!("kova-statmany-test-{}", std::process::id()));
+        let trusted = base.join("trusted");
+        let outside = base.join("outside");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&trusted).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let ok_file = trusted.join("a.txt");
+        let bad_file = outside.join("b.txt");
+        fs::write(&ok_file, "hello").unwrap();
+        fs::write(&bad_file, "nope").unwrap();
+
+        let roots = vec![trusted.to_string_lossy().to_string()];
+        let out = stat_trusted_paths(
+            &[
+                ok_file.to_string_lossy().to_string(),
+                bad_file.to_string_lossy().to_string(),
+            ],
+            &roots,
+        );
+        assert_eq!(out.len(), 2);
+        assert!(out[0].1.exists && out[0].1.is_file && out[0].1.size == 5);
+        assert!(!out[1].1.exists);
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

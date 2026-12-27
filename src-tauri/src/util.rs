@@ -349,6 +349,18 @@ mod tests {
         assert!(now_epoch_ms_i64() > 0);
     }
 
+    #[test]
+    fn atomic_write_bytes_creates_dirs_and_replaces_atomically() {
+        let base = std::env::temp_dir().join(format!("kova-atomic-test-{}", std::process::id()));
+        let target = base.join("nested").join("state.json");
+        let _ = fs::remove_dir_all(&base);
+        atomic_write_bytes(&target, b"{\"v\":1}").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"{\"v\":1}");
+        atomic_write_bytes(&target, b"{\"v\":2}").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"{\"v\":2}");
+        let _ = fs::remove_dir_all(&base);
+    }
+
     fn temp_json_path(tag: &str, contents: &[u8]) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("kova-util-corrupt-{tag}-{}", std::process::id()));
         fs::create_dir_all(&dir).expect("mkdir");
