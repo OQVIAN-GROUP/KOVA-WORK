@@ -750,7 +750,7 @@ fn remove_worktree_in_trusted_repo(
 pub fn harness_worktree_health(repo_cwd: Option<String>) -> Result<WorktreeHealth, String> {
     let dir = resolve_repo_dir(repo_cwd)?;
     let out = no_window(Command::new("git"))
-        .args(["status", "--porcelain"])
+        .args(["status", "--porcelain=v1", "--branch"])
         .current_dir(&dir)
         .output()
         .map_err(|e| format!("git status failed: {e}"))?;
@@ -886,13 +886,43 @@ pub struct WorktreeHealth {
     pub staged: usize,
     pub untracked: usize,
     pub clean: bool,
+    pub branch: String,
+    pub ahead: usize,
+    pub behind: usize,
 }
 
 pub(crate) fn parse_worktree_porcelain_health(porcelain: &str) -> WorktreeHealth {
     let mut modified = 0usize;
     let mut staged = 0usize;
     let mut untracked = 0usize;
+    let mut branch = String::new();
+    let mut ahead = 0usize;
+    let mut behind = 0usize;
     for line in porcelain.lines() {
+        if let Some(hdr) = line.strip_prefix("## ") {
+            let hdr = hdr.trim();
+            if let Some(rest) = hdr.strip_prefix("No commits yet on ") {
+                branch = rest.trim().to_string();
+            } else if hdr.starts_with("HEAD (no branch)") {
+                branch = "HEAD (detached)".to_string();
+            } else {
+                let main_part = hdr.split("...").next().unwrap_or(hdr);
+                branch = main_part.split(" [").next().unwrap_or(main_part).trim().to_string();
+                if let (Some(lb), Some(rb)) = (hdr.find('['), hdr.find(']')) {
+                    if rb > lb {
+                        for part in hdr[lb + 1..rb].split(',') {
+                            let part = part.trim();
+                            if let Some(n) = part.strip_prefix("ahead ") {
+                                ahead = n.trim().parse().unwrap_or(0);
+                            } else if let Some(n) = part.strip_prefix("behind ") {
+                                behind = n.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         let bytes = line.as_bytes();
         if bytes.len() < 2 {
             continue;
@@ -913,6 +943,9 @@ pub(crate) fn parse_worktree_porcelain_health(porcelain: &str) -> WorktreeHealth
         staged,
         untracked,
         clean: modified == 0 && staged == 0 && untracked == 0,
+        branch,
+        ahead,
+        behind,
     }
 }
 
@@ -1628,5 +1661,29 @@ src/other.ts:9:2 - error TS2304: Cannot find name 'bar'.";
         assert_eq!(clean.staged, 0);
         assert_eq!(clean.modified, 0);
         assert_eq!(clean.untracked, 0);
+        assert_eq!(clean.branch, "");
+        assert_eq!(clean.ahead, 0);
+        assert_eq!(clean.behind, 0);
+
+        let br = parse_worktree_porcelain_health(
+            "## main...origin/main [ahead 3, behind 1]\nM  src/a.rs\n M src/b.rs\n?? tmp.txt\n",
+        );
+        assert_eq!(br.branch, "main");
+        assert_eq!(br.ahead, 3);
+        assert_eq!(br.behind, 1);
+        assert_eq!(br.staged, 1);
+        assert_eq!(br.modified, 1);
+        assert_eq!(br.untracked, 1);
+        assert!(!br.clean);
+
+        let ahead_only = parse_worktree_porcelain_health("## feat/x...origin/feat/x [ahead 5]\n");
+        assert_eq!(ahead_only.branch, "feat/x");
+        assert_eq!(ahead_only.ahead, 5);
+        assert_eq!(ahead_only.behind, 0);
+        assert!(ahead_only.clean);
+
+        let detached = parse_worktree_porcelain_health("## HEAD (no branch)\n");
+        assert_eq!(detached.branch, "HEAD (detached)");
+        assert!(detached.clean);
     }
 }
