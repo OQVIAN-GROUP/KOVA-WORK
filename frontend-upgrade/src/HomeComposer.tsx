@@ -863,6 +863,7 @@ export default function HomeComposer({
             type="button"
             className="prompt-bar__perm-btn"
             aria-label="Permission mode"
+            title="Permission mode (Shift+Tab to cycle)"
             aria-haspopup="listbox"
             aria-expanded={permOpen}
             data-mode={permissionMode}

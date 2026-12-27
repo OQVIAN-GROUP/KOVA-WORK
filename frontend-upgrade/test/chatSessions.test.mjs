@@ -4,6 +4,7 @@ import {
   MAX_CHAT_SESSIONS,
   loadChatSessions,
   prependChatSession,
+  refineSessionTitle,
   removeChatSession,
   saveChatSessions,
   sessionTitleFromPrompt,
@@ -59,4 +60,11 @@ test('loadChatSessions drops malformed entries safely', () => {
   const loaded = loadChatSessions('bad', store);
   assert.equal(loaded.length, 1);
   assert.equal(loaded[0].id, 'ok');
+});
+
+test('refineSessionTitle upgrades generic greeting titles on first real prompt', () => {
+  assert.equal(refineSessionTitle('hi', 'Build a 3D globe in Three.js'), 'Build a 3D globe in Three.js');
+  assert.equal(refineSessionTitle('Hello!', 'Fix auth bug'), 'Fix auth bug');
+  assert.equal(refineSessionTitle('hi', 'hey'), 'hi');
+  assert.equal(refineSessionTitle('Refactor router', 'add tests'), 'Refactor router');
 });

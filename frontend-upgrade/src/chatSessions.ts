@@ -91,3 +91,14 @@ export function prependChatSession(
 export function removeChatSession(sessions: ChatSessionItem[], id: string): ChatSessionItem[] {
   return sessions.filter(item => item.id !== id);
 }
+
+const GENERIC_TITLE_RE = /^(?:hi|hello|hey|yo|hola|test|ping|untitled session)[!?.]*$/i;
+
+export function refineSessionTitle(currentTitle: string, nextPrompt: string): string {
+  const cur = currentTitle.trim();
+  const next = nextPrompt.trim();
+  if (!next || !GENERIC_TITLE_RE.test(cur) || GENERIC_TITLE_RE.test(next)) {
+    return currentTitle;
+  }
+  return sessionTitleFromPrompt(next);
+}

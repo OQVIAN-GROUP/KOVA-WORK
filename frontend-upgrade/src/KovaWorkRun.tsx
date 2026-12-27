@@ -1571,6 +1571,18 @@ export default function KovaWorkRun({
                                         const parsedDiff = parseDiffLines(tc.change.diff, 80);
                                         return (
                                           <div className="kova-inline-diff" role="region" aria-label={`Diff for ${tc.change.path}`}>
+                                            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4 }}>
+                                              <button
+                                                type="button"
+                                                className="kova-run-link"
+                                                onClick={() => {
+                                                  void navigator.clipboard?.writeText(tc.change!.diff).catch(() => {});
+                                                  emitToast({ category: 'question_permission', title: 'Copied diff', body: tc.change!.path });
+                                                }}
+                                              >
+                                                Copy diff
+                                              </button>
+                                            </div>
                                             {parsedDiff.lines.map((line, li) => (
                                               <div key={li} className={`kova-diff-line kova-diff-line--${line.kind}`}>
                                                 {line.text || ' '}
@@ -1581,7 +1593,23 @@ export default function KovaWorkRun({
                                             )}
                                           </div>
                                         );
-                                      })() : tc.output ? <pre>{tc.output}</pre> : null}
+                                      })() : tc.output ? (
+                                        <div>
+                                          <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4 }}>
+                                            <button
+                                              type="button"
+                                              className="kova-run-link"
+                                              onClick={() => {
+                                                void navigator.clipboard?.writeText(tc.output).catch(() => {});
+                                                emitToast({ category: 'question_permission', title: 'Copied output', body: tc.name });
+                                              }}
+                                            >
+                                              Copy output
+                                            </button>
+                                          </div>
+                                          <pre>{tc.output}</pre>
+                                        </div>
+                                      ) : null}
                                     </details>
                                   );
                                 })}

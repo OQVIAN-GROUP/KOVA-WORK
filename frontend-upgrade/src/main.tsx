@@ -38,7 +38,7 @@ import ConnectProviderModal from './components/ConnectProviderModal';
 import { isShortcutsHelpTrigger } from './shortcuts';
 import { safeGetItem, safeSetItem } from './storage';
 import { DEFAULT_LAST_MODEL, loadLastModel, saveLastModel, type CliProviderId, type LastModelSelection } from './lastModel';
-import { loadChatSessions, prependChatSession, removeChatSession, saveChatSessions, type ChatSessionItem } from './chatSessions';
+import { loadChatSessions, prependChatSession, refineSessionTitle, removeChatSession, saveChatSessions, type ChatSessionItem } from './chatSessions';
 import { deleteSessionTurns, pruneOrphanedSessionTurns } from './sessionTurns';
 import { loadKits, mergeKits, saveKits, type KitItem, type KitKind } from './kits';
 import { CAPABILITIES_CHANGED_EVENT, loadCapabilities, saveCapabilities, type CapabilitiesState } from './capabilities';
@@ -310,6 +310,17 @@ function App() {
     if (!message.trim()) return;
     setHomeEffort(effort);
     const hasActive = Boolean(activeSessionId && chatSessions.some(s => s.id === activeSessionId));
+    if (hasActive && activeSessionId) {
+      const updated = chatSessions.map(s => {
+        if (s.id !== activeSessionId) return s;
+        const nextTitle = refineSessionTitle(s.title, message);
+        return nextTitle === s.title ? s : { ...s, title: nextTitle };
+      });
+      if (updated.some((s, idx) => s.title !== chatSessions[idx]?.title)) {
+        setChatSessions(updated);
+        saveChatSessions(sessionScope, updated);
+      }
+    }
     if (!hasActive) {
       const added = prependChatSession(chatSessions, message);
       if (!added) return;
