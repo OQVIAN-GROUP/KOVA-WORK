@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildResumePrompt, detectRunTarget, engineSnapshotKey, parseDiffLines, resolveSessionLaunch } from '../src/engineRouting.ts';
+import { buildResumePrompt, detectRunTarget, engineSnapshotKey, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession } from '../src/engineRouting.ts';
 
 test('parseDiffLines classifies diff prefixes and enforces maxLines', () => {
   const sample = ['--- a/x.ts', '+++ b/x.ts', '@@ -1,2 +1,2 @@', ' keep', '-old', '+new', '+extra'].join('\n');
@@ -74,4 +74,14 @@ test('auto-routes to CLI when explicitly asked and picks named provider', () => 
   assert.deepEqual(detectRunTarget('use opencode cli to refactor'), { mode: 'cli', providerId: 'opencode-sub' });
   assert.deepEqual(detectRunTarget('with codex cli fix build'), { mode: 'cli', providerId: 'codex-sub' });
   assert.deepEqual(detectRunTarget('using gemini cli summarize docs'), { mode: 'cli', providerId: 'gemini-sub' });
+});
+
+test('selectRecoverableEngineSession only matches exact id and never hijacks a new chat', () => {
+  const list = [
+    { id: 'old-1', title: 'hi' },
+    { id: 'sess-new', title: 'other' },
+  ];
+  assert.equal(selectRecoverableEngineSession(list, 'sess-new', true), null);
+  assert.equal(selectRecoverableEngineSession(list, 'sess-brand-new', false), null);
+  assert.deepEqual(selectRecoverableEngineSession(list, 'sess-new', false), { id: 'sess-new', title: 'other' });
 });

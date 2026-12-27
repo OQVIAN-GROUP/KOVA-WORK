@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { buildResumePrompt, detectRunTarget, engineSnapshotKey, parseDiffLines, resolveSessionLaunch, type InterruptedRun } from './engineRouting';
+import { buildResumePrompt, detectRunTarget, engineSnapshotKey, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
 import { runPollDelay } from './agentRun';
 import { isOpenCodeFreeModel } from './lastModel';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
@@ -406,13 +406,12 @@ export default function KovaWorkRun({
     sessionIdRef.current = saved.engineSessionId;
     hydratedSessionRef.current = targetKey;
 
-    if (saved.turns.length === 0 && available && chatSessionTitle) {
+    if (saved.turns.length === 0 && available && !pendingPrompt.trim()) {
       let alive = true;
-      const wanted = chatSessionTitle.trim().toLowerCase();
       void invoke<Array<{ id: string; title: string }>>('engine_session_list', { workspaceId: scopeKey })
         .then(async list => {
-          if (!alive || !Array.isArray(list)) return;
-          const match = list.find(s => s.id === chatSessionId) ?? list.find(s => (s.title || '').trim().toLowerCase() === wanted);
+          if (!alive || !Array.isArray(list) || activeRunRef.current !== null || startingTurnIdRef.current !== null) return;
+          const match = selectRecoverableEngineSession(list, chatSessionId, Boolean(pendingPrompt.trim()));
           if (!match) return;
           const events = await invoke<Array<{ seq: number; eventType: string; payloadJson: string; createdAtMs: number }>>(
             'engine_session_events',

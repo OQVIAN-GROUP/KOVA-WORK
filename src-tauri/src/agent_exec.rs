@@ -1569,6 +1569,8 @@ mod tests {
             .any(|(name, value)| { name == "Authorization" && value == "Bearer test-key" }));
         let paid = sample_route("kilocode-api", "anthropic/claude-sonnet-4");
         assert!(build_http_request(&paid, "hi", None, None).is_err());
+        let free_variant = sample_route("kilocode-api", "nvidia/nemotron-3.5-super-vl:free");
+        assert!(build_http_request(&free_variant, "hi", None, None).is_ok());
         let other_provider = sample_route("openai", "kilo-auto/free");
         assert!(build_http_request(&other_provider, "hi", None, None).is_err());
     }

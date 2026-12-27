@@ -144,7 +144,7 @@ export const PREVIEW_PROVIDERS: ProviderStatus[] = [
     secretName: 'gemini_api_key',
     envVar: 'GEMINI_API_KEY',
     loginCommand: null,
-    modelHint: 'gemini-2.5-flash',
+    modelHint: 'gemini-3.5-flash-lite',
     enabled: true,
     custom: false,
     cliInstalled: false,

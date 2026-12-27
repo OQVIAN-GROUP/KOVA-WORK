@@ -77,7 +77,14 @@ pub(crate) fn opencode_session_header(base: &str, session: &str) -> Option<(Stri
 }
 
 pub(crate) fn is_kilo_auto_free(base_url: &str, model: &str) -> bool {
-    base_url.trim_end_matches('/') == KILO_GATEWAY_URL && model == "kilo-auto/free"
+    if base_url.trim_end_matches('/') != KILO_GATEWAY_URL {
+        return false;
+    }
+    let lower = model.trim().to_ascii_lowercase();
+    lower == "kilo-auto/free"
+        || lower.ends_with(":free")
+        || lower.ends_with("-free")
+        || lower.ends_with("/free")
 }
 
 #[derive(Default)]
@@ -273,7 +280,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             secret_name: Some("gemini_api_key".into()),
             env_var: Some("GEMINI_API_KEY".into()),
             login_command: None,
-            model_hint: Some("gemini-2.5-flash".into()),
+            model_hint: Some("gemini-3.5-flash-lite".into()),
             enabled: true,
             custom: false,
         },

@@ -78,7 +78,7 @@ const EXA_SEARCH_KEY: &str = "exa_api_key";
 const FALLBACK_PROVIDERS: &[(&str, &str)] = &[
     ("kilocode-api", "anthropic/claude-sonnet-4"),
     ("openrouter-api", "anthropic/claude-sonnet-4"),
-    ("gemini-api", "gemini-2.5-flash"),
+    ("gemini-api", "gemini-3.5-flash-lite"),
     ("tokenharbor-api", "gpt-4.1"),
 ];
 const CMD_TIMEOUT: Duration = Duration::from_secs(60);
@@ -5506,6 +5506,10 @@ fn should_trip_circuit_breaker(err: &str) -> bool {
         || lower.contains("authentication failed")
         || lower.contains("http 400")
         || lower.contains("http 401")
+        || lower.contains("http 402")
+        || lower.contains("payment required")
+        || lower.contains("insufficient credits")
+        || lower.contains("insufficient_quota")
         || lower.contains("http 403")
         || lower.contains("http 404")
         || lower.contains("http 405")
@@ -5554,6 +5558,11 @@ fn canonical_fallback_provider_id(raw: &str) -> String {
         }
         other => other.to_string(),
     }
+}
+
+fn is_free_model_id(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower == "kilo-auto/free" || lower.ends_with(":free") || lower.ends_with("/free")
 }
 
 fn choose_fallback_provider<F>(
@@ -7677,6 +7686,7 @@ pub(crate) fn start_engine_run_inner(
         if let Err(ref primary_err) = res {
             // A free-only model selection must stay free if the gateway is unavailable.
             let can_fallback = !kilo_auto_free
+                && !is_free_model_id(&model)
                 && !cancel_t.load(Ordering::Relaxed)
                 && is_retryable_fallback_error(primary_err)
                 && completed_turns.load(Ordering::Relaxed) == 0
@@ -7737,6 +7747,8 @@ pub(crate) fn start_engine_run_inner(
                                     &sid_t,
                                     Some(prior_head_seq),
                                 );
+                                let primary_err_summary =
+                                    cap_utf8(&redact_secret(primary_err, secret.as_deref()), 240);
                                 res = run_once(
                                     fb_protocol,
                                     &fb_base_url,
@@ -7748,6 +7760,12 @@ pub(crate) fn start_engine_run_inner(
                                     true,
                                     active_fallback_from.as_deref(),
                                 );
+                                if let Err(fb_err) = res {
+                                    res = Err(format!(
+                                        "{} failed ({}); fallback {} also failed: {}",
+                                        provider, primary_err_summary, fb_provider, fb_err
+                                    ));
+                                }
                                 let fb_ok = matches!(res, Ok(ref s) if matches!(s.status, EngineRunStatus::Completed | EngineRunStatus::Limited));
                                 if !cancel_t.load(Ordering::Relaxed) {
                                     let should_record = match &res {
@@ -9544,6 +9562,9 @@ mod tests {
             "Authentication failed (HTTP 401). Check your API key."
         ));
         assert!(!should_trip_circuit_breaker(
+            "HTTP 402: Payment required (insufficient credits)"
+        ));
+        assert!(!should_trip_circuit_breaker(
             "Authentication failed (HTTP 403). Check your API key."
         ));
         assert!(!should_trip_circuit_breaker(
@@ -10355,7 +10376,11 @@ mod tests {
 
         // Skips providers without configured Vault/env keys.
         let pick_key = choose_fallback_provider("anthropic", &[], |p| p == "gemini-api");
-        assert_eq!(pick_key, Some(("gemini-api", "gemini-2.5-flash")));
+        assert_eq!(pick_key, Some(("gemini-api", "gemini-3.5-flash-lite")));
+
+        assert!(is_free_model_id("z-ai/glm-5.3:free"));
+        assert!(is_free_model_id("kilo-auto/free"));
+        assert!(!is_free_model_id("anthropic/claude-sonnet-4"));
 
         // Returns None when all candidates are excluded or missing keys.
         let none_open = choose_fallback_provider(

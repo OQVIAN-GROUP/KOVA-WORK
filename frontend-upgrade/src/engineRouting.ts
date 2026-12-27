@@ -64,6 +64,15 @@ export function buildResumePrompt(
   return `Continue the interrupted task from where it stopped. Original request: ${clean}`;
 }
 
+export function selectRecoverableEngineSession<T extends { id: string; title?: string }>(
+  list: ReadonlyArray<T>,
+  chatSessionId: string,
+  hasPendingPrompt: boolean,
+): T | null {
+  if (hasPendingPrompt || !chatSessionId) return null;
+  return list.find(s => s.id === chatSessionId) ?? null;
+}
+
 export function resolveSessionLaunch(repoCwd: string): {
   requiresFolder: boolean;
   targetRepo: string;

@@ -145,7 +145,7 @@ const ENGINE_CATALOG_MODELS: PromptBarModel[] = [
   { key: 'kilocode-api::kilo-auto/free', name: 'Kilo Auto Free', group: 'Kilo Code Gateway', free: true },
   { key: 'kilocode-api::anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', group: 'Kilo Code Gateway', tier: 'Medium' },
   { key: 'tokenharbor-api::gpt-4.1', name: 'GPT-4.1', group: 'Token Harbor', tier: 'Medium' },
-  { key: 'gemini-api::gemini-2.5-flash', name: 'Gemini 2.5 Flash', group: 'Google Gemini', tier: 'Low' },
+  { key: 'gemini-api::gemini-3.5-flash-lite', name: 'Gemini 3.5 Flash Lite', group: 'Google Gemini', tier: 'Low' },
   { key: 'gemini-api::gemini-2.5-pro', name: 'Gemini 2.5 Pro', group: 'Google Gemini', tier: 'High' },
   { key: 'anthropic-api::claude-sonnet-4', name: 'Claude Sonnet 4', group: 'Anthropic', tier: 'Medium' },
   { key: 'openai-api::gpt-4.1', name: 'GPT-4.1', group: 'OpenAI', tier: 'Medium' },
