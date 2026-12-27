@@ -20,7 +20,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import PromptBar, { type PromptBarCommand, type PromptBarModel, type PromptBarSource } from './components/PromptBar';
 import { expandAtMentions, splitSlashCommand } from './promptTokens';
-import { PREVIEW_PROVIDERS } from './providersCatalog';
+import { PREVIEW_PROVIDERS, catalogStatusSummary, type ModelCatalogResult } from './providersCatalog';
 import { PROVIDERS_CHANGED_EVENT } from './connectProviderLogic';
 import { DEFAULT_LAST_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
 import { TRUSTED_REPOS_CHANGED_EVENT, loadLastFolder, pickAndTrustFolder } from './pickFolder';
@@ -536,20 +536,22 @@ export default function HomeComposer({
     const fetchModels = () => {
       const current = ++request;
       setModelsStatus('Loading models…');
-      invoke<Array<{ providerId: string; providerLabel: string; id: string; name: string; free: boolean }>>('providers_fetch_models')
-        .then(items => {
+      invoke<ModelCatalogResult>('providers_fetch_catalog')
+        .then(catalog => {
           if (!active || current !== request) return;
-          if (Array.isArray(items) && items.length > 0) {
+          const items = Array.isArray(catalog?.models) ? catalog.models : [];
+          const summary = catalog ? catalogStatusSummary(catalog) : '';
+          if (items.length > 0) {
             setLiveModels(items.map(m => ({
               key: `${m.providerId}::${m.id}`,
               name: m.name,
               group: m.providerLabel,
               free: m.free,
             })));
-            setModelsStatus('');
+            setModelsStatus(summary);
           } else {
             setLiveModels([]);
-            setModelsStatus('No live models returned — check API keys in Settings → Providers.');
+            setModelsStatus(summary || 'No live models returned — check API keys in Settings → Providers.');
           }
         })
         .catch(() => {

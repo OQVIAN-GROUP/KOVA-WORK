@@ -293,3 +293,65 @@ export function methodBadgeLabel(method: ProviderAuthMethod): string {
       return 'Local (No key)';
   }
 }
+
+export interface RemoteModelItem {
+  providerId: string;
+  providerLabel: string;
+  id: string;
+  name: string;
+  free: boolean;
+}
+
+export interface ProviderCatalogStatus {
+  providerId: string;
+  providerLabel: string;
+  ok: boolean;
+  modelCount: number;
+  error: string | null;
+  truncated: boolean;
+}
+
+export interface ModelCatalogResult {
+  models: RemoteModelItem[];
+  statuses: ProviderCatalogStatus[];
+  incomplete: boolean;
+}
+
+export function groupModelsByProvider(models: RemoteModelItem[]) {
+  const groups = new Map<string, { providerId: string; providerLabel: string; models: RemoteModelItem[] }>();
+  for (const model of models) {
+    const existing = groups.get(model.providerId);
+    if (existing) {
+      existing.models.push(model);
+    } else {
+      groups.set(model.providerId, {
+        providerId: model.providerId,
+        providerLabel: model.providerLabel,
+        models: [model],
+      });
+    }
+  }
+  return [...groups.values()];
+}
+
+export function catalogIssueLines(result: Pick<ModelCatalogResult, 'statuses'>): string[] {
+  const lines: string[] = [];
+  for (const status of result.statuses) {
+    if (!status.ok) {
+      const reason = status.error?.trim() || 'model list unavailable';
+      lines.push(`${status.providerLabel}: ${reason}`);
+    } else if (status.truncated) {
+      lines.push(`${status.providerLabel}: model list capped at ${status.modelCount}`);
+    }
+  }
+  return lines;
+}
+
+export function catalogStatusSummary(result: ModelCatalogResult): string {
+  const lines = catalogIssueLines(result);
+  if (!result.incomplete && lines.length === 0) return '';
+  if (lines.length === 0) {
+    return 'Model catalog is partial — some providers returned capped results. Not all models are listed.';
+  }
+  return `Model catalog is partial (${lines.join('; ')}). Models shown are not the complete catalog.`;
+}
