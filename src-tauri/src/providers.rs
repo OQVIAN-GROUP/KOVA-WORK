@@ -36,6 +36,11 @@ pub(crate) fn is_opencode_cli_free_model(id: &str) -> bool {
         && crate::agent_exec::validate_cli_model(id).is_ok()
 }
 
+fn is_opencode_catalog_model(id: &str) -> bool {
+    (id.starts_with("opencode/") || id.starts_with("opencode-go/"))
+        && crate::agent_exec::validate_cli_model(id).is_ok()
+}
+
 fn opencode_cli_models() -> Vec<RemoteModelItem> {
     let Ok(mut child) = no_window(Command::new("opencode"))
         .arg("models").stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return vec![] };
@@ -56,7 +61,7 @@ fn opencode_cli_models() -> Vec<RemoteModelItem> {
         }
     }
     reader.join().unwrap_or_default().lines()
-        .filter(|id| crate::agent_exec::validate_cli_model(id).is_ok())
+        .filter(|id| is_opencode_catalog_model(id))
         .take(MAX_MODELS_PER_PROVIDER).map(|id| RemoteModelItem {
             provider_id: "opencode-sub".into(), provider_label: "OpenCode CLI".into(),
             id: id.into(), name: id.trim_start_matches("opencode/").into(),
@@ -1452,6 +1457,9 @@ fn parse_subscription_cli_models(
     let mut items = Vec::new();
     let mut seen = HashSet::new();
     for entry in entries {
+        if provider_id == "codex-sub" && entry.get("visibility").and_then(Value::as_str) == Some("hide") {
+            continue;
+        }
         let raw_id = entry.get("modelId")
             .or_else(|| entry.get("model_id"))
             .or_else(|| entry.get("slug"))
@@ -1461,6 +1469,9 @@ fn parse_subscription_cli_models(
             .map(str::trim)
             .filter(|id| !id.is_empty());
         let Some(id) = raw_id else { continue };
+        if crate::agent_exec::validate_cli_model(id).is_err() {
+            continue;
+        }
         if !seen.insert(id.to_string()) {
             continue;
         }
@@ -1481,7 +1492,7 @@ fn parse_subscription_cli_models(
             free: false,
         });
     }
-    items.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    items.sort_by_key(|item| item.name.to_ascii_lowercase());
     items.truncate(MAX_MODELS_PER_PROVIDER);
     if items.is_empty() {
         return Err("CLI returned an empty model catalog".into());
@@ -1681,6 +1692,17 @@ mod tests {
         let codex = r#"{"models":[{"slug":"gpt-5","display_name":"GPT-5"},{"slug":"gpt-5-mini","display_name":"GPT-5 mini"}]}"#;
         let models = parse_subscription_cli_models("codex-sub", "Codex", codex).unwrap();
         assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["gpt-5", "gpt-5-mini"]);
+    }
+
+    #[test]
+    fn subscription_catalog_excludes_hidden_and_unrelated_models() {
+        let raw = r#"{"models":[{"slug":"visible","visibility":"list"},{"slug":"hidden","visibility":"hide"},{"slug":"--bad"}]}"#;
+        let models = parse_subscription_cli_models("codex-sub", "Codex", raw).unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "visible");
+        assert!(is_opencode_catalog_model("opencode/big-pickle"));
+        assert!(is_opencode_catalog_model("opencode-go/kimi-k3"));
+        assert!(!is_opencode_catalog_model("openrouter/other-model"));
     }
 
     #[test]
