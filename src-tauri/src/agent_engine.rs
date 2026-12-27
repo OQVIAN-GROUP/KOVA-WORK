@@ -3714,6 +3714,22 @@ pub(crate) fn execute_tool_with_runtime(
                 }
             }
 
+            if call
+                .args
+                .get("dryRun")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                let preview_rels: Vec<String> = order
+                    .iter()
+                    .map(|abs| staged.get(abs).expect("staged").0.clone())
+                    .collect();
+                return Ok(format!(
+                    "[dryRun] Validated {total_hunks} hunk(s) across {} file(s): {}",
+                    preview_rels.len(),
+                    preview_rels.join(", ")
+                ));
+            }
             let mut rels = Vec::with_capacity(order.len());
             for abs in &order {
                 let (rel, updated) = staged.get(abs).expect("staged");
@@ -9350,6 +9366,80 @@ pub fn engine_runtime_health(engine_state: State<'_, AgentEngineState>) -> Resul
     }))
 }
 
+pub(crate) fn probe_cli_on_path(bin: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    for dir in std::env::split_paths(&path_var) {
+        if dir.join(bin).is_file() {
+            return true;
+        }
+        #[cfg(target_os = "windows")]
+        if dir.join(format!("{bin}.exe")).is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn engine_doctor_report_inner(active_runs: usize, repo_cwd: Option<&Path>) -> Value {
+    let bg_count = bg_procs()
+        .lock()
+        .map(|mut map| {
+            prune_expired_bg_procs(&mut map);
+            map.len()
+        })
+        .unwrap_or(0);
+    let mut tools = serde_json::Map::new();
+    for bin in ["git", "rg", "node", "cargo", "python3"] {
+        tools.insert(bin.to_string(), json!(probe_cli_on_path(bin)));
+    }
+    let repo = match repo_cwd.filter(|p| p.is_dir()) {
+        Some(p) => json!({
+            "exists": true,
+            "isGitRepo": p.join(".git").exists(),
+            "stack": detect_project_stack(p).unwrap_or_default(),
+        }),
+        None => json!({
+            "exists": false,
+            "isGitRepo": false,
+            "stack": "",
+        }),
+    };
+    json!({
+        "platform": std::env::consts::OS,
+        "activeRuns": active_runs,
+        "backgroundProcs": bg_count,
+        "warmMcpSessions": crate::extensions::warm_mcp_pool_count(),
+        "openBreakers": open_breaker_ids(),
+        "sandbox": crate::governor::sandbox_status_info(),
+        "tools": tools,
+        "repo": repo,
+    })
+}
+
+#[tauri::command]
+pub fn engine_doctor_report(
+    engine_state: State<'_, AgentEngineState>,
+    repo_cwd: Option<String>,
+) -> Result<Value, String> {
+    let active_runs = engine_state
+        .0
+        .lock()
+        .map(|runs| {
+            runs.values()
+                .filter(|r| r.snap.lock().map(|s| !s.done).unwrap_or(false))
+                .count()
+        })
+        .unwrap_or(0);
+    let repo_path = repo_cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Path::new);
+    Ok(engine_doctor_report_inner(active_runs, repo_path))
+}
+
 #[tauri::command]
 pub fn engine_active_runs_list(engine_state: State<'_, AgentEngineState>) -> Result<Vec<Value>, String> {
     let runs = engine_state
@@ -13121,5 +13211,44 @@ mod tests {
             SubagentBatchSlice { task_id: "t-2".into(), prompt: "b".into() },
         ];
         assert!(validate_subagent_batch_slices(&ok).is_ok());
+    }
+
+    #[test]
+    fn apply_patch_dry_run_validates_all_files_without_writing() {
+        let dir = temp_repo("patch_dry_run");
+        fs::write(dir.join("a.txt"), "alpha\n").unwrap();
+        fs::write(dir.join("b.txt"), "beta\n").unwrap();
+        let out = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "pdr1".into(),
+                name: "apply_patch".into(),
+                args: json!({
+                    "dryRun": true,
+                    "files": [
+                        { "path": "a.txt", "hunks": [{ "target": "alpha", "replacement": "ALPHA" }] },
+                        { "path": "b.txt", "hunks": [{ "target": "beta", "replacement": "BETA" }] }
+                    ]
+                }),
+            },
+        );
+        assert!(out.ok, "{}", out.output);
+        assert!(out.output.contains("[dryRun]"), "{}", out.output);
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "alpha\n");
+        assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "beta\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_doctor_report_inner_returns_structured_checks() {
+        let dir = temp_repo("doctor");
+        let report = engine_doctor_report_inner(0, Some(&dir));
+        assert!(report.get("platform").is_some());
+        assert!(report.get("sandbox").is_some());
+        assert!(report["tools"].get("git").is_some());
+        assert_eq!(report["repo"]["exists"], true);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

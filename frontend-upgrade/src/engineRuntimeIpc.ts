@@ -8,6 +8,16 @@ export interface RuntimeHealth {
   platform: string;
 }
 
+export interface EngineDoctorReport extends RuntimeHealth {
+  sandbox: SandboxStatus;
+  tools: Record<string, boolean>;
+  repo: {
+    exists: boolean;
+    isGitRepo: boolean;
+    stack: string;
+  };
+}
+
 export interface SandboxStatus {
   platform: string;
   backend: 'bwrap' | 'seatbelt' | 'none' | string;
@@ -101,6 +111,12 @@ export interface WorktreeDiffSummary {
 
 export function getRuntimeHealth(): Promise<RuntimeHealth> {
   return invoke<RuntimeHealth>('engine_runtime_health');
+}
+
+export function getEngineDoctorReport(repoCwd?: string): Promise<EngineDoctorReport> {
+  return invoke<EngineDoctorReport>('engine_doctor_report', {
+    repoCwd: repoCwd ?? null,
+  });
 }
 
 export function getSandboxStatus(): Promise<SandboxStatus> {
