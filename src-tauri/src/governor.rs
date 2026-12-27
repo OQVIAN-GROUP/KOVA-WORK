@@ -1364,14 +1364,14 @@ pub fn harness_sandbox_status() -> Result<Value, String> {
     Ok(sandbox_status_info())
 }
 
-pub fn sandbox_preview_command(bin: &str, args: &[String], cwd: &Path) -> Value {
+pub fn sandbox_preview_command(bin: &str, args: &[String], _cwd: &Path) -> Value {
     let policy = load_intent_policy_internal();
     #[cfg(target_os = "linux")]
     {
         json!({
             "backend": "bwrap",
             "program": "bwrap",
-            "args": build_bwrap_args_with_net(bin, args, cwd, policy.allow_network),
+            "args": build_bwrap_args_with_net(bin, args, _cwd, policy.allow_network),
             "allowNetwork": policy.allow_network,
             "policyEnabled": policy.sandbox_enabled,
         })
@@ -1381,7 +1381,7 @@ pub fn sandbox_preview_command(bin: &str, args: &[String], cwd: &Path) -> Value 
         json!({
             "backend": "seatbelt",
             "program": "sandbox-exec",
-            "profile": build_seatbelt_profile(cwd, policy.allow_network),
+            "profile": build_seatbelt_profile(_cwd, policy.allow_network),
             "args": args,
             "allowNetwork": policy.allow_network,
             "policyEnabled": policy.sandbox_enabled,

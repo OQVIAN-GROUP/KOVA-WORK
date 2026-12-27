@@ -37,6 +37,8 @@ import { parseRouteHealthStats } from '../desktopIpc';
 import type { RouteHealthStats } from '../desktopIpc';
 import { parseRetryStepResult } from '../retryTimeline';
 import type { RetryStepResult } from '../retryTimeline';
+import { getRuntimeHealth, resetAllBreakers, type RuntimeHealth } from '../engineRuntimeIpc';
+import { parseRuntimeHealth } from '../enginePanelLogic';
 import {
   isSchedulerMissionId,
   isSchedulerTarget,
@@ -64,7 +66,11 @@ export default function Governor() {
   const [breakers, setBreakers] = useState<AgentBreaker[]>([]);
   const [breakersLoading, setBreakersLoading] = useState(false);
   const [breakersError, setBreakersError] = useState('');
+  const [breakersNotice, setBreakersNotice] = useState('');
   const [resettingAgent, setResettingAgent] = useState<string | null>(null);
+  const [resettingAll, setResettingAll] = useState(false);
+  const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealth | null>(null);
+  const [runtimeHealthError, setRuntimeHealthError] = useState('');
 
   const [clis, setClis] = useState<CliStatus[]>([]);
   const [cliLoading, setCliLoading] = useState(false);
@@ -189,6 +195,18 @@ export default function Governor() {
     }
   }, [available]);
 
+  const loadRuntimeHealth = useCallback(async () => {
+    if (!available) return;
+    try {
+      const raw = await getRuntimeHealth();
+      setRuntimeHealth(parseRuntimeHealth(raw));
+      setRuntimeHealthError('');
+    } catch (reason) {
+      setRuntimeHealth(null);
+      setRuntimeHealthError(String(reason));
+    }
+  }, [available]);
+
   const loadClis = useCallback(async () => {
     if (!available) return;
     const token = clisGate.current.next();
@@ -273,6 +291,7 @@ export default function Governor() {
   useEffect(() => {
     if (!available) return;
     void loadBreakers();
+    void loadRuntimeHealth();
     void loadClis();
     void loadRouterConfig();
     void loadReflections('', '');
@@ -289,7 +308,7 @@ export default function Governor() {
         schedulePreviewTimer.current = null;
       }
     };
-  }, [available, loadBreakers, loadClis, loadRouterConfig, loadReflections, loadRoutines]);
+  }, [available, loadBreakers, loadRuntimeHealth, loadClis, loadRouterConfig, loadReflections, loadRoutines]);
 
   const loadVaultNames = useCallback(async () => {
     const token = vaultGate.current.next();
@@ -318,6 +337,7 @@ export default function Governor() {
     try {
       await Promise.all([
         loadBreakers(),
+        loadRuntimeHealth(),
         loadClis(),
         loadRouterConfig(),
         loadReflections(searchQuery, searchDomain),
@@ -339,6 +359,22 @@ export default function Governor() {
       setBreakersError(`Could not reset ${id}: ${String(reason)}`);
     } finally {
       setResettingAgent(null);
+    }
+  }
+
+  async function resetEveryBreaker() {
+    if (!available || resettingAll) return;
+    setResettingAll(true);
+    setBreakersError('');
+    setBreakersNotice('');
+    try {
+      const count = await resetAllBreakers();
+      setBreakersNotice(`Reset ${count} circuit breaker${count === 1 ? '' : 's'}.`);
+      await Promise.all([loadBreakers(), loadRuntimeHealth()]);
+    } catch (reason) {
+      setBreakersError(`Could not reset all breakers: ${String(reason)}`);
+    } finally {
+      setResettingAll(false);
     }
   }
 
@@ -677,9 +713,29 @@ export default function Governor() {
     /> : <>
       <section className="kova-ops-panel" aria-labelledby="gov-breakers-heading">
         <div className="kova-ops-head">
-          <h2 id="gov-breakers-heading">Agent circuit breakers</h2>
-          <span className="kova-ops-meta">{breakers.length} tracked</span>
+          <div>
+            <h2 id="gov-breakers-heading">Agent circuit breakers</h2>
+            <p className="kova-ops-meta">
+              {runtimeHealth
+                ? `Warm MCP sessions: ${runtimeHealth.warmMcpSessions} · Open breakers: ${runtimeHealth.openBreakers.length}`
+                : runtimeHealthError
+                  ? `Runtime health unavailable: ${runtimeHealthError}`
+                  : 'Loading runtime health…'}
+            </p>
+          </div>
+          <div className="kova-ops-row">
+            <span className="kova-ops-meta">{breakers.length} tracked</span>
+            <button
+              type="button"
+              className="ops-btn ops-btn--sm"
+              disabled={!available || resettingAll}
+              onClick={() => void resetEveryBreaker()}
+            >
+              {resettingAll ? 'Resetting…' : 'Reset all breakers'}
+            </button>
+          </div>
         </div>
+        {breakersNotice && <p className="ops-success" role="status">{breakersNotice}</p>}
         {breakersError && <div className="ops-alert" role="alert">
           <span>{breakersError}</span>
           <button type="button" className="ops-btn ops-btn--sm" onClick={() => void loadBreakers()} disabled={breakersLoading}>Retry breakers</button>

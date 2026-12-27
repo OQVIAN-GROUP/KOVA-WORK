@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { formatUsdCost } from '../formatUsdCost';
+import { getRuntimeHealth, type RuntimeHealth } from '../engineRuntimeIpc';
+import { parseRuntimeHealth } from '../enginePanelLogic';
+import { summarizeRuntimeHealth } from '../runtimeStatusLogic';
 import {
   DIAGNOSTICS_BUCKET_LIMIT,
   DIAGNOSTICS_HARNESS_LIMIT,
@@ -137,6 +140,8 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
   const [path, setPath] = useState('');
   const [busy, setBusy] = useState(false);
   const [actionStatus, setActionStatus] = useState('');
+  const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealth | null>(null);
+  const [runtimeHealthError, setRuntimeHealthError] = useState('');
   const revokeTimers = useRef<number[]>([]);
   const available = isTauri();
 
@@ -188,6 +193,27 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
   }
 
   useEffect(() => {
+    if (!available) {
+      setRuntimeHealth(null);
+      setRuntimeHealthError('');
+      return;
+    }
+    let current = true;
+    getRuntimeHealth()
+      .then(raw => {
+        if (!current) return;
+        setRuntimeHealth(parseRuntimeHealth(raw));
+        setRuntimeHealthError('');
+      })
+      .catch(reason => {
+        if (!current) return;
+        setRuntimeHealth(null);
+        setRuntimeHealthError(String(reason));
+      });
+    return () => { current = false; };
+  }, [available, revision]);
+
+  useEffect(() => {
     if (!available) return;
     let current = true;
     setData(null);
@@ -207,10 +233,30 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
         <h1>Diagnostics</h1>
         <p>Inspect usage totals, audit records, and harness activity across the active workspace.</p>
       </div>
-      <button type="button" className="ops-btn" disabled={!available} onClick={() => setRevision(value => value + 1)}>
-        <Icon name="activity" size={15} />
-        Refresh
-      </button>
+      <div className="kova-ops-row">
+        {(() => {
+          const runtimeSummary = summarizeRuntimeHealth(runtimeHealth);
+          return (
+            <span
+              className="ops-runtime-pill"
+              data-state={available ? runtimeSummary.state : 'off'}
+              role="status"
+              title={available
+                ? runtimeHealth
+                  ? `${runtimeSummary.label} · ${runtimeHealth.warmMcpSessions} warm MCP · ${runtimeHealth.openBreakers.length} open breaker${runtimeHealth.openBreakers.length === 1 ? '' : 's'} · ${runtimeHealth.backgroundProcs} bg process${runtimeHealth.backgroundProcs === 1 ? '' : 'es'}`
+                  : runtimeHealthError || 'Loading runtime health…'
+                : 'Open the desktop app to inspect runtime health'}
+            >
+              <i aria-hidden="true" />
+              {!available ? 'Preview' : runtimeHealth ? runtimeSummary.label : runtimeHealthError ? 'Health unavailable' : 'Checking health'}
+            </span>
+          );
+        })()}
+        <button type="button" className="ops-btn" disabled={!available} onClick={() => setRevision(value => value + 1)}>
+          <Icon name="activity" size={15} />
+          Refresh
+        </button>
+      </div>
     </header>
     {!available ? <OpsPreviewGrid
       message="Open the Tauri desktop app to inspect usage totals, audit records, and harness activity."

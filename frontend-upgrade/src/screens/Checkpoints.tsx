@@ -10,6 +10,7 @@ import {
   validateReplayEventText,
 } from '../gitReplay';
 import type { CheckpointDiff, GitDiffSummary, ReplayDocument } from '../gitReplay';
+import { pruneCheckpoints } from '../engineRuntimeIpc';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
@@ -24,6 +25,8 @@ export default function Checkpoints() {
   const [items, setItems] = useState<Checkpoint[]>([]);
   const [total, setTotal] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [pruneKeep, setPruneKeep] = useState('20');
+  const [pruning, setPruning] = useState(false);
   const [message, setMessage] = useState('');
   const [failed, setFailed] = useState(false);
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -42,7 +45,7 @@ export default function Checkpoints() {
   const available = isTauri();
   const repoCwd = path.trim();
   async function run(action: 'list' | 'save' | 'restore', id?: string) {
-    if (!available || !repoCwd || busy) return;
+    if (!available || !repoCwd || busy || pruning) return;
     setBusy(true);
     setMessage('');
     setFailed(false);
@@ -66,6 +69,30 @@ export default function Checkpoints() {
       }
       setMessage(completed ? `Operation completed, but the checkpoint list could not be refreshed: ${String(error)}` : `Checkpoint operation failed: ${String(error)}`);
     } finally { setBusy(false); }
+  }
+  async function pruneOldCheckpoints() {
+    if (!available || !repoCwd || busy || pruning) return;
+    const keep = Math.max(1, Math.min(200, Math.round(Number(pruneKeep) || 20)));
+    if (!window.confirm(`Permanently prune older checkpoints in ${repoCwd}, keeping the newest ${keep}?`)) return;
+    setPruning(true);
+    setMessage('');
+    setFailed(false);
+    let completed = false;
+    try {
+      const result = await pruneCheckpoints(keep, repoCwd);
+      completed = true;
+      const raw = await invoke<unknown>('checkpoint_list', { repoCwd });
+      const bounded = capList(parseCheckpointList(raw), CHECKPOINT_LIST_LIMIT);
+      setItems(bounded.items as Checkpoint[]);
+      setTotal(bounded.total);
+      setLoadedPath(repoCwd);
+      setMessage(`Pruned ${result.pruned} old checkpoint${result.pruned === 1 ? '' : 's'}; kept the newest ${result.kept}.`);
+    } catch (error) {
+      setFailed(true);
+      setMessage(completed ? `Prune completed, but the checkpoint list could not be refreshed: ${String(error)}` : `Prune failed: ${String(error)}`);
+    } finally {
+      setPruning(false);
+    }
   }
   function requestRestore(id: string) {
     if (busy) return;
@@ -158,7 +185,7 @@ export default function Checkpoints() {
         <h1>Checkpoints</h1>
         <p>Save and restore tracked repository changes stored safely in Git refs.</p>
       </div>
-      <button type="button" className="ops-btn" disabled={!available || !repoCwd || busy} onClick={() => run('list')}>
+      <button type="button" className="ops-btn" disabled={!available || !repoCwd || busy || pruning} onClick={() => run('list')}>
         <Icon name="activity" size={15} />
         Refresh
       </button>
@@ -180,12 +207,37 @@ export default function Checkpoints() {
       <section className="ops-form-panel">
         <h2>Repository</h2>
         <div className="ops-form-row">
-          <label>Repository path <input placeholder="/path/to/repository" value={path} onChange={e => { setPath(e.target.value); setLoadedPath(''); setItems([]); setTotal(0); setDiff(null); setDiffError(''); }} disabled={busy} /></label>
-          <button type="button" className="ops-btn" disabled={!available || !repoCwd || busy} onClick={() => run('list')}>Load checkpoints</button>
+          <label>Repository path <input placeholder="/path/to/repository" value={path} onChange={e => { setPath(e.target.value); setLoadedPath(''); setItems([]); setTotal(0); setDiff(null); setDiffError(''); }} disabled={busy || pruning} /></label>
+          <button type="button" className="ops-btn" disabled={!available || !repoCwd || busy || pruning} onClick={() => run('list')}>Load checkpoints</button>
         </div>
         <div className="ops-form-row">
-          <label>Checkpoint label <input placeholder="before-refactor" value={label} onChange={e => setLabel(e.target.value)} maxLength={80} disabled={busy} /></label>
-          <button className="kova-ops-primary" type="button" disabled={!available || !repoCwd || busy} onClick={() => run('save')}>Save checkpoint</button>
+          <label>Checkpoint label <input placeholder="before-refactor" value={label} onChange={e => setLabel(e.target.value)} maxLength={80} disabled={busy || pruning} /></label>
+          <button className="kova-ops-primary" type="button" disabled={!available || !repoCwd || busy || pruning} onClick={() => run('save')}>Save checkpoint</button>
+        </div>
+      </section>
+      <section className="ops-form-panel">
+        <h2>Prune old checkpoints</h2>
+        <p className="settings-hint">Remove older checkpoint refs and metadata while keeping the newest snapshots. Keep count is clamped to 1–200.</p>
+        <div className="ops-form-row">
+          <label>Keep newest checkpoints
+            <input
+              type="number"
+              min={1}
+              max={200}
+              step={1}
+              value={pruneKeep}
+              disabled={busy || pruning}
+              onChange={e => setPruneKeep(e.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            className="ops-btn"
+            disabled={!available || !repoCwd || busy || pruning}
+            onClick={() => void pruneOldCheckpoints()}
+          >
+            {pruning ? 'Pruning…' : 'Prune old checkpoints'}
+          </button>
         </div>
       </section>
     </>}

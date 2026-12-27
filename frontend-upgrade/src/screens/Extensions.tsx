@@ -19,6 +19,8 @@ import {
   type PluginInspection,
 } from '../extensions';
 import { LoadingSkeleton } from '../UiStates';
+import { evictMcpPool, getMcpPoolStatus, type McpPoolSession } from '../engineRuntimeIpc';
+import { formatMcpPoolSummary, parseMcpPoolSessions } from '../enginePanelLogic';
 import { Icon } from './work-icons';
 import { pickFolderOnly } from '../pickFolder';
 import './diagnostics.css';
@@ -110,6 +112,8 @@ export default function Extensions({
   const [toolsBusyId, setToolsBusyId] = useState<string | null>(null);
   const [mcpForm, setMcpForm] = useState(INITIAL_MCP_FORM);
   const [mcpFieldError, setMcpFieldError] = useState('');
+  const [mcpPool, setMcpPool] = useState<McpPoolSession[] | null>(null);
+  const [mcpPoolError, setMcpPoolError] = useState('');
 
   const [bundles, setBundles] = useState<PluginBundle[] | null>(null);
   const [bundlePath, setBundlePath] = useState('');
@@ -125,9 +129,10 @@ export default function Extensions({
     else setRefreshing(true);
     setError('');
 
-    const [mcpResult, pluginResult] = await Promise.allSettled([
+    const [mcpResult, pluginResult, poolResult] = await Promise.allSettled([
       invoke<unknown>('mcp_server_list'),
       invoke<unknown>('plugin_bundle_list'),
+      getMcpPoolStatus(),
     ]);
     if (!mountedRef.current || seq !== loadSeqRef.current) return;
 
@@ -150,6 +155,19 @@ export default function Extensions({
       }
     } else {
       errors.push(`Plugins & skills: ${errorMessage(pluginResult.reason)}`);
+    }
+
+    if (poolResult.status === 'fulfilled') {
+      try {
+        setMcpPool(parseMcpPoolSessions(poolResult.value));
+        setMcpPoolError('');
+      } catch (reason) {
+        setMcpPool(null);
+        setMcpPoolError(errorMessage(reason));
+      }
+    } else {
+      setMcpPool(null);
+      setMcpPoolError(errorMessage(poolResult.reason));
     }
 
     if (errors.length) setError(errors.join(' · '));
@@ -326,6 +344,26 @@ export default function Extensions({
       setToolsErrors((prev) => ({ ...prev, [server.id]: errorMessage(reason) }));
     } finally {
       if (mountedRef.current) setToolsBusyId(null);
+    }
+  }
+
+  async function handleEvictMcpPool(serverId?: string) {
+    if (!available || busyKey) return;
+    setBusyKey(serverId ? `mcp-evict:${serverId}` : 'mcp-evict');
+    setError('');
+    setNotice('');
+    setMcpPoolError('');
+    try {
+      const result = await evictMcpPool(serverId);
+      if (!mountedRef.current) return;
+      setNotice(`Evicted ${result.evicted} warm MCP session${result.evicted === 1 ? '' : 's'}.`);
+      const raw = await getMcpPoolStatus();
+      if (!mountedRef.current) return;
+      setMcpPool(parseMcpPoolSessions(raw));
+    } catch (reason) {
+      if (mountedRef.current) setMcpPoolError(errorMessage(reason));
+    } finally {
+      if (mountedRef.current) setBusyKey(null);
     }
   }
 
@@ -734,6 +772,54 @@ export default function Extensions({
             );
           })() : activeTab === 'mcp' ? (
             <div id="extensions-panel-mcp" role="tabpanel" aria-labelledby="extensions-tab-mcp" className="extensions-tabpanel">
+              <section className="kova-ops-panel extensions-mcp-pool" aria-labelledby="extensions-mcp-pool-heading">
+                <div className="kova-ops-head">
+                  <div>
+                    <h2 id="extensions-mcp-pool-heading">Warm MCP pool</h2>
+                    <p className="kova-ops-meta">Idle MCP stdio sessions kept warm between tool calls. Evict to free processes and memory.</p>
+                  </div>
+                  <div className="kova-ops-row">
+                    <span className="kova-ops-badge" data-state={mcpPool && mcpPool.length > 0 ? 'ok' : 'missing'}>
+                      {mcpPool ? formatMcpPoolSummary(mcpPool) : mcpPoolError ? 'Unavailable' : 'Checking'}
+                    </span>
+                    <button
+                      type="button"
+                      className="ops-btn ops-btn--sm"
+                      disabled={Boolean(busyKey) || !mcpPool || mcpPool.length === 0}
+                      onClick={() => void handleEvictMcpPool()}
+                    >
+                      {busyKey === 'mcp-evict' ? 'Evicting…' : 'Evict'}
+                    </button>
+                  </div>
+                </div>
+                {mcpPoolError && <p className="extensions-inline-error" role="alert">MCP pool unavailable: {mcpPoolError}</p>}
+                {mcpPool && mcpPool.length > 0 ? (
+                  <ul className="kova-ops-list extensions-pool-list">
+                    {mcpPool.map(session => (
+                      <li key={session.serverId} className="extensions-pool-row">
+                        <div>
+                          <strong>{session.serverId}</strong>
+                          <p className="kova-ops-meta">
+                            <span>PID {session.pid}</span>
+                            <span>Idle {session.idleSecs}s</span>
+                            <span>{session.requestsHandled} request{session.requestsHandled === 1 ? '' : 's'}</span>
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          className="ops-btn ops-btn--sm"
+                          disabled={Boolean(busyKey)}
+                          onClick={() => void handleEvictMcpPool(session.serverId)}
+                        >
+                          {busyKey === `mcp-evict:${session.serverId}` ? 'Evicting…' : 'Evict'}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : mcpPool ? (
+                  <p className="extensions-empty">No warm MCP sessions. Sessions start on demand when a tool is used.</p>
+                ) : null}
+              </section>
               <section className="kova-ops-panel" aria-labelledby="extensions-mcp-list-heading">
                 <div className="kova-ops-head">
                   <div>
