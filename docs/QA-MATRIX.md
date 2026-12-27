@@ -259,3 +259,52 @@ ruff on PATH + 2x harness_lsp_diagnostics                 -> 2 Windows Terminal 
 **Result: CONDITIONAL PASS** — NSIS/MSI (per-user) install, clean first launch, Vault save, chat-turn
 error path and clean shutdown all pass; live model turn blocked on missing credentials; two focused
 regression issues filed: **#304** (console flash on unwrapped spawns) and **#305** (v0.9.2 installer version mislabel).
+
+## Chromium Companion extension smoke (`#296`, 2026-12-27, @hsaif2208-a11y)
+
+Smoke of the unpacked MV3 **KOVA WORK Companion v0.2.0** extension (`browser-extension/`, id
+`hgfmnjkgdppiibjbjeahlakfcchnigdb`) on Windows 11 Home 10.0.26300 x64. Branded Google Chrome
+159.0.8154.113 ignored `--load-extension` from the CLI (Chrome 137+ restriction; only Chrome for
+Testing/Chromium or manual *Load unpacked* work), so the live run was on **Microsoft Edge
+159.0.4402.78** (Chromium); manual *Load unpacked* on Chrome is expected to work but was not
+automated. Automation harness: `automations/browser-extension-smoke.mjs` (single-file CDP +
+in-process mock loopback daemon on `127.0.0.1:48199`). Evidence:
+`automations/evidence/issue296-extension-smoke.json` → **5/5 PASS** (`result: PASS`), pairing/UI
+evidence `automations/evidence/issue296-pairing-ui.json`, screenshots
+`automations/evidence/issue296-extensions-loaded.png`,
+`automations/evidence/issue296-sidepanel-defaults.png` and
+`automations/evidence/issue296-settings-daemon-connected.png`.
+
+| Area | Check | Windows | Notes |
+| --- | --- | --- | --- |
+| Load unpacked | `edge://extensions` card, state, manifest/runtime errors, disable reasons, install warnings | **PASS** | State `ENABLED`, `manifestErrors: []`, `runtimeErrors: []`, all `disableReasons` false, `installWarnings: []`. Screenshot `issue296-extensions-loaded.png` (card, enabled toggle, no Errors button). |
+| Live control default off | Fresh storage, side panel default state | **PASS** | Fresh `local {}` / `session {}`; side panel checkbox unchecked; default daemon URL `http://127.0.0.1:48129`; token empty; side panel copy reads "Live control defaults off for safety until enabled." Screenshot `issue296-sidepanel-defaults.png`. |
+| No polling without Live control | Token set + `liveControl: false` over a 4 s window | **PASS** | **0** `/v1/extension/poll` requests reached the mock daemon. |
+| HTTP 401 pauses polling | Mock daemon returns 401; watch 9 s for retries | **PASS** | **1** poll request in 9 s (no retry storm); `pollStatus = {state: "paused_auth", status: 401, message: "Polling paused (HTTP 401). Update bearer token or settings to resume."}`; `lastError` set; polling stays paused. |
+| `dom_action` | Miss, click and fill responses | **PASS** | Miss `#does-not-exist` → `{ok:false, result:{ok:false, error:"No element matches #does-not-exist"}, error:"No element matches #does-not-exist"}`. Click `#present-btn` → `{ok:true, tag:"button"}`, page counter incremented; fill `#name` = `kova-smoke` → `{ok:true}`. |
+| Settings → Daemon pairing / connected dot | Live KOVA app + extension side panel pairing flow | **PASS** | Live KOVA app (local release build from commit `8e7a00f` + Vite dev server; `browser-extension/` unchanged on main). Settings → Local servers → "Agent daemon (HTTP)": **Start** starts the daemon on `http://127.0.0.1:48129`; **"Copy extension pairing"** copies `{"daemonUrl","token"}` (64-char in-memory token; notice "Copied daemon pairing config (port 48129)"). Before pairing the row shows **"Browser extension: Not connected"** (`sp-status-tag--off`). After applying the pairing (daemonUrl + token in `chrome.storage.session`, Live control enabled) the extension poll reports `connected` and the panel shows **"Companion connected"** (`sp-status-tag--ok`), with "Copy token" / "Copy extension pairing" buttons visible. Screenshot `issue296-settings-daemon-connected.png`. |
+
+### Command log (Windows, Edge 159 + live KOVA app at `8e7a00f`, 2026-12-27)
+
+```text
+# branded Chrome 159.0.8154.113 ignored --load-extension from the CLI (Chrome 137+ restriction)
+$ msedge.exe --load-extension=<repo>\browser-extension --disable-extensions-except=<repo>\browser-extension \
+    --remote-debugging-port=9354 --user-data-dir=<fresh profile>
+  extension hgfmnjkgdppiibjbjeahlakfcchnigdb = KOVA WORK Companion 0.2.0, state ENABLED
+  manifestErrors [] | runtimeErrors [] | installWarnings []
+
+$ node automations/browser-extension-smoke.mjs automations/evidence/issue296-extension-smoke.json
+  5/5 PASS (load, defaults, noPollWithoutLiveControl, auth401Pause, domAction) | result: PASS
+
+# pairing flow (live KOVA app: commit 8e7a00f release build + Vite dev server 127.0.0.1:5173)
+Settings -> Local servers -> Agent daemon (HTTP) -> Start           -> daemon on http://127.0.0.1:48129
+  before pairing: "Browser extension: Not connected" (sp-status-tag--off)
+  Copy extension pairing -> {"daemonUrl","token"} (64-char token, not recorded)
+  notice: "Copied daemon pairing config (port 48129)"
+  extension storage.session: daemonUrl + token, liveControl = true -> Refresh
+  extension poll state = connected | panel "Companion connected" (sp-status-tag--ok)
+  buttons visible: Copy token, Copy extension pairing
+```
+
+**Result: PASS (5/5 automated checks + live daemon pairing/connected dot verified)** — no regressions
+filed for #296 scope; live model chat through the extension side panel was not part of this scope.

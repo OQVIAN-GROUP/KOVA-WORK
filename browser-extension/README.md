@@ -17,3 +17,13 @@ Connects Chrome, Chromium, Brave, or Edge to your local **KOVA WORK** desktop ap
 - Bearer token is stored strictly in `chrome.storage.session` (memory only; never synced to browser cloud).
 - Uses fixed `chrome.scripting.executeScript` helpers — zero `eval`, zero remote scripts.
 - `open_tab` enforces `http`/`https` SSRF checks on the backend; interactive DOM mutations (`browser_action`) stay approval-gated.
+
+## Verification
+- Static unit tests: `node --test browser-extension/extension.test.mjs`.
+- Live smoke (Issue #296): launch Edge (or Chrome for Testing / Chrome with manual **Load unpacked**) with the extension loaded, remote debugging on, and a fresh profile, then run the harness from the repo root:
+  ```powershell
+  msedge.exe --load-extension="$PWD\browser-extension" --remote-debugging-port=9354 --user-data-dir="$env:TEMP\kova-ext-smoke-profile"
+  node automations/browser-extension-smoke.mjs
+  ```
+- The harness starts its own mock loopback daemon on `127.0.0.1:48199` (`MOCK_PORT` to override), connects to CDP port `9354` (`CDP_PORT` to override), prints a JSON report, and writes it to `automations/evidence/issue296-extension-smoke.json` (or the path passed as the first argument). It never launches or kills the browser.
+- Branded Chrome 137+/159 ignores `--load-extension` from the CLI: use Edge, Chrome for Testing, or start Chrome with `--remote-debugging-port=9354` and load `browser-extension/` manually at `chrome://extensions` (Developer mode → **Load unpacked**).

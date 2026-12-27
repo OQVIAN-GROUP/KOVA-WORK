@@ -1,0 +1,43 @@
+{
+  "issue": 296,
+  "runDate": "2026-12-27",
+  "host": "Windows 11 Home 10.0.26300 x64",
+  "browser": "Microsoft Edge 159.0.4402.78",
+  "extension": {
+    "id": "hgfmnjkgdppiibjbjeahlakfcchnigdb",
+    "name": "KOVA WORK Companion",
+    "version": "0.2.0"
+  },
+  "appBuild": {
+    "commit": "8e7a00f",
+    "mode": "local release binary + Vite dev server (127.0.0.1:5173)",
+    "note": "browser-extension/ and daemon extension endpoints unchanged on main since this build"
+  },
+  "daemon": {
+    "startedViaUi": true,
+    "port": 48129,
+    "url": "http://127.0.0.1:48129",
+    "tokenLength": 64,
+    "tokenStoredInEvidence": false,
+    "pairingCopyCopiedJsonKeys": ["daemonUrl", "token"],
+    "pairingNotice": "Copied daemon pairing config (port 48129)"
+  },
+  "beforePairing": {
+    "panelRow": "Not connected",
+    "tagClass": "sp-status-tag sp-status-tag--off",
+    "daemonStatusExtensionConnected": false
+  },
+  "afterPairing": {
+    "extensionPollState": "connected",
+    "daemonStatusExtensionConnected": true,
+    "panelRow": "Companion connected",
+    "tagClass": "sp-status-tag sp-status-tag--ok",
+    "pairingButtonsVisible": ["Copy token", "Copy extension pairing"]
+  },
+  "screenshots": [
+    "automations/evidence/issue296-extensions-loaded.png",
+    "automations/evidence/issue296-sidepanel-defaults.png",
+    "automations/evidence/issue296-settings-daemon-connected.png"
+  ],
+  "result": "PASS"
+}
