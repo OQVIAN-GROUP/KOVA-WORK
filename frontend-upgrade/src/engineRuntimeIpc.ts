@@ -52,6 +52,7 @@ export interface ActiveRunSummary {
   permissionMode: string;
   hasPendingApproval: boolean;
   hasPendingQuestion: boolean;
+  deskdiveToolsMounted: boolean | null;
 }
 
 export interface BgProcSummary {
@@ -139,6 +140,15 @@ export interface RepoOverviewSummary {
   instructionFiles: string[];
   topLevelEntries: string[];
   npmScripts: string[];
+}
+
+export interface RepoGitSummary {
+  isGitRepo: boolean;
+  branch: string;
+  staged: number;
+  unstaged: number;
+  untracked: number;
+  clean: boolean;
 }
 
 export interface WorktreeSubagentHandle {
@@ -299,6 +309,10 @@ export function clearMemories(workspaceId: string): Promise<{ cleared: number }>
 
 export function getRepoOverview(repoCwd: string): Promise<RepoOverviewSummary> {
   return invoke<RepoOverviewSummary>('engine_repo_overview', { repoCwd });
+}
+
+export function getRepoGitSummary(repoCwd: string): Promise<RepoGitSummary> {
+  return invoke<RepoGitSummary>('engine_repo_git_summary', { repoCwd });
 }
 
 export function queryCodeSymbols(

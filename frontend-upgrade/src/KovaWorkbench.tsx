@@ -7,6 +7,7 @@ import KitsPane from './KitsPane';
 import type { KitItem, KitKind } from './kits';
 import type { CapabilitiesState } from './capabilities';
 import { parseDiffFiles, resolveDiffFile, splitDiffLines, type ParsedDiffFile } from './diffLogic';
+import { listActiveRuns, type ActiveRunSummary } from './engineRuntimeIpc';
 import {
   LOCAL_DEV_BOOKMARKS,
   WORKBENCH_LAUNCHER_ITEMS,
@@ -150,6 +151,7 @@ export default function KovaWorkbench({
 
   // Computer state
   const [tools, setTools] = useState<DesktopToolStatus[]>([]);
+  const [deskRuns, setDeskRuns] = useState<ActiveRunSummary[] | null>(null);
   const [compLoading, setCompLoading] = useState(false);
   const [compErr, setCompErr] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -591,6 +593,19 @@ export default function KovaWorkbench({
       void refreshComputer();
     }
   }, [open, activeTab, available, refreshComputer]);
+
+  useEffect(() => {
+    if (!open || activeTab !== 'computer' || !available) return;
+    let active = true;
+    const refreshRuns = () => {
+      void listActiveRuns().then(runs => {
+        if (active) setDeskRuns(runs.filter(run => !run.done));
+      }).catch(() => { if (active) setDeskRuns(null); });
+    };
+    refreshRuns();
+    const timer = window.setInterval(refreshRuns, 3000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [open, activeTab, available]);
 
   const loadDir = useCallback(async (dir: string) => {
     if (!available || !dir) return;
@@ -1111,6 +1126,13 @@ export default function KovaWorkbench({
                     {t.doctorSummary && <div className="kwb-kv"><span>Doctor</span><code title={t.doctorSummary}>{t.doctorSummary}</code></div>}
                     {t.id === 'deskdive' && t.doctorOk && !t.mcpDiscovered && (
                       <p className="kwb-note">Enable the DeskDive MCP server with its control and session tools in Extensions.</p>
+                    )}
+                    {t.id === 'deskdive' && (
+                      <div className="kwb-note">
+                        {deskRuns === null ? 'Active run status unavailable.' : deskRuns.length === 0 ? 'No active KOVA runs.' : deskRuns.map(run => (
+                          <div key={run.runId}>Run {run.runId} · {run.deskdiveToolsMounted === null ? 'Checking tools' : run.deskdiveToolsMounted ? 'DeskDive tools mounted' : 'DeskDive tools not mounted'}</div>
+                        ))}
+                      </div>
                     )}
                     {t.doctorIssues && t.doctorIssues.length > 0 && (
                       <ul className="kwb-issues">
