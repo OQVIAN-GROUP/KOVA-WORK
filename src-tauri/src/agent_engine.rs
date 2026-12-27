@@ -2792,6 +2792,7 @@ fn discard_trailing_stderr_null_redirect(bin: &str, args: &mut Vec<String>) {
 /// Respects single/double quotes and backslash escapes so paths with spaces
 /// (e.g. `ls "/mnt/my drive/file"`) stay one argument instead of being split
 /// into literal-quote fragments.
+#[cfg_attr(not(test), allow(dead_code))]
 fn split_shell_command(input: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();

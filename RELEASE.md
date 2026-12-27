@@ -1,7 +1,13 @@
-# KOVA AGENT v0.9.1
+# KOVA AGENT v0.9.3
 
-Current release: **`v0.9.1`**
+Current release: **`v0.9.3`**
 Repository: https://github.com/OQVIAN-GROUP/KOVA-WORK
+
+## What Improved in v0.9.3 (Linux & Windows)
+
+- **Release & Windows Fixes (#304, #305):** bumped app version to `0.9.3` across all manifests/docs, added CI tag-vs-version guard in `.github/workflows/release.yml`, and wrapped remaining Windows subprocess spawns with `no_window`.
+- **Phases 1–5 Architecture Upgrade:** Anthropic prompt caching & cache telemetry, transient retries + auto-compaction, ChaCha20-Poly1305 AEAD secret vault & tool/audit scrubbing, SHA-256 hash-chained audit log + evidence pack export, editable intent contract guardrails, opt-in Linux `bwrap` sandbox, and crash-resumable runs UI.
+- **Coding Experience & Performance:** Tauri push streaming (`engine-run-update`) + memoized `MarkdownOutput`, real shell `run_command` with safety blocklist, inline unified diffs in `edit_file`/`write_file` tool steps, and Code-mode-only working-directory enforcement.
 
 ## What Improved in v0.9.1 (Linux & Windows)
 

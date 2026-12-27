@@ -1228,6 +1228,7 @@ pub(crate) fn kill_process_tree(child: &mut Child) {
 }
 
 #[cfg(target_os = "linux")]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub(crate) fn build_bwrap_args(bin: &str, args: &[String], cwd: &Path) -> Vec<String> {
     let c = cwd.to_string_lossy().to_string();
     let mut v: Vec<String> = [
