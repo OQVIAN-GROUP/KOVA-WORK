@@ -10249,6 +10249,8 @@ mod tests {
     use crate::agent_store::{create_session, verify_session_chain};
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    static BG_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn split_shell_command_keeps_quoted_paths_together() {
         assert_eq!(
@@ -11380,6 +11382,9 @@ mod tests {
 
     #[test]
     fn bg_process_start_logs_and_stop_lifecycle() {
+        let _guard = BG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let repo = temp_repo("bg-procs");
         for bad in ["sudo ls", "rm -rf /"] {
             let res = execute_tool(
@@ -13871,6 +13876,9 @@ mod tests {
 
     #[test]
     fn bg_stop_all_cleans_up_running_process() {
+        let _guard = BG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let dir = temp_repo("bg_stop_all");
         let start = execute_tool(
             &dir,
