@@ -5993,8 +5993,8 @@ impl SseTurnAccumulator {
                 tool_calls: Vec::new(),
                 input_tokens: self.input_tokens,
                 output_tokens: self.output_tokens,
-                cache_read_tokens: 0,
-                cache_creation_tokens: 0,
+                cache_read_tokens: self.cache_read_tokens,
+                cache_creation_tokens: self.cache_creation_tokens,
                 tool_args_errors: Vec::new(),
                 incomplete: Some(
                     "Model stream ended before a terminal event; response marked incomplete."
@@ -6078,8 +6078,8 @@ impl SseTurnAccumulator {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             tool_args_errors,
-            cache_read_tokens: 0,
-            cache_creation_tokens: 0,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_creation_tokens: self.cache_creation_tokens,
             incomplete: None,
         })
     }
@@ -14769,5 +14769,18 @@ mod tests {
         assert!(!out.ok, "expected binary patch refusal, got ok: {}", out.output);
         assert!(out.output.contains("binary"), "unexpected output: {}", out.output);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sse_accumulator_preserves_prompt_cache_tokens() {
+        let raw = concat!(
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"cache_read_input_tokens\":300,\"cache_creation_input_tokens\":80}}}\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hi\"}}\n",
+            "data: {\"type\":\"message_stop\"}\n"
+        );
+        let resp = parse_sse_turn_response(ApiProtocol::Anthropic, raw, |_| {}).unwrap();
+        assert_eq!(resp.text, "hi");
+        assert_eq!(resp.cache_read_tokens, 300);
+        assert_eq!(resp.cache_creation_tokens, 80);
     }
 }
