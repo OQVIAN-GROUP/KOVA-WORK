@@ -1,9 +1,9 @@
-# KOVA AGENT v0.9.1
+# KOVA AGENT v0.9.3
 
-Current release: **`v0.9.1`**
+Current release: **`v0.9.3`**
 Repository: https://github.com/OQVIAN-GROUP/KOVA-WORK
 
-## What Improved in v0.9.1 (Linux & Windows)
+## What Improved in v0.9.3 (Linux & Windows)
 
 - **Always-Full Tool Engine & Reliability:** every turn mounts full tool access (`web_search`, `web_fetch`, browser, git, repo tools); `max_tokens` raised to `32768` for reasoning models and large `write_file` calls; safe JSON repair fallback for malformed tool arguments.
 - **Native Instruction & Skill Loading:** auto-discovers `SKILL.md` with progressive disclosure (`@skill:<id>` or word match), auto-loads global `~/.kova/{SOUL,USER,MEMORY,TOOLS}.md` and repo `{KOVA,AGENTS,CLAUDE,GEMINI}.md` (symlink-safe, untrusted-data framed), and injects `Environment:` (`Working directory`, `Platform`, `Current UTC time`).

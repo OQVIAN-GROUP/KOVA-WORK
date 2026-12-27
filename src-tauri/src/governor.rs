@@ -1227,6 +1227,7 @@ pub(crate) fn kill_process_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn build_bwrap_args(bin: &str, args: &[String], cwd: &Path) -> Vec<String> {
     let c = cwd.to_string_lossy().to_string();
     let mut v: Vec<String> = [
@@ -1411,6 +1412,7 @@ mod tests {
         assert_eq!(evaluate_intent_contract(&lim, "write_file", &json!({"path": "a"}), 1), PolicyVerdict::Allow);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn bwrap_sandbox_args_isolate_root_and_bind_repo_cwd() {
         let v = build_bwrap_args("ls", &["-la".to_string()], Path::new("/work/repo"));
