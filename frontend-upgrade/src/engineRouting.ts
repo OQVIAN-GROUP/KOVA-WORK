@@ -22,7 +22,7 @@ export function engineSnapshotKey(res: {
   done: boolean;
   text: string;
   plan?: string;
-  toolCalls: ReadonlyArray<{ ok?: boolean; running?: boolean }>;
+  toolCalls: ReadonlyArray<{ ok?: boolean; running?: boolean; output?: string }>;
   pendingApproval?: { callId: string } | null;
   usage?: { totalTokens?: number };
   error?: string | null;
@@ -34,7 +34,7 @@ export function engineSnapshotKey(res: {
     res.text.length,
     res.plan?.length ?? 0,
     res.toolCalls.length,
-    lastTool ? `${lastTool.ok ? 1 : 0}${lastTool.running ? 1 : 0}` : '',
+    lastTool ? `${lastTool.ok ? 1 : 0}${lastTool.running ? 1 : 0}:${lastTool.output?.length ?? 0}` : '',
     res.pendingApproval?.callId ?? '',
     res.usage?.totalTokens ?? 0,
     res.error ?? '',

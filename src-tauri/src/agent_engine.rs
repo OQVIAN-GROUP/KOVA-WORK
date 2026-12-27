@@ -2960,9 +2960,20 @@ pub(crate) fn execute_tool_with_mcp(
         call,
         &cancelled,
         &active_child,
+        None,
     )
 }
 
+type ToolChunkCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
+
+fn is_parallel_read_only_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file" | "list_dir" | "search_text" | "git_status_diff" | "lsp_diagnostics" | "memory_recall"
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_tool_with_runtime(
     repo_root: &Path,
     workspace_id: &str,
@@ -2971,6 +2982,7 @@ pub(crate) fn execute_tool_with_runtime(
     call: &ToolCall,
     cancelled: &AtomicBool,
     active_child: &Arc<Mutex<Option<Child>>>,
+    on_tool_chunk: Option<&ToolChunkCallback>,
 ) -> ToolOutcome {
     let result = match call.name.as_str() {
         "read_file" => (|| -> Result<String, String> {
@@ -3417,13 +3429,19 @@ pub(crate) fn execute_tool_with_runtime(
                 );
                 (cmd_str.to_string(), c)
             };
-            let out = run_command_captured_with_timeout(
+            let chunk_cb: Option<crate::governor::OutputChunkCallback> = on_tool_chunk.map(|cb| {
+                let cb = Arc::clone(cb);
+                let cid = call.id.clone();
+                Arc::new(move |s: &str| cb(&cid, s)) as crate::governor::OutputChunkCallback
+            });
+            let out = crate::governor::run_command_captured_with_stream(
                 &mut cmd,
                 CMD_TIMEOUT,
                 MAX_SUBPROCESS_RETAIN_BYTES,
                 MAX_SUBPROCESS_KILL_BYTES,
                 Some(cancelled),
                 Some(active_child),
+                chunk_cb,
             )
             .map_err(|e| {
                 if e.contains("Process timed out") {
@@ -5369,6 +5387,7 @@ fn execute_gated_tool(
     tc: &ToolCall,
     contract: &IntentContract,
     writes_so_far: usize,
+    on_tool_chunk: Option<&ToolChunkCallback>,
     approve: &mut impl FnMut(&ToolCall, PermissionMode) -> ApprovalDecision,
 ) -> (ToolOutcome, bool) {
     let contract_verdict = evaluate_intent_contract(contract, &tc.name, &tc.args, writes_so_far);
@@ -5423,6 +5442,7 @@ fn execute_gated_tool(
                     tc,
                     cancelled,
                     active_child,
+                    on_tool_chunk,
                 )
             }
             ApprovalDecision::AcceptEdits => {
@@ -5436,6 +5456,7 @@ fn execute_gated_tool(
                     tc,
                     cancelled,
                     active_child,
+                    on_tool_chunk,
                 )
             }
             ApprovalDecision::Deny => ToolOutcome {
@@ -5458,6 +5479,7 @@ fn execute_gated_tool(
             tc,
             cancelled,
             active_child,
+            on_tool_chunk,
         )
     };
     let mut outcome = outcome;
@@ -5504,6 +5526,7 @@ struct LoopOptions<'a> {
     skip_initial_user_prompt_event: bool,
     fallback_from: Option<&'a str>,
     last_event_seq: Option<&'a AtomicI64>,
+    on_tool_chunk: Option<ToolChunkCallback>,
 }
 
 fn load_prior_conversation_messages(
@@ -5623,6 +5646,7 @@ where
         skip_initial_user_prompt_event: false,
         fallback_from: None,
         last_event_seq: None,
+        on_tool_chunk: None,
     };
     run_agent_loop_with_options(
         protocol,
@@ -5953,6 +5977,50 @@ where
 
         // Unified per-tool execution loop guarantees identical loop/thrashing/oscillation
         // and cancellation checks across Gemini, Anthropic, and OpenAI protocols.
+        let mut prefetched: std::collections::HashMap<String, ToolOutcome> =
+            std::collections::HashMap::new();
+        if resp.tool_calls.len() >= 2
+            && resp.tool_calls.len() <= 8
+            && resp.tool_args_errors.is_empty()
+            && resp.tool_calls.iter().all(|tc| {
+                is_parallel_read_only_tool(&tc.name)
+                    && !requires_approval_with_context(permission_mode, &tc.name, saw_untrusted_data)
+                    && matches!(
+                        evaluate_intent_contract(&intent_contract, &tc.name, &tc.args, file_writes_count),
+                        PolicyVerdict::Allow
+                    )
+            })
+        {
+            let batch: Vec<(String, ToolOutcome)> = std::thread::scope(|scope| {
+                let handles: Vec<_> = resp
+                    .tool_calls
+                    .iter()
+                    .map(|tc| {
+                        scope.spawn(move || {
+                            let mut out = execute_tool_with_runtime(
+                                repo_root,
+                                workspace_id,
+                                store,
+                                dynamic_mcp,
+                                tc,
+                                cancelled,
+                                opts.active_child,
+                                None,
+                            );
+                            out.output = crate::secrets::scrub_file_vault_secrets(&out.output);
+                            (tc.id.clone(), out)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .filter_map(|h| h.join().ok())
+                    .collect()
+            });
+            for (id, out) in batch {
+                prefetched.insert(id, out);
+            }
+        }
         let mut turn_outcomes: Vec<ToolOutcome> = Vec::with_capacity(resp.tool_calls.len());
         for tc in &resp.tool_calls {
             if cancelled.load(Ordering::Relaxed) {
@@ -6116,22 +6184,37 @@ where
                     }
                 }
             }
-            let (mut outcome, executed) = execute_gated_tool(
-                repo_root,
-                workspace_id,
-                session_id,
-                store,
-                dynamic_mcp,
-                &mut permission_mode,
-                saw_untrusted_data,
-                cancelled,
-                opts.active_child,
-                opts.last_event_seq,
-                tc,
-                &intent_contract,
-                file_writes_count,
-                &mut approve,
-            );
+            let (mut outcome, executed) = if let Some(pre) = prefetched.remove(&tc.id) {
+                if let Some(st) = store {
+                    if let Ok(conn) = st.0.lock() {
+                        if let Ok(ev) = append_event(&conn, session_id, "tool_call", &json!(tc).to_string()) {
+                            record_event_seq(opts.last_event_seq, ev.seq);
+                        }
+                        if let Ok(ev) = append_event(&conn, session_id, "tool_result", &json!(&pre).to_string()) {
+                            record_event_seq(opts.last_event_seq, ev.seq);
+                        }
+                    }
+                }
+                (pre, true)
+            } else {
+                execute_gated_tool(
+                    repo_root,
+                    workspace_id,
+                    session_id,
+                    store,
+                    dynamic_mcp,
+                    &mut permission_mode,
+                    saw_untrusted_data,
+                    cancelled,
+                    opts.active_child,
+                    opts.last_event_seq,
+                    tc,
+                    &intent_contract,
+                    file_writes_count,
+                    opts.on_tool_chunk.as_ref(),
+                    &mut approve,
+                )
+            };
             if executed
                 && outcome.ok
                 && matches!(
@@ -6756,6 +6839,39 @@ pub(crate) fn start_engine_run_inner(
                         attempt_history: &[Value],
                         skip_initial_user_prompt_event: bool,
                         fallback_from: Option<&str>| {
+            let tool_chunk_cb: Option<ToolChunkCallback> = emitter.clone().map(|app| {
+                let snap_chunk = Arc::clone(&snap_t);
+                let last_emit_chunk = Arc::clone(&last_emit_ms);
+                Arc::new(move |call_id: &str, chunk: &str| {
+                    let maybe_snap = if let Ok(mut g) = snap_chunk.lock() {
+                        if let Some(tc) = g.tool_calls.iter_mut().find(|t| t.call_id == call_id && t.running) {
+                            if tc.output.len() < 16_384 {
+                                let remain = 16_384 - tc.output.len();
+                                if chunk.len() <= remain {
+                                    tc.output.push_str(chunk);
+                                } else {
+                                    let mut cut = remain;
+                                    while cut > 0 && !chunk.is_char_boundary(cut) {
+                                        cut -= 1;
+                                    }
+                                    tc.output.push_str(&chunk[..cut]);
+                                }
+                            }
+                        }
+                        if should_emit_run_snapshot(&last_emit_chunk, false, crate::util::now_epoch_ms()) {
+                            Some(g.clone())
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(s) = maybe_snap {
+                        use tauri::Emitter;
+                        let _ = app.emit(ENGINE_RUN_UPDATE_EVENT, &s);
+                    }
+                }) as ToolChunkCallback
+            });
             let opts = LoopOptions {
                 active_child: &child_t,
                 max_total_tokens: MAX_RUN_TOTAL_TOKENS.saturating_sub(plan_usage.total_tokens),
@@ -6764,6 +6880,7 @@ pub(crate) fn start_engine_run_inner(
                 skip_initial_user_prompt_event,
                 fallback_from,
                 last_event_seq: Some(&last_event_seq_t),
+                on_tool_chunk: tool_chunk_cb,
             };
             run_agent_loop_with_options(
                 attempt_protocol,
@@ -7431,6 +7548,7 @@ mod tests {
                 skip_initial_user_prompt_event: false,
                 fallback_from: None,
                 last_event_seq: None,
+                on_tool_chunk: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -8275,6 +8393,69 @@ mod tests {
     }
 
     #[test]
+    fn parallel_read_only_tool_batch_executes_all_calls_in_order() {
+        let repo = temp_repo("parallel-reads");
+        fs::write(repo.join("a.txt"), "alpha").unwrap();
+        fs::write(repo.join("b.txt"), "beta").unwrap();
+        fs::write(repo.join("c.txt"), "gamma").unwrap();
+        let cancelled = AtomicBool::new(false);
+        let active_child = Arc::new(Mutex::new(None));
+        let mut step = 0usize;
+        let snap = run_agent_loop_with_options(
+            ApiProtocol::OpenAiCompat,
+            &repo,
+            "company",
+            "s-par",
+            None,
+            &[],
+            &[],
+            "read all three",
+            4,
+            &cancelled,
+            false,
+            PermissionMode::Ask,
+            LoopOptions {
+                active_child: &active_child,
+                max_total_tokens: MAX_RUN_TOTAL_TOKENS,
+                enforce_persisted_budget: false,
+                saw_untrusted_flag: None,
+                skip_initial_user_prompt_event: false,
+                fallback_from: None,
+                last_event_seq: None,
+                on_tool_chunk: None,
+            },
+            |_, _| ApprovalDecision::Approve,
+            |_| {
+                step += 1;
+                if step == 1 {
+                    Ok(plain_turn_response(
+                        String::new(),
+                        vec![
+                            ToolCall { id: "r1".into(), name: "read_file".into(), args: json!({ "path": "a.txt" }) },
+                            ToolCall { id: "r2".into(), name: "read_file".into(), args: json!({ "path": "b.txt" }) },
+                            ToolCall { id: "r3".into(), name: "read_file".into(), args: json!({ "path": "c.txt" }) },
+                        ],
+                        5,
+                        5,
+                    ))
+                } else {
+                    Ok(plain_turn_response("done".into(), vec![], 5, 2))
+                }
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(snap.tool_calls.len(), 3);
+        assert_eq!(snap.tool_calls[0].call_id, "r1");
+        assert!(snap.tool_calls[0].output.contains("alpha"));
+        assert_eq!(snap.tool_calls[1].call_id, "r2");
+        assert!(snap.tool_calls[1].output.contains("beta"));
+        assert_eq!(snap.tool_calls[2].call_id, "r3");
+        assert!(snap.tool_calls[2].output.contains("gamma"));
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
     fn emit_run_snapshot_throttles_without_emitter_and_allows_force() {
         let last = std::sync::atomic::AtomicU64::new(0);
         assert_eq!(ENGINE_RUN_UPDATE_EVENT, "engine-run-update");
@@ -8795,6 +8976,7 @@ mod tests {
                 skip_initial_user_prompt_event: false,
                 fallback_from: None,
                 last_event_seq: None,
+                on_tool_chunk: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -9351,6 +9533,7 @@ mod tests {
                 skip_initial_user_prompt_event: false,
                 fallback_from: Some("kilocode-api"),
                 last_event_seq: Some(&last_seq),
+                on_tool_chunk: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| Ok(plain_turn_response("hi".into(), vec![], 12, 8)),

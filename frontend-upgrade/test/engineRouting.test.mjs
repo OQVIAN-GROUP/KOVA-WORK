@@ -26,6 +26,10 @@ test('engineSnapshotKey detects text growth, tool changes, approvals, and done t
   assert.equal(k1, engineSnapshotKey({ ...base }));
   assert.notEqual(k1, engineSnapshotKey({ ...base, text: 'hello' }));
   assert.notEqual(k1, engineSnapshotKey({ ...base, toolCalls: [{ ok: true, running: false }] }));
+  assert.notEqual(
+    engineSnapshotKey({ ...base, toolCalls: [{ ok: true, running: true, output: 'line1' }] }),
+    engineSnapshotKey({ ...base, toolCalls: [{ ok: true, running: true, output: 'line1\nline2' }] }),
+  );
   assert.notEqual(k1, engineSnapshotKey({ ...base, pendingApproval: { callId: 'c1' } }));
   assert.notEqual(k1, engineSnapshotKey({ ...base, done: true, status: 'completed' }));
 });

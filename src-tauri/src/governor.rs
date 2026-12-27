@@ -810,11 +810,14 @@ pub(crate) struct CapturedProcessOutput {
     pub stderr_truncated: bool,
 }
 
+pub(crate) type OutputChunkCallback = Arc<dyn Fn(&str) + Send + Sync>;
+
 fn spawn_capped_pipe_reader<R: Read + Send + 'static>(
     mut reader: R,
     retain_bytes: usize,
     kill_bytes: usize,
     overflow_flag: Arc<AtomicBool>,
+    on_chunk: Option<OutputChunkCallback>,
 ) -> mpsc::Receiver<(Vec<u8>, bool)> {
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
@@ -836,6 +839,9 @@ fn spawn_capped_pipe_reader<R: Read + Send + 'static>(
                         }
                     } else {
                         truncated = true;
+                    }
+                    if let Some(ref cb) = on_chunk {
+                        cb(&String::from_utf8_lossy(&buf[..n]));
                     }
                     if total_read > kill_bytes {
                         overflow_flag.store(true, Ordering::Relaxed);
@@ -872,6 +878,26 @@ pub(crate) fn run_command_captured_with_timeout(
     kill_bytes: usize,
     cancelled: Option<&AtomicBool>,
     active_child: Option<&Arc<Mutex<Option<Child>>>>,
+) -> Result<CapturedProcessOutput, String> {
+    run_command_captured_with_stream(
+        cmd,
+        timeout,
+        retain_bytes,
+        kill_bytes,
+        cancelled,
+        active_child,
+        None,
+    )
+}
+
+pub(crate) fn run_command_captured_with_stream(
+    cmd: &mut Command,
+    timeout: Duration,
+    retain_bytes: usize,
+    kill_bytes: usize,
+    cancelled: Option<&AtomicBool>,
+    active_child: Option<&Arc<Mutex<Option<Child>>>>,
+    on_chunk: Option<OutputChunkCallback>,
 ) -> Result<CapturedProcessOutput, String> {
     configure_process_group(cmd);
     let mut child = cmd
@@ -910,12 +936,14 @@ pub(crate) fn run_command_captured_with_timeout(
         retain_bytes,
         kill_bytes,
         Arc::clone(&overflow),
+        on_chunk.clone(),
     );
     let stderr_rx = spawn_capped_pipe_reader(
         stderr_pipe,
         retain_bytes,
         kill_bytes,
         Arc::clone(&overflow),
+        on_chunk,
     );
 
     let deadline = Instant::now() + timeout;
@@ -1811,6 +1839,31 @@ mod spam_tests {
             h.join().unwrap();
         }
         assert_eq!(*counter.lock().unwrap(), 400);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn streaming_command_emits_chunks_incrementally() {
+        let chunks = Arc::new(Mutex::new(String::new()));
+        let sink = Arc::clone(&chunks);
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo chunk1; echo chunk2"]);
+        let out = run_command_captured_with_stream(
+            &mut cmd,
+            Duration::from_secs(5),
+            4096,
+            16384,
+            None,
+            None,
+            Some(Arc::new(move |s| {
+                sink.lock().unwrap().push_str(s);
+            })),
+        )
+        .expect("streaming command");
+        assert_eq!(out.status_code, Some(0));
+        let streamed = chunks.lock().unwrap().clone();
+        assert!(streamed.contains("chunk1"), "streamed: {streamed}");
+        assert!(streamed.contains("chunk2"), "streamed: {streamed}");
     }
 
     #[cfg(target_os = "linux")]
