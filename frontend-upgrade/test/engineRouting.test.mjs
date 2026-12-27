@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractReleaseUpdate, formatContextMeter, formatConversationMarkdown, isNewerSemver, nextPermissionMode, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession } from '../src/engineRouting.ts';
+import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, extractReleaseUpdate, formatContextMeter, formatConversationMarkdown, formatToolDuration, isNewerSemver, nextPermissionMode, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession } from '../src/engineRouting.ts';
 
 test('parseDiffLines classifies diff prefixes and enforces maxLines', () => {
   const sample = ['--- a/x.ts', '+++ b/x.ts', '@@ -1,2 +1,2 @@', ' keep', '-old', '+new', '+extra'].join('\n');
@@ -145,4 +145,17 @@ test('formatConversationMarkdown exports clean markdown thread', () => {
   assert.ok(md.includes('## User\n\nhi'));
   assert.ok(md.includes('- Tools: read_file'));
   assert.ok(md.includes('## Assistant\n\nhello'));
+});
+
+test('formatToolDuration and extractCodeBlocks work cleanly', () => {
+  assert.equal(formatToolDuration(120), '120ms');
+  assert.equal(formatToolDuration(2450), '2.5s');
+  assert.equal(formatToolDuration(undefined), '');
+  assert.deepEqual(
+    extractCodeBlocks('intro\n```rust\nfn main() {}\n```\ntext\n```ts\nconst x = 1;\n```'),
+    [
+      { lang: 'rust', code: 'fn main() {}' },
+      { lang: 'ts', code: 'const x = 1;' },
+    ],
+  );
 });

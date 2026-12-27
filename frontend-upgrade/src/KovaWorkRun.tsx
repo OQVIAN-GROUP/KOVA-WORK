@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, formatConversationMarkdown, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
+import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, formatConversationMarkdown, formatToolDuration, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
 import { runPollDelay } from './agentRun';
 import { isOpenCodeFreeModel } from './lastModel';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
@@ -1582,6 +1582,11 @@ export default function KovaWorkRun({
                                         </span>
                                         {' '}{label}{' '}{display && display !== tc.name && <span className={tc.change ? 'kova-activity-file' : 'kova-activity-text'}>{display}</span>}
                                         {tc.change && <><b className="change-added"> +{tc.change.added}</b><b className="change-removed"> -{tc.change.removed}</b></>}
+                                        {typeof (tc as { duration_ms?: number }).duration_ms === 'number' && (
+                                          <span style={{ marginLeft: 8, opacity: 0.55, fontSize: 11 }}>
+                                            {formatToolDuration((tc as { duration_ms?: number }).duration_ms)}
+                                          </span>
+                                        )}
                                       </summary>
                                       {tc.change?.diff ? (() => {
                                         const parsedDiff = parseDiffLines(tc.change.diff, 80);

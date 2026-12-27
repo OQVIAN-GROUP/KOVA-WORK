@@ -38,7 +38,7 @@ import ConnectProviderModal from './components/ConnectProviderModal';
 import { isShortcutsHelpTrigger } from './shortcuts';
 import { safeGetItem, safeSetItem } from './storage';
 import { DEFAULT_LAST_MODEL, loadLastModel, saveLastModel, type CliProviderId, type LastModelSelection } from './lastModel';
-import { loadChatSessions, prependChatSession, refineSessionTitle, removeChatSession, saveChatSessions, type ChatSessionItem } from './chatSessions';
+import { filterChatSessions, loadChatSessions, prependChatSession, refineSessionTitle, removeChatSession, saveChatSessions, type ChatSessionItem } from './chatSessions';
 import { deleteSessionTurns, pruneOrphanedSessionTurns } from './sessionTurns';
 import { loadKits, mergeKits, saveKits, type KitItem, type KitKind } from './kits';
 import { CAPABILITIES_CHANGED_EVENT, loadCapabilities, saveCapabilities, type CapabilitiesState } from './capabilities';
@@ -219,6 +219,7 @@ function App() {
   }
   const sessionScope = workspaceId ?? workspace;
   const [chatSessions,setChatSessions] = useState<ChatSessionItem[]>(() => loadChatSessions('company'));
+  const [sessionQuery,setSessionQuery] = useState('');
   const [pinnedIds,setPinnedIds] = useState<string[]>(() => {
     try {
       const raw = safeGetItem('kova-pinned-sessions:company');
@@ -661,8 +662,9 @@ function App() {
         )}
         {sidebarMode === 'chat' && (() => {
           const pinnedSet = new Set(pinnedIds);
-          const pinnedSessions = chatSessions.filter(s => pinnedSet.has(s.id));
-          const unpinnedSessions = threadFilter === 'rooms' ? [] : chatSessions.filter(s => !pinnedSet.has(s.id));
+          const visibleSessions = filterChatSessions(chatSessions, sessionQuery);
+          const pinnedSessions = visibleSessions.filter(s => pinnedSet.has(s.id));
+          const unpinnedSessions = threadFilter === 'rooms' ? [] : visibleSessions.filter(s => !pinnedSet.has(s.id));
           const visibleRooms = threadFilter === 'chats' ? [] : relayRooms;
           const cycleFilter = () => setThreadFilter(f => (f === 'all' ? 'chats' : f === 'chats' ? 'rooms' : 'all'));
           const renderSessionRow = (item: ChatSessionItem, isPinned: boolean) => (

@@ -442,6 +442,8 @@ pub struct ToolOutcome {
     pub running: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change: Option<FileChange>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -657,8 +659,10 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "git_status_diff",
-            "description": "Return read-only git status --short and git diff for the trusted repository.",
-            "parameters": { "type": "object", "properties": {} }
+            "description": "Read-only git info for the trusted repository.",
+            "parameters": { "type": "object", "properties": {
+                "mode": { "type": "string", "description": "status_diff | log | staged | branch" }
+            }}
         }}),
         json!({ "type": "function", "function": {
             "name": "run_command",
@@ -3432,14 +3436,21 @@ pub(crate) fn execute_tool_with_runtime(
                 .and_then(Value::as_u64)
                 .map(|n| n as usize);
             let lines: Vec<&str> = text.lines().collect();
-            let slice_end = end.unwrap_or(lines.len()).min(lines.len());
+            let total_lines = lines.len();
+            let slice_end = end.unwrap_or(total_lines).min(total_lines);
             let slice_start = (start - 1).min(slice_end);
-            let out = lines[slice_start..slice_end]
+            let header = if total_lines == 0 {
+                "[Empty file]".to_string()
+            } else {
+                format!("[Showing lines {}-{} of {total_lines}]", slice_start + 1, slice_end)
+            };
+            let body = lines[slice_start..slice_end]
                 .iter()
                 .enumerate()
                 .map(|(i, l)| format!("{}: {}", slice_start + i + 1, l))
                 .collect::<Vec<_>>()
                 .join("\n");
+            let out = format!("{header}\n{body}");
             Ok(cap_utf8(&out, MAX_TOOL_OUTPUT_BYTES))
         })(),
         "write_file" => {
@@ -3750,16 +3761,65 @@ pub(crate) fn execute_tool_with_runtime(
                     "'{rel}' is a file, not a directory — use read_file to inspect it."
                 ));
             }
+            let max_depth = call
+                .args
+                .get("maxDepth")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(1)
+                .clamp(1, 4);
             let mut items = Vec::new();
-            for entry in fs::read_dir(&dir)
-                .map_err(|e| format!("read_dir failed: {e}"))?
-                .flatten()
-            {
-                let name = entry.file_name().to_string_lossy().to_string();
-                let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
-                items.push(if is_dir { format!("{name}/") } else { name });
-                if items.len() >= 200 {
-                    break;
+            if max_depth == 1 {
+                for entry in fs::read_dir(&dir)
+                    .map_err(|e| format!("read_dir failed: {e}"))?
+                    .flatten()
+                {
+                    let name = entry.file_name().to_string_lossy().to_string();
+                    let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                    items.push(if is_dir { format!("{name}/") } else { name });
+                    if items.len() >= 200 {
+                        break;
+                    }
+                }
+            } else {
+                let canon_root = fs::canonicalize(repo_root).unwrap_or_else(|_| repo_root.to_path_buf());
+                let rules = load_gitignore_rules(&canon_root);
+                let mut stack = vec![(dir.clone(), 1usize)];
+                while let Some((cur_dir, depth)) = stack.pop() {
+                    if items.len() >= 200 {
+                        break;
+                    }
+                    let Ok(entries) = fs::read_dir(&cur_dir) else {
+                        continue;
+                    };
+                    for entry in entries.flatten() {
+                        if items.len() >= 200 {
+                            break;
+                        }
+                        let path = entry.path();
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                        if is_dir && name == ".git" {
+                            continue;
+                        }
+                        let rel = path
+                            .strip_prefix(&canon_root)
+                            .unwrap_or(&path)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        if is_ignored_by_rules(&rel, &name, is_dir, &rules) {
+                            continue;
+                        }
+                        let display = path
+                            .strip_prefix(&dir)
+                            .unwrap_or(&path)
+                            .to_string_lossy()
+                            .replace('\\', "/");
+                        items.push(if is_dir { format!("{display}/") } else { display });
+                        if is_dir && depth < max_depth {
+                            stack.push((path, depth + 1));
+                        }
+                    }
                 }
             }
             items.sort();
@@ -3952,6 +4012,45 @@ pub(crate) fn execute_tool_with_runtime(
             })
         })(),
         "git_status_diff" => (|| -> Result<String, String> {
+            let mode = call
+                .args
+                .get("mode")
+                .and_then(Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_else(|| "status_diff".into());
+            if matches!(mode.as_str(), "log" | "staged" | "branch") {
+                let mut cmd = no_window(Command::new("git"));
+                match mode.as_str() {
+                    "log" => { cmd.args(["log", "-n", "20", "--oneline", "--decorate"]); }
+                    "staged" => { cmd.args(["diff", "--cached", "--no-color"]); }
+                    _ => { cmd.args(["branch", "-vv"]); }
+                }
+                cmd.current_dir(repo_root);
+                let out = run_command_captured_with_timeout(
+                    &mut cmd,
+                    GIT_TIMEOUT,
+                    MAX_SUBPROCESS_RETAIN_BYTES,
+                    MAX_SUBPROCESS_KILL_BYTES,
+                    Some(cancelled),
+                    Some(active_child),
+                )
+                .map_err(|e| format!("git {mode} failed: {e}"))?;
+                if out.status_code != Some(0) {
+                    return Err(cap_utf8(
+                        &format!(
+                            "git {mode} failed (exit={}): {}{}",
+                            out.status_code.unwrap_or(-1),
+                            String::from_utf8_lossy(&out.stdout),
+                            String::from_utf8_lossy(&out.stderr)
+                        ),
+                        MAX_TOOL_OUTPUT_BYTES,
+                    ));
+                }
+                return Ok(cap_utf8(
+                    &String::from_utf8_lossy(&out.stdout),
+                    MAX_TOOL_OUTPUT_BYTES,
+                ));
+            }
             let mut status_cmd = no_window(Command::new("git"));
             status_cmd
                 .args(["status", "--short"])
@@ -4502,6 +4601,7 @@ pub(crate) fn execute_tool_with_runtime(
             summary: activity_summary(call),
             running: false,
             change: None,
+            duration_ms: Some(0),
             ok: true,
             output: if untrusted {
                 wrap_untrusted_external_data(&call.name, &output)
@@ -4515,6 +4615,7 @@ pub(crate) fn execute_tool_with_runtime(
             summary: activity_summary(call),
             running: false,
             change: None,
+            duration_ms: Some(0),
             ok: false,
             output: if untrusted {
                 wrap_untrusted_external_data(&call.name, &err)
@@ -5810,6 +5911,80 @@ fn canonical_fallback_provider_id(raw: &str) -> String {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+fn cap_head_tail_utf8(s: &str, max_bytes: usize) -> String {
+    if s.len() <= max_bytes {
+        return s.to_string();
+    }
+    let head_budget = (max_bytes * 35) / 100;
+    let tail_budget = max_bytes.saturating_sub(head_budget).saturating_sub(32);
+    let mut head_end = head_budget.min(s.len());
+    while head_end > 0 && !s.is_char_boundary(head_end) {
+        head_end -= 1;
+    }
+    let mut tail_start = s.len().saturating_sub(tail_budget);
+    while tail_start < s.len() && !s.is_char_boundary(tail_start) {
+        tail_start += 1;
+    }
+    let omitted = tail_start.saturating_sub(head_end);
+    format!("{}\n…[truncated {omitted} bytes]…\n{}", &s[..head_end], &s[tail_start..])
+}
+
+fn detect_project_stack(repo_root: &Path) -> Option<String> {
+    if !repo_root.is_dir() {
+        return None;
+    }
+    let mut tags = Vec::new();
+    if repo_root.join("Cargo.toml").is_file() {
+        tags.push("Rust");
+    }
+    if repo_root.join("package.json").is_file() {
+        tags.push("Node/JS");
+    }
+    if repo_root.join("pyproject.toml").is_file() || repo_root.join("requirements.txt").is_file() {
+        tags.push("Python");
+    }
+    if repo_root.join("go.mod").is_file() {
+        tags.push("Go");
+    }
+    if repo_root.join("Dockerfile").is_file() {
+        tags.push("Docker");
+    }
+    (!tags.is_empty()).then(|| tags.join(", "))
+}
+
+fn extract_at_file_context(repo_root: &Path, prompt: &str) -> Option<String> {
+    if !repo_root.is_dir() {
+        return None;
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut blocks = Vec::new();
+    for tok in prompt.split_whitespace() {
+        if blocks.len() >= 3 {
+            break;
+        }
+        let Some(raw) = tok.strip_prefix('@') else {
+            continue;
+        };
+        let cleaned = raw.trim_end_matches([',', '.', ':', ';', ')', ']', '"', '\'']);
+        if cleaned.is_empty() || cleaned.contains("://") || !seen.insert(cleaned.to_string()) {
+            continue;
+        }
+        let Ok(path) = resolve_contained_path(repo_root, cleaned, false) else {
+            continue;
+        };
+        if !path.is_file() {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let snippet = cap_utf8(&text, 4096);
+        blocks.push(format!("--- {cleaned} ---\n{snippet}"));
+    }
+    (!blocks.is_empty()).then(|| format!("<referenced_files>\n{}\n</referenced_files>", blocks.join("\n\n")))
+}
+
 fn preview_mime_type(path: &Path) -> &'static str {
     match path
         .extension()
@@ -6362,6 +6537,7 @@ fn execute_gated_tool(
                 output: "Blocked: Plan mode is read-only. Inspect with read-only tools and present a step-by-step plan for the user to approve.".into(),
                 running: false,
                 change: None,
+                duration_ms: None,
             },
             false,
         );
@@ -6374,6 +6550,7 @@ fn execute_gated_tool(
             summary: activity_summary(tc),
             running: false,
             change: None,
+            duration_ms: None,
             ok: false,
             output: format!("Blocked by Intent Contract: {reason}"),
         };
@@ -6441,6 +6618,7 @@ fn execute_gated_tool(
                 summary: activity_summary(tc),
                 running: false,
                 change: None,
+                duration_ms: None,
                 ok: false,
                 output: "Tool call denied by user.".into(),
             },
@@ -6602,7 +6780,10 @@ fn load_prior_conversation_messages(
         .filter(|ev| {
             ev.seq > after_seq
                 && max_seq.is_none_or(|cap| ev.seq <= cap)
-                && matches!(ev.event_type.as_str(), "user_prompt" | "assistant_message")
+                && matches!(
+                    ev.event_type.as_str(),
+                    "user_prompt" | "user_steer" | "assistant_message"
+                )
         })
         .collect();
     for ev in filtered.iter().rev().take(24).rev() {
@@ -6621,6 +6802,15 @@ fn load_prior_conversation_messages(
                 }
                 _ => out.push(json!({ "role": "user", "content": capped })),
             },
+            "user_steer" => {
+                let steered = format!("[User steer]: {capped}");
+                match protocol {
+                    ApiProtocol::Gemini => {
+                        out.push(json!({ "role": "user", "parts": [{ "text": steered }] }))
+                    }
+                    _ => out.push(json!({ "role": "user", "content": steered })),
+                }
+            }
             "assistant_message" => match protocol {
                 ApiProtocol::Gemini => {
                     out.push(json!({ "role": "model", "parts": [{ "text": capped }] }))
@@ -7169,6 +7359,7 @@ where
                     summary: activity_summary(tc),
                     running: false,
             change: None,
+            duration_ms: None,
                     ok: false,
                     output: format!(
                         "Invalid JSON arguments for tool '{}': {parse_err}. If the output was truncated mid-file, write a smaller scaffold first and append sections with edit_file or run_command.",
@@ -7244,6 +7435,7 @@ where
                 summary: activity_summary(tc),
                 running: true,
                 change: None,
+                duration_ms: None,
                 ok: true,
                 output: String::new(),
             });
@@ -7321,6 +7513,7 @@ where
                         output: "ask_user requires a non-empty 'question'".into(),
                         running: false,
                         change: None,
+                        duration_ms: None,
                     }
                 } else {
                     let ans = if let Some(cb) = opts.ask_user {
@@ -7341,6 +7534,7 @@ where
                         output: out,
                         running: false,
                         change: None,
+                        duration_ms: None,
                     }
                 };
                 if let Some(st) = store {
@@ -7784,17 +7978,24 @@ pub(crate) fn start_engine_run_inner(
                 .collect::<String>()
         })
         .filter(|s| !s.is_empty());
+    let stack_line = detect_project_stack(&trusted_repo)
+        .map(|s| format!("\n- Detected stack: {s}"))
+        .unwrap_or_default();
     let mut system_parts = vec![
         custom_base.unwrap_or_else(|| default_base_prompt.to_string()),
         format!(
-            "Environment:\n- Working directory: {}\n- Platform: {}\n- Current UTC time: {}",
+            "Environment:\n- Working directory: {}\n- Platform: {}\n- Current UTC time: {}{}",
             if trusted_repo.as_os_str().is_empty() { "No folder selected".into() } else { trusted_repo.to_string_lossy() },
             std::env::consts::OS,
-            current_utc_timestamp()
+            current_utc_timestamp(),
+            stack_line
         ),
         UNTRUSTED_DATA_SECURITY_RULE.to_string(),
         "For substantial tasks, provide a brief user-facing plan before acting. Wrap the plan in <plan> and </plan>, then perform the task. Describe intended steps and checks in one or two sentences. Keep private reasoning internal. Update the plan only when the approach changes.".to_string(),
     ];
+    if let Some(at_ctx) = extract_at_file_context(&trusted_repo, &prompt) {
+        system_parts.push(at_ctx);
+    }
     if tool_tier == ToolTier::Full {
         if caps.mcp_binding {
             if let Some(ext) = build_session_extensions_context(1536) {
@@ -8875,7 +9076,7 @@ mod tests {
         };
         let mut outcome = ToolOutcome {
             call_id: "1".into(), name: "read_file".into(), ok: true, output: "a".into(),
-            summary: String::new(), running: false, change: None,
+            summary: String::new(), running: false, change: None, duration_ms: None,
         };
         let original = tool_turn_signature(&response, &[outcome.clone()]);
         response.tool_calls[0].id = "2".into();
@@ -11174,6 +11375,7 @@ mod tests {
             summary: String::new(),
             running: false,
             change: None,
+            duration_ms: None,
         };
         note_search_loop_brake("web_search", &mut outcome, &mut fails);
         assert_eq!(fails, 1);
@@ -11588,6 +11790,81 @@ mod tests {
         assert!(out.contains("src/a.rs:3- line3"), "{out}");
         assert!(!out.contains("b.txt"), "{out}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cap_head_tail_utf8_preserves_start_and_end_errors() {
+        let mut s = String::from("HEADER_START\n");
+        s.push_str(&"x".repeat(500));
+        s.push_str("\nFATAL_ERROR_AT_END");
+        let capped = cap_head_tail_utf8(&s, 140);
+        assert!(capped.starts_with("HEADER_START"), "{capped}");
+        assert!(capped.contains("…[truncated"), "{capped}");
+        assert!(capped.ends_with("FATAL_ERROR_AT_END"), "{capped}");
+    }
+
+    #[test]
+    fn detect_project_stack_and_at_file_context_preload_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova_stack_at_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        fs::write(dir.join("package.json"), "{}").unwrap();
+        let stack = detect_project_stack(&dir).unwrap();
+        assert!(stack.contains("Rust") && stack.contains("Node/JS"), "{stack}");
+        let ctx = extract_at_file_context(&dir, "check @Cargo.toml, please").unwrap();
+        assert!(ctx.contains("<referenced_files>"), "{ctx}");
+        assert!(ctx.contains("name = \"x\""), "{ctx}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_dir_recursive_max_depth_and_git_modes_work() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova_listdir_rec_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join("src/nested")).unwrap();
+        fs::write(dir.join("src/nested/mod.rs"), "pub fn f() {}").unwrap();
+        let call = ToolCall {
+            id: "ld1".into(),
+            name: "list_dir".into(),
+            args: json!({ "path": ".", "maxDepth": 3 }),
+        };
+        let out = execute_tool(&dir, "company", None, &call);
+        assert!(out.ok, "{}", out.output);
+        assert!(out.duration_ms.is_some());
+        assert!(out.output.contains("src/nested/mod.rs"), "{}", out.output);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn user_steer_events_replay_in_prior_conversation_messages() {
+        let db = std::env::temp_dir().join(format!(
+            "kova_steer_replay_test_{}.sqlite",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = AgentStoreState::open(&db).unwrap();
+        let conn = store.0.lock().unwrap();
+        let sess = create_session(&conn, "company", "demo", ".", "kilocode-api", "kilo-auto/free").unwrap();
+        append_event(&conn, &sess.id, "user_prompt", &json!({ "text": "hello" }).to_string()).unwrap();
+        append_event(&conn, &sess.id, "user_steer", &json!({ "text": "use async" }).to_string()).unwrap();
+        drop(conn);
+        let msgs = load_prior_conversation_messages(ApiProtocol::OpenAiCompat, &store, &sess.id, None);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1]["content"], "[User steer]: use async");
+        let _ = fs::remove_file(&db);
 
         // Returns None when all candidates are excluded or missing keys.
         let none_open = choose_fallback_provider(

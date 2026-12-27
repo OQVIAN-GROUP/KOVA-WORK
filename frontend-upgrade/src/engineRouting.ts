@@ -220,6 +220,8 @@ export function formatConversationMarkdown(
   turns: ReadonlyArray<{
     prompt: string;
     output: string;
+    durationMs?: number;
+    usage?: { totalTokens?: number };
     toolCalls?: ReadonlyArray<{ name: string; summary?: string; ok?: boolean }>;
   }>,
 ): string {
@@ -230,10 +232,30 @@ export function formatConversationMarkdown(
       const tools = t.toolCalls.map(tc => `${tc.name}${tc.ok === false ? ' (failed)' : ''}`).join(', ');
       parts.push(`- Tools: ${tools}`);
     }
+    const meta: string[] = [];
+    if (t.durationMs && t.durationMs > 0) meta.push(formatToolDuration(t.durationMs));
+    if (t.usage?.totalTokens && t.usage.totalTokens > 0) meta.push(`${t.usage.totalTokens} tok`);
+    if (meta.length > 0) parts.push(`- Stats: ${meta.join(' · ')}`);
     if (t.output.trim()) {
       parts.push(`## Assistant\n\n${t.output.trim()}`);
     }
     return parts.join('\n\n');
   });
   return [header, ...sections].join('\n\n---\n\n');
+}
+
+export function formatToolDuration(ms?: number): string {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  return `${(ms / 1000).toFixed(1)}s`;
+}
+
+export function extractCodeBlocks(markdown: string): Array<{ lang: string; code: string }> {
+  const blocks: Array<{ lang: string; code: string }> = [];
+  const re = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(markdown)) !== null) {
+    blocks.push({ lang: m[1] || '', code: m[2].replace(/\r?\n$/, '') });
+  }
+  return blocks;
 }

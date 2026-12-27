@@ -102,3 +102,9 @@ export function refineSessionTitle(currentTitle: string, nextPrompt: string): st
   }
   return sessionTitleFromPrompt(next);
 }
+
+export function filterChatSessions(sessions: ReadonlyArray<ChatSessionItem>, query: string): ChatSessionItem[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...sessions];
+  return sessions.filter(s => s.title.toLowerCase().includes(q) || s.draft.toLowerCase().includes(q));
+}

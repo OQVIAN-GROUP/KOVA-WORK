@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   MAX_CHAT_SESSIONS,
+  filterChatSessions,
   loadChatSessions,
   prependChatSession,
   refineSessionTitle,
@@ -67,4 +68,15 @@ test('refineSessionTitle upgrades generic greeting titles on first real prompt',
   assert.equal(refineSessionTitle('Hello!', 'Fix auth bug'), 'Fix auth bug');
   assert.equal(refineSessionTitle('hi', 'hey'), 'hi');
   assert.equal(refineSessionTitle('Refactor router', 'add tests'), 'Refactor router');
+});
+
+test('filterChatSessions filters case-insensitively by title or draft', () => {
+  const sessions = [
+    { id: '1', title: 'Fix Auth', draft: 'jwt middleware', createdAt: 1 },
+    { id: '2', title: '3D Globe', draft: 'three.js shader', createdAt: 2 },
+  ];
+  assert.equal(filterChatSessions(sessions, '').length, 2);
+  assert.deepEqual(filterChatSessions(sessions, 'JWT').map(s => s.id), ['1']);
+  assert.deepEqual(filterChatSessions(sessions, 'globe').map(s => s.id), ['2']);
+  assert.equal(filterChatSessions(sessions, 'missing').length, 0);
 });
