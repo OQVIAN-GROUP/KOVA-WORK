@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react';
+import { memo, useMemo, useState, type ReactNode } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { parseKovaUiSpec, parseMarkdownBlocks } from './outputLogic.ts';
 import { KovaUiCard } from './KovaUiCard';
@@ -124,7 +124,7 @@ function CodeBlock({
   );
 }
 
-export function MarkdownOutput({
+export const MarkdownOutput = memo(function MarkdownOutput({
   text,
   onPrompt,
   onOpenCanvas,
@@ -133,7 +133,7 @@ export function MarkdownOutput({
   onPrompt?: (prompt: string) => void;
   onOpenCanvas?: (title: string, language: string, content: string) => void;
 }) {
-  const blocks = parseMarkdownBlocks(text);
+  const blocks = useMemo(() => parseMarkdownBlocks(text), [text]);
 
   return (
     <div className="kova-md">
@@ -219,4 +219,4 @@ export function MarkdownOutput({
       })}
     </div>
   );
-}
+});

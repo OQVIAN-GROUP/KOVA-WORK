@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { buildResumePrompt, detectRunTarget, resolveSessionLaunch, type InterruptedRun } from './engineRouting';
+import { listen } from '@tauri-apps/api/event';
+import { buildResumePrompt, detectRunTarget, engineSnapshotKey, resolveSessionLaunch, type InterruptedRun } from './engineRouting';
 import { runPollDelay } from './agentRun';
 import { isOpenCodeFreeModel } from './lastModel';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
@@ -850,6 +851,8 @@ export default function KovaWorkRun({
     if (!available || !activeRun) return;
     let alive = true;
     let timer: number | undefined;
+    let rafScroll: number | null = null;
+    let unlisten: (() => void) | null = null;
     let lastSnapshot = '';
     let unchangedPolls = 0;
     const { runId, turnId, mode } = activeRun;
@@ -860,51 +863,77 @@ export default function KovaWorkRun({
       activeRunRef.current?.turnId === turnId
     );
 
+    const scheduleScroll = () => {
+      if (rafScroll !== null || !runScrollRef.current || !nearBottomRef.current) return;
+      rafScroll = window.requestAnimationFrame(() => {
+        rafScroll = null;
+        if (runScrollRef.current && nearBottomRef.current) {
+          runScrollRef.current.scrollTop = runScrollRef.current.scrollHeight;
+        }
+      });
+    };
+
+    const applyEngineSnapshot = (res: EnginePoll) => {
+      if (!isCurrent()) return;
+      const snapshot = engineSnapshotKey(res);
+      if (snapshot !== lastSnapshot) {
+        lastSnapshot = snapshot;
+        unchangedPolls = 0;
+        setPendingApproval(res.done ? null : (res.pendingApproval ?? null));
+        setTurns(prev => prev.map(t => (
+          t.id === turnId
+            ? {
+              ...t,
+              output: res.text,
+              plan: res.plan || t.plan,
+              toolCalls: res.toolCalls,
+              usage: res.usage,
+              sessionId: res.sessionId,
+              fallbackFrom: typeof res.fallbackFrom === 'string' && res.fallbackFrom.trim()
+                ? res.fallbackFrom.trim()
+                : t.fallbackFrom,
+              maxTokensBudget: typeof res.maxTokensBudget === 'number' && Number.isFinite(res.maxTokensBudget) && res.maxTokensBudget > 0
+                ? res.maxTokensBudget
+                : t.maxTokensBudget,
+              endSeq: typeof res.lastEventSeq === 'number' && Number.isFinite(res.lastEventSeq) && res.lastEventSeq >= 0
+                ? Math.floor(res.lastEventSeq)
+                : t.endSeq,
+              durationMs: res.done && t.startedAt
+                ? Math.max(100, Date.now() - t.startedAt)
+                : t.durationMs,
+              status: res.done ? (res.status === 'completed' ? 'done' : res.status === 'limited' ? 'limited' : 'error') : 'running',
+              error: res.error ?? (res.status === 'cancelled' ? 'Cancelled' : ''),
+            }
+            : t
+        )));
+        scheduleScroll();
+      } else {
+        unchangedPolls++;
+      }
+      if (res.done) {
+        activeRunRef.current = null;
+        setActiveRun(null);
+      }
+    };
+
+    if (mode === 'engine') {
+      void listen<EnginePoll>('engine-run-update', ev => {
+        if (ev.payload?.runId === runId) {
+          applyEngineSnapshot(ev.payload);
+        }
+      }).then(fn => {
+        if (!alive) fn();
+        else unlisten = fn;
+      }, () => {});
+    }
+
     const poll = () => {
       if (!isCurrent()) return;
       if (mode === 'engine') {
         invoke<EnginePoll>('engine_run_poll', { runId }).then(res => {
-          if (!isCurrent()) return;
-          const snapshot = JSON.stringify(res);
-          if (snapshot !== lastSnapshot) {
-            lastSnapshot = snapshot;
-            unchangedPolls = 0;
-            setPendingApproval(res.done ? null : (res.pendingApproval ?? null));
-            setTurns(prev => prev.map(t => (
-              t.id === turnId
-                ? {
-                  ...t,
-                  output: res.text,
-                  plan: res.plan || t.plan,
-                  toolCalls: res.toolCalls,
-                  usage: res.usage,
-                  sessionId: res.sessionId,
-                  fallbackFrom: typeof res.fallbackFrom === 'string' && res.fallbackFrom.trim()
-                    ? res.fallbackFrom.trim()
-                    : t.fallbackFrom,
-                  maxTokensBudget: typeof res.maxTokensBudget === 'number' && Number.isFinite(res.maxTokensBudget) && res.maxTokensBudget > 0
-                    ? res.maxTokensBudget
-                    : t.maxTokensBudget,
-                  endSeq: typeof res.lastEventSeq === 'number' && Number.isFinite(res.lastEventSeq) && res.lastEventSeq >= 0
-                    ? Math.floor(res.lastEventSeq)
-                    : t.endSeq,
-                  durationMs: res.done && t.startedAt
-                    ? Math.max(100, Date.now() - t.startedAt)
-                    : t.durationMs,
-                  status: res.done ? (res.status === 'completed' ? 'done' : res.status === 'limited' ? 'limited' : 'error') : 'running',
-                  error: res.error ?? (res.status === 'cancelled' ? 'Cancelled' : ''),
-                }
-                : t
-            )));
-          } else {
-            unchangedPolls++;
-          }
-          if (res.done) {
-            activeRunRef.current = null;
-            setActiveRun(null);
-            return;
-          }
-          timer = window.setTimeout(poll, runPollDelay(unchangedPolls));
+          applyEngineSnapshot(res);
+          if (!isCurrent() || res.done) return;
+          timer = window.setTimeout(poll, Math.max(1500, runPollDelay(unchangedPolls)));
         }, reason => {
           if (!isCurrent()) return;
           setPendingApproval(null);
@@ -924,9 +953,7 @@ export default function KovaWorkRun({
           offsetRef.current = res.nextOffset;
           if (res.chunk) {
             setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, output: t.output + res.chunk } : t)));
-            if (runScrollRef.current && nearBottomRef.current) {
-              runScrollRef.current.scrollTop = runScrollRef.current.scrollHeight;
-            }
+            scheduleScroll();
           }
         }
         if (res.cliSession) {
@@ -956,10 +983,13 @@ export default function KovaWorkRun({
       });
     };
 
-    timer = window.setTimeout(poll, POLL_INTERVAL_MS);
+    if (mode === 'engine') poll();
+    else timer = window.setTimeout(poll, POLL_INTERVAL_MS);
     return () => {
       alive = false;
       if (timer !== undefined) window.clearTimeout(timer);
+      if (rafScroll !== null) window.cancelAnimationFrame(rafScroll);
+      if (unlisten) unlisten();
     };
   }, [available, activeRun]);
 
@@ -1082,6 +1112,16 @@ export default function KovaWorkRun({
     nearBottomRef.current = near;
     setShowJumpDown(!near && el.scrollHeight > el.clientHeight + 48);
   }
+
+  const sendPromptRef = useRef(sendInteractivePrompt);
+  sendPromptRef.current = sendInteractivePrompt;
+  const stableSendPrompt = useCallback((p: string) => sendPromptRef.current(p), []);
+  const openCanvasRef = useRef(openCanvasFromSnippet);
+  openCanvasRef.current = openCanvasFromSnippet;
+  const stableOpenCanvas = useCallback(
+    (title: string, language: string, content: string) => openCanvasRef.current(title, language, content),
+    [],
+  );
 
   function jumpToBottom() {
     const el = runScrollRef.current;
@@ -1366,8 +1406,8 @@ export default function KovaWorkRun({
                           <div className="kova-run-panel">
                             <MarkdownOutput
                               text={parsed.body}
-                              onPrompt={sendInteractivePrompt}
-                              onOpenCanvas={onOpenKit ? openCanvasFromSnippet : undefined}
+                              onPrompt={stableSendPrompt}
+                              onOpenCanvas={onOpenKit ? stableOpenCanvas : undefined}
                             />
                           </div>
                         )}

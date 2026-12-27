@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildResumePrompt, detectRunTarget, resolveSessionLaunch } from '../src/engineRouting.ts';
+import { buildResumePrompt, detectRunTarget, engineSnapshotKey, resolveSessionLaunch } from '../src/engineRouting.ts';
+
+test('engineSnapshotKey detects text growth, tool changes, approvals, and done transitions', () => {
+  const base = {
+    status: 'running',
+    done: false,
+    text: 'hi',
+    toolCalls: [],
+    pendingApproval: null,
+    usage: { totalTokens: 10 },
+    error: null,
+  };
+  const k1 = engineSnapshotKey(base);
+  assert.equal(k1, engineSnapshotKey({ ...base }));
+  assert.notEqual(k1, engineSnapshotKey({ ...base, text: 'hello' }));
+  assert.notEqual(k1, engineSnapshotKey({ ...base, toolCalls: [{ ok: true, running: false }] }));
+  assert.notEqual(k1, engineSnapshotKey({ ...base, pendingApproval: { callId: 'c1' } }));
+  assert.notEqual(k1, engineSnapshotKey({ ...base, done: true, status: 'completed' }));
+});
 
 test('buildResumePrompt formats continuation prompt with and without completed tool calls', () => {
   assert.equal(

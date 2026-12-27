@@ -1,3 +1,27 @@
+export function engineSnapshotKey(res: {
+  status: string;
+  done: boolean;
+  text: string;
+  plan?: string;
+  toolCalls: ReadonlyArray<{ ok?: boolean; running?: boolean }>;
+  pendingApproval?: { callId: string } | null;
+  usage?: { totalTokens?: number };
+  error?: string | null;
+}): string {
+  const lastTool = res.toolCalls[res.toolCalls.length - 1];
+  return [
+    res.status,
+    res.done ? 1 : 0,
+    res.text.length,
+    res.plan?.length ?? 0,
+    res.toolCalls.length,
+    lastTool ? `${lastTool.ok ? 1 : 0}${lastTool.running ? 1 : 0}` : '',
+    res.pendingApproval?.callId ?? '',
+    res.usage?.totalTokens ?? 0,
+    res.error ?? '',
+  ].join('|');
+}
+
 export interface InterruptedRun {
   sessionId: string;
   workspaceId: string;

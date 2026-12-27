@@ -6358,10 +6358,38 @@ impl Default for EngineCapabilities {
     }
 }
 
+pub const ENGINE_RUN_UPDATE_EVENT: &str = "engine-run-update";
+
+fn should_emit_run_snapshot(last_emit_ms: &std::sync::atomic::AtomicU64, force: bool, now: u64) -> bool {
+    if !force {
+        let prev = last_emit_ms.load(Ordering::Relaxed);
+        if now.saturating_sub(prev) < 33 {
+            return false;
+        }
+    }
+    last_emit_ms.store(now, Ordering::Relaxed);
+    true
+}
+
+fn emit_run_snapshot(
+    emitter: &Option<tauri::AppHandle>,
+    snap: &EngineRunSnapshot,
+    last_emit_ms: &std::sync::atomic::AtomicU64,
+    force: bool,
+) {
+    let Some(app) = emitter else { return };
+    if !should_emit_run_snapshot(last_emit_ms, force, crate::util::now_epoch_ms()) {
+        return;
+    }
+    use tauri::Emitter;
+    let _ = app.emit(ENGINE_RUN_UPDATE_EVENT, snap);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start_engine_run_inner(
     engine_state: &AgentEngineState,
     store_state: &AgentStoreState,
+    emitter: Option<tauri::AppHandle>,
     workspace_id: String,
     provider: String,
     model: String,
@@ -6628,6 +6656,7 @@ pub(crate) fn start_engine_run_inner(
         };
 
         let last_event_seq_t = Arc::new(AtomicI64::new(prior_head_seq));
+        let last_emit_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let emitted_assistant_text = Arc::new(AtomicBool::new(false));
         let completed_turns = Arc::new(AtomicUsize::new(0));
 
@@ -6729,7 +6758,7 @@ pub(crate) fn start_engine_run_inner(
                     let allow_accept_edits = cur_mode == PermissionMode::Ask
                         && is_edit_tool(&tc.name)
                         && !(untrusted_seen && tc.name == "memory_save");
-                    if let Ok(mut g) = snap_t.lock() {
+                    let approval_snap = if let Ok(mut g) = snap_t.lock() {
                         g.status = EngineRunStatus::AwaitingApproval;
                         g.permission_mode = cur_mode;
                         g.pending_approval = Some(PendingApproval {
@@ -6739,6 +6768,12 @@ pub(crate) fn start_engine_run_inner(
                             args_preview: preview,
                             allow_accept_edits,
                         });
+                        Some(g.clone())
+                    } else {
+                        None
+                    };
+                    if let Some(ref s) = approval_snap {
+                        emit_run_snapshot(&emitter, s, &last_emit_ms, true);
                     }
                     let decision = {
                         let mut slot = match gate_t.decision.lock() {
@@ -6762,17 +6797,25 @@ pub(crate) fn start_engine_run_inner(
                             slot = next;
                         }
                     };
-                    if let Ok(mut g) = snap_t.lock() {
+                    let cleared_snap = if let Ok(mut g) = snap_t.lock() {
                         g.pending_approval = None;
                         g.status = EngineRunStatus::Running;
                         if decision == ApprovalDecision::AcceptEdits {
                             g.permission_mode = PermissionMode::AcceptEdits;
                         }
+                        Some(g.clone())
+                    } else {
+                        None
+                    };
+                    if let Some(ref s) = cleared_snap {
+                        emit_run_snapshot(&emitter, s, &last_emit_ms, true);
                     }
                     decision
                 },
                 |msgs| {
                     let snap_delta = Arc::clone(&snap_t);
+                    let emit_delta = emitter.clone();
+                    let last_emit_delta = Arc::clone(&last_emit_ms);
                     let emitted_flag = Arc::clone(&emitted_assistant_text);
                     let mut turn_text_cleared = false;
                     let response = dispatch_turn_http(
@@ -6794,7 +6837,7 @@ pub(crate) fn start_engine_run_inner(
                             if !delta_chunk.is_empty() {
                                 emitted_flag.store(true, Ordering::Relaxed);
                             }
-                            if let Ok(mut g) = snap_delta.lock() {
+                            let maybe_snap = if let Ok(mut g) = snap_delta.lock() {
                                 if !turn_text_cleared {
                                     g.text.clear();
                                     turn_text_cleared = true;
@@ -6811,6 +6854,23 @@ pub(crate) fn start_engine_run_inner(
                                         g.text.push_str(&delta_chunk[..cut]);
                                     }
                                 }
+                                if emit_delta.is_some()
+                                    && should_emit_run_snapshot(
+                                        &last_emit_delta,
+                                        false,
+                                        crate::util::now_epoch_ms(),
+                                    )
+                                {
+                                    Some(g.clone())
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                            if let (Some(app), Some(s)) = (&emit_delta, maybe_snap) {
+                                use tauri::Emitter;
+                                let _ = app.emit(ENGINE_RUN_UPDATE_EVENT, &s);
                             }
                         },
                     )?;
@@ -6822,7 +6882,7 @@ pub(crate) fn start_engine_run_inner(
                 |turn, text, outcomes, in_tok, out_tok| {
                     completed_turns.fetch_max(turn, Ordering::Relaxed);
                     let latest_seq = last_event_seq_t.load(Ordering::Relaxed);
-                    if let Ok(mut g) = snap_t.lock() {
+                    let progress_snap = if let Ok(mut g) = snap_t.lock() {
                         g.turns = turn;
                         g.text = text.to_string();
                         g.tool_calls = outcomes.to_vec();
@@ -6838,6 +6898,12 @@ pub(crate) fn start_engine_run_inner(
                         if latest_seq > 0 {
                             g.last_event_seq = Some(latest_seq);
                         }
+                        Some(g.clone())
+                    } else {
+                        None
+                    };
+                    if let Some(ref s) = progress_snap {
+                        emit_run_snapshot(&emitter, s, &last_emit_ms, true);
                     }
                 },
             )
@@ -7013,6 +7079,7 @@ pub(crate) fn start_engine_run_inner(
                     }
                 }
             }
+            emit_run_snapshot(&emitter, &g, &last_emit_ms, true);
         }
     });
 
@@ -7094,9 +7161,11 @@ pub async fn engine_run_start(
         let engine_state = app.state::<AgentEngineState>();
         let store_state = app.state::<AgentStoreState>();
         let harness_lock = app.state::<HarnessLock>();
+        let emitter = Some(app.clone());
         start_engine_run_inner(
             engine_state.inner(),
             store_state.inner(),
+            emitter,
             workspace_id,
             provider,
             model,
@@ -8150,6 +8219,16 @@ mod tests {
         assert!(friendly_http_error(28, "Connection timed out").contains("connecting"));
         assert!(friendly_http_error(28, "Operation too slow").contains("stalled"));
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn emit_run_snapshot_throttles_without_emitter_and_allows_force() {
+        let last = std::sync::atomic::AtomicU64::new(0);
+        assert_eq!(ENGINE_RUN_UPDATE_EVENT, "engine-run-update");
+        assert!(should_emit_run_snapshot(&last, false, 100));
+        assert!(!should_emit_run_snapshot(&last, false, 120));
+        assert!(should_emit_run_snapshot(&last, false, 134));
+        assert!(should_emit_run_snapshot(&last, true, 135));
     }
 
     #[test]
