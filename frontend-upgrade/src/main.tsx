@@ -39,7 +39,7 @@ import ConnectProviderModal from './components/ConnectProviderModal';
 import BgProcessIndicator from './components/BgProcessIndicator';
 import { isShortcutsHelpTrigger } from './shortcuts';
 import { safeGetItem, safeSetItem } from './storage';
-import { DEFAULT_LAST_MODEL, loadLastModel, saveLastModel, type CliProviderId, type LastModelSelection } from './lastModel';
+import { isCliProviderId, isOpenCodeFreeModel, DEFAULT_LAST_MODEL, loadLastModel, saveLastModel, type CliProviderId, type LastModelSelection } from './lastModel';
 import { filterChatSessions, loadChatSessions, MAX_CHAT_SESSIONS, prependChatSession, refineSessionTitle, removeChatSession, saveChatSessions, type ChatSessionItem } from './chatSessions';
 import { deleteSessionTurns, pruneOrphanedSessionTurns, resolveEngineSessionId } from './sessionTurns';
 import { deleteSession, renameSession, searchSessions, type SessionSummary } from './engineRuntimeIpc';
@@ -178,7 +178,10 @@ function App() {
   const [recentRelayTick,setRecentRelayTick] = useState(0);
   const [savedModel,setSavedModel] = useState<LastModelSelection>(() => loadLastModel() ?? DEFAULT_LAST_MODEL);
   const [homeModel,setHomeModel] = useState(() => savedModel.label);
-  const [homeProviderId,setHomeProviderId] = useState<string>(() => savedModel.cliProviderId ?? 'claude-sub');
+  const [homeProviderId,setHomeProviderId] = useState<string>(() => {
+    const id = savedModel.modelKey.split('::')[0];
+    return isCliProviderId(id) ? id : isCliProviderId(savedModel.engineProviderId) ? savedModel.engineProviderId : savedModel.cliProviderId ?? 'claude-sub';
+  });
   const [homeEngineProviderId,setHomeEngineProviderId] = useState(() => savedModel.engineProviderId);
   const [homeEffort, setHomeEffort] = useState<string | undefined>();
   const [homeEngineModel,setHomeEngineModel] = useState(() => savedModel.engineModel);
@@ -187,7 +190,8 @@ function App() {
     saveLastModel(next);
   }
   const [homeRunMode,setHomeRunMode] = useState<'engine'|'cli'>(() => (
-    ['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(savedModel.modelKey) ? 'cli' : 'engine'
+    isCliProviderId(savedModel.modelKey) || (isCliProviderId(savedModel.engineProviderId)
+      && !isOpenCodeFreeModel(savedModel.engineProviderId, savedModel.engineModel)) ? 'cli' : 'engine'
   ));
   const [homePermissionMode,setHomePermissionMode] = useState<'plan'|'manual'|'ask'|'accept_edits'|'bypass'>('ask');
   const [homeSessionUsage,setHomeSessionUsage] = useState<{ used: number; max: number }>({ used: 0, max: 250_000 });
@@ -1134,6 +1138,8 @@ function App() {
             setHomeProviderId(id);
             if (['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(id)) {
               setHomeRunMode('cli');
+              setHomeEngineProviderId(id);
+              setHomeEngineModel('');
             }
           }}
           defaultModelKey={savedModel.modelKey}
@@ -1147,7 +1153,12 @@ function App() {
           onExternalStop={() => setHomeStopSignal(s => s + 1)}
           capabilities={capabilities}
           onEngineSelect={(id, model, label) => {
-            setHomeRunMode('engine');
+            if (isCliProviderId(id) && !isOpenCodeFreeModel(id, model)) {
+              setHomeProviderId(id);
+              setHomeRunMode('cli');
+            } else {
+              setHomeRunMode('engine');
+            }
             setHomeEngineProviderId(id);
             if (model) setHomeEngineModel(model);
             setHomeModel(label);

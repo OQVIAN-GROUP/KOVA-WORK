@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, extractReleaseUpdate, formatContextMeter, formatConversationMarkdown, formatToolDuration, isNewerSemver, nextPermissionMode, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession, summarizeTurnMetrics } from '../src/engineRouting.ts';
+import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, extractReleaseUpdate, formatContextMeter, formatConversationMarkdown, formatToolDuration, isNewerSemver, nextPermissionMode, parseDiffLines, resolveRunTarget, resolveSessionLaunch, selectRecoverableEngineSession, summarizeTurnMetrics } from '../src/engineRouting.ts';
 
 test('parseDiffLines classifies diff prefixes and enforces maxLines', () => {
   const sample = ['--- a/x.ts', '+++ b/x.ts', '@@ -1,2 +1,2 @@', ' keep', '-old', '+new', '+extra'].join('\n');
@@ -170,4 +170,16 @@ test('summarizeTurnMetrics counts words, code blocks, and unique edited files', 
     ]),
     { words: 10, codeBlocks: 1, editedFiles: 2 },
   );
+});
+
+test('routes restored subscription models through the CLI instead of the API engine', () => {
+  for (const provider of ['codex-sub', 'claude-sub', 'gemini-sub']) {
+    const result = resolveRunTarget('Hi', 'engine', 'claude-sub', provider, 'model-1');
+    assert.equal(result.mode, 'cli');
+    assert.equal(result.cliProvider, provider);
+    assert.equal(result.cliModel, 'model-1');
+  }
+  assert.equal(resolveRunTarget('Hi', 'engine', 'claude-sub', 'openai-api', 'gpt-5').mode, 'engine');
+  assert.equal(resolveRunTarget('use gemini cli', 'engine', 'claude-sub', 'openai-api', 'gpt-5').cliModel, null);
+  assert.equal(resolveRunTarget('Hi', 'engine', 'claude-sub', 'opencode-sub', 'opencode/big-pickle').freeChat, true);
 });

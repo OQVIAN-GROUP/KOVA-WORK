@@ -43,7 +43,7 @@ function cleanText(raw: unknown, maxLen: number): string | null {
   return trimmed;
 }
 
-function isCliProviderId(raw: unknown): raw is CliProviderId {
+export function isCliProviderId(raw: unknown): raw is CliProviderId {
   return typeof raw === 'string' && (CLI_PROVIDER_IDS as readonly string[]).includes(raw);
 }
 
@@ -163,7 +163,9 @@ export function selectionFromPromptModel(
       ...(group ? { group } : {}),
       engineProviderId: pair.providerId,
       engineModel: pair.modelId,
-      ...(fallback.cliProviderId ? { cliProviderId: fallback.cliProviderId } : {}),
+      ...(isCliProviderId(pair.providerId)
+        ? { cliProviderId: pair.providerId }
+        : fallback.cliProviderId ? { cliProviderId: fallback.cliProviderId } : {}),
     };
   }
   if (isCliProviderId(key)) {

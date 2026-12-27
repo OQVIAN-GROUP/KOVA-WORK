@@ -3,9 +3,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, formatConversationMarkdown, formatToolDuration, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
+import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, formatConversationMarkdown, formatToolDuration, parseDiffLines, resolveRunTarget, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
 import { runPollDelay } from './agentRun';
-import { isOpenCodeFreeModel } from './lastModel';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
 import { TRUSTED_REPOS_CHANGED_EVENT, emitTrustedReposChanged, loadLastFolder, pickAndTrustFolder, pickFolderOnly } from './pickFolder';
 import { classifyKitKind, extractKitsFromOutput, kitKindLabel, type KitItem } from './kits';
@@ -690,17 +689,7 @@ export default function KovaWorkRun({
       const prevCmd = prevRun.mode === 'engine' ? 'engine_run_cancel' : 'agent_run_cancel';
       void invoke(prevCmd, { runId: prevRun.runId }).catch(() => {});
     }
-    const target = detectRunTarget(prompt);
-    const isCliSubModel = ['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(engineProviderId);
-    const openCodeFree = runMode === 'engine' && isOpenCodeFreeModel(engineProviderId, engineModel);
-    const mode: 'cli' | 'engine' = runMode === 'cli' || isCliSubModel || openCodeFree ? 'cli' : target.mode;
-    const resolvedCliProvider = isCliSubModel
-      ? engineProviderId
-      : openCodeFree
-        ? 'opencode-sub'
-        : target.mode === 'cli' && target.providerId
-          ? target.providerId
-          : providerId;
+    const { mode, cliProvider, cliModel } = resolveRunTarget(prompt, runMode, providerId, engineProviderId, engineModel);
     const id = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
     const markPrevSuperseded = (prev: MessageTurn[]) => (
@@ -770,14 +759,14 @@ export default function KovaWorkRun({
     setStartingTurnId(id);
     offsetRef.current = 0;
     setTurns(prev => [...markPrevSuperseded(prev), { id, mode, prompt, output: '', error: '', bin: '', status: 'running', startedAt: Date.now() }]);
-    const previousCliSession = openCodeFree
+    const previousCliSession = cliProvider === 'opencode-sub' && cliModel
       ? [...turns].reverse().find(t => t.mode === 'cli' && t.bin === 'opencode' && t.sessionId)?.sessionId
       : undefined;
     invoke<RunHandle>('agent_run_start', {
-      providerId: resolvedCliProvider,
+      providerId: cliProvider,
       repoCwd: targetRepo,
       prompt,
-      model: (isCliSubModel || openCodeFree) && engineModel.trim() ? engineModel.trim() : null,
+      model: cliModel,
       cliSession: previousCliSession ?? null,
     }).then(
       handle => {
