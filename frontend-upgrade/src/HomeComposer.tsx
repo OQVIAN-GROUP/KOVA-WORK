@@ -69,7 +69,7 @@ type SlashAction =
   | { kind: 'nav'; page: string; description: string }
   | { kind: 'workbench'; tab: WorkbenchTab; description: string }
   | { kind: 'mode'; mode: PermissionOptionId; description: string }
-  | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'compact' | 'export' | 'help' | 'search' | 'connect'; description: string };
+  | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'compact' | 'export' | 'pin' | 'undo' | 'help' | 'search' | 'connect'; description: string };
 
 const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
   // Right workbench tools
@@ -89,6 +89,8 @@ const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
   { cmd: '/clear', target: { kind: 'action', id: 'clear', description: 'Clear the current draft & turns' } },
   { cmd: '/compact', target: { kind: 'action', id: 'compact', description: 'Summarize older turns to keep thread snappy' } },
   { cmd: '/export', target: { kind: 'action', id: 'export', description: 'Copy this conversation as Markdown' } },
+  { cmd: '/pin', target: { kind: 'action', id: 'pin', description: 'Pin or unpin the current chat thread' } },
+  { cmd: '/undo', target: { kind: 'action', id: 'undo', description: 'Revert the latest git checkpoint edits' } },
   { cmd: '/search', target: { kind: 'action', id: 'search', description: 'Open command palette (Ctrl K)' } },
   { cmd: '/help', target: { kind: 'action', id: 'help', description: 'Show keyboard shortcuts' } },
   { cmd: '/hidebot', target: { kind: 'action', id: 'hidebot', description: 'Hide the floating agent bot' } },
@@ -215,6 +217,8 @@ export default function HomeComposer({
   onClearSession,
   onCompactSession,
   onExportSession,
+  onPinSession,
+  onUndoSession,
   onOpenShortcuts,
   onOpenPalette,
   onOpenConnect,
@@ -244,6 +248,8 @@ export default function HomeComposer({
   onClearSession?: () => void;
   onCompactSession?: () => void;
   onExportSession?: () => void;
+  onPinSession?: () => void;
+  onUndoSession?: () => void;
   onOpenShortcuts?: () => void;
   onOpenPalette?: () => void;
   onOpenConnect?: (initialQuery?: string) => void;
@@ -757,6 +763,10 @@ export default function HomeComposer({
       onCompactSession?.();
     } else if (target.id === 'export') {
       onExportSession?.();
+    } else if (target.id === 'pin') {
+      onPinSession?.();
+    } else if (target.id === 'undo') {
+      onUndoSession?.();
     } else if (target.id === 'help') {
       onOpenShortcuts?.();
     } else if (target.id === 'search') {

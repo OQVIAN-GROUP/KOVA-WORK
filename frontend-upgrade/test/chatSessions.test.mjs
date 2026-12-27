@@ -4,6 +4,8 @@ import {
   MAX_CHAT_SESSIONS,
   filterChatSessions,
   loadChatSessions,
+  loadSessionDraft,
+  saveSessionDraft,
   prependChatSession,
   refineSessionTitle,
   removeChatSession,
@@ -79,4 +81,12 @@ test('filterChatSessions filters case-insensitively by title or draft', () => {
   assert.deepEqual(filterChatSessions(sessions, 'JWT').map(s => s.id), ['1']);
   assert.deepEqual(filterChatSessions(sessions, 'globe').map(s => s.id), ['2']);
   assert.equal(filterChatSessions(sessions, 'missing').length, 0);
+});
+
+test('saveSessionDraft and loadSessionDraft persist bounded drafts', () => {
+  const store = memoryStorage();
+  assert.equal(saveSessionDraft('s1', 'work in progress', store), true);
+  assert.equal(loadSessionDraft('s1', store), 'work in progress');
+  assert.equal(loadSessionDraft('unknown', store), '');
+  assert.equal(saveSessionDraft('', 'nope', store), false);
 });

@@ -259,3 +259,13 @@ export function extractCodeBlocks(markdown: string): Array<{ lang: string; code:
   }
   return blocks;
 }
+
+export function summarizeTurnMetrics(
+  output: string,
+  toolCalls?: ReadonlyArray<{ change?: { path: string } }>,
+): { words: number; codeBlocks: number; editedFiles: number } {
+  const words = output.trim() ? output.trim().split(/\s+/).length : 0;
+  const codeBlocks = extractCodeBlocks(output).length;
+  const editedFiles = new Set((toolCalls ?? []).flatMap(tc => tc.change ? [tc.change.path] : [])).size;
+  return { words, codeBlocks, editedFiles };
+}

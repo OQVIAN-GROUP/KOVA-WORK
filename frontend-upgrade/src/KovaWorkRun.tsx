@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, formatConversationMarkdown, formatToolDuration, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
+import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, formatConversationMarkdown, formatToolDuration, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
 import { runPollDelay } from './agentRun';
 import { isOpenCodeFreeModel } from './lastModel';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
@@ -240,6 +240,7 @@ export default function KovaWorkRun({
   onOpenChanges,
   onUsageChange,
   exportSignal,
+  undoSignal,
   engineProviderId: controlledProviderId,
   engineModel: controlledModel,
   engineEffort,
@@ -268,6 +269,7 @@ export default function KovaWorkRun({
   onOpenChanges?: () => void;
   onUsageChange?: (used: number, max: number) => void;
   exportSignal?: number;
+  undoSignal?: number;
   engineProviderId?: string;
   engineModel?: string;
   engineEffort?: string;
@@ -1246,6 +1248,12 @@ export default function KovaWorkRun({
   }, [exportSignal]);
 
   useEffect(() => {
+    if (!undoSignal) return;
+    void undoLatestCheckpoint();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [undoSignal]);
+
+  useEffect(() => {
     if (!pendingApproval && !pendingQuestion) return;
     const onKey = (e: KeyboardEvent) => {
       const el = document.activeElement as HTMLElement | null;
@@ -1660,6 +1668,29 @@ export default function KovaWorkRun({
                               onPrompt={stableSendPrompt}
                               onOpenCanvas={onOpenKit ? stableOpenCanvas : undefined}
                             />
+                            {turn.status !== 'running' && (() => {
+                              const blocks = extractCodeBlocks(parsed.body);
+                              if (blocks.length === 0) return null;
+                              return (
+                                <div style={{ marginTop: 6 }}>
+                                  <button
+                                    type="button"
+                                    className="kova-run-link"
+                                    onClick={() => {
+                                      const joined = blocks.map(b => b.code).join('\n\n');
+                                      void navigator.clipboard?.writeText(joined).catch(() => {});
+                                      emitToast({
+                                        category: 'question_permission',
+                                        title: 'Copied code',
+                                        body: `Copied ${blocks.length} code block(s)`,
+                                      });
+                                    }}
+                                  >
+                                    Copy code ({blocks.length})
+                                  </button>
+                                </div>
+                              );
+                            })()}
                           </div>
                         )}
                         {turn.status === 'running' && parsed.body && (

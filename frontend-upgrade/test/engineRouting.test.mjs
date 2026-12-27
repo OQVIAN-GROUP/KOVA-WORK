@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, extractReleaseUpdate, formatContextMeter, formatConversationMarkdown, formatToolDuration, isNewerSemver, nextPermissionMode, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession } from '../src/engineRouting.ts';
+import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, extractReleaseUpdate, formatContextMeter, formatConversationMarkdown, formatToolDuration, isNewerSemver, nextPermissionMode, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession, summarizeTurnMetrics } from '../src/engineRouting.ts';
 
 test('parseDiffLines classifies diff prefixes and enforces maxLines', () => {
   const sample = ['--- a/x.ts', '+++ b/x.ts', '@@ -1,2 +1,2 @@', ' keep', '-old', '+new', '+extra'].join('\n');
@@ -157,5 +157,17 @@ test('formatToolDuration and extractCodeBlocks work cleanly', () => {
       { lang: 'rust', code: 'fn main() {}' },
       { lang: 'ts', code: 'const x = 1;' },
     ],
+  );
+});
+
+test('summarizeTurnMetrics counts words, code blocks, and unique edited files', () => {
+  const out = 'Here is code:\n```ts\nconst a = 1;\n```\nDone.';
+  assert.deepEqual(
+    summarizeTurnMetrics(out, [
+      { change: { path: 'a.ts' } },
+      { change: { path: 'a.ts' } },
+      { change: { path: 'b.ts' } },
+    ]),
+    { words: 10, codeBlocks: 1, editedFiles: 2 },
   );
 });

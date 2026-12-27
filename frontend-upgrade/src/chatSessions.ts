@@ -108,3 +108,17 @@ export function filterChatSessions(sessions: ReadonlyArray<ChatSessionItem>, que
   if (!q) return [...sessions];
   return sessions.filter(s => s.title.toLowerCase().includes(q) || s.draft.toLowerCase().includes(q));
 }
+
+function draftKey(sessionId: string): string {
+  return `kova-session-draft-${sessionId.trim().slice(0, 64)}`;
+}
+
+export function saveSessionDraft(sessionId: string, draft: string, storage?: SafeStorage | null): boolean {
+  if (!sessionId.trim()) return false;
+  return safeSetItem(draftKey(sessionId), draft.slice(0, MAX_DRAFT_LENGTH), storage);
+}
+
+export function loadSessionDraft(sessionId: string, storage?: SafeStorage | null): string {
+  if (!sessionId.trim()) return '';
+  return safeGetItem(draftKey(sessionId), storage) ?? '';
+}

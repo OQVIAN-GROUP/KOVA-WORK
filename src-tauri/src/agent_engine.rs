@@ -642,6 +642,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
             "parameters": { "type": "object", "required": ["pattern"], "properties": {
                 "pattern": { "type": "string" },
                 "path": { "type": "string" },
+                "sortByMtime": { "type": "boolean" },
                 "maxResults": { "type": "integer" }
             }}
         }}),
@@ -3419,12 +3420,17 @@ pub(crate) fn execute_tool_with_runtime(
         "read_file" => (|| -> Result<String, String> {
             let rel = call.args.get("path").and_then(Value::as_str).unwrap_or("");
             let path = resolve_contained_path(repo_root, rel, false)?;
-            let mut text = String::new();
+            let mut raw = Vec::new();
             File::open(&path)
                 .map_err(|e| format!("open failed: {e}"))?
                 .take(MAX_WRITE_BYTES as u64)
-                .read_to_string(&mut text)
+                .read_to_end(&mut raw)
                 .map_err(|e| format!("read failed: {e}"))?;
+            if raw.iter().take(4096).any(|&b| b == 0) {
+                return Err(format!("Refusing to read binary file: {rel}"));
+            }
+            let text = String::from_utf8(raw)
+                .map_err(|e| format!("read failed (non-UTF-8): {e}"))?;
             let start = call
                 .args
                 .get("startLine")
@@ -3704,7 +3710,11 @@ pub(crate) fn execute_tool_with_runtime(
             if has_git_internal_component(rel) {
                 return Err("Refusing to delete .git internals".into());
             }
-            let target = resolve_contained_path(repo_root, rel, false)?;
+            let target = resolve_contained_path(repo_root, rel, false)
+                .map_err(|_| format!("File does not exist: {rel}"))?;
+            if !target.exists() {
+                return Err(format!("File does not exist: {rel}"));
+            }
             if target
                 .components()
                 .any(|c| matches!(c, Component::Normal(n) if n == ".git"))
@@ -3734,6 +3744,9 @@ pub(crate) fn execute_tool_with_runtime(
             }
             let src = resolve_contained_path(repo_root, from_rel, false)?;
             let dst = resolve_contained_path(repo_root, to_rel, true)?;
+            if let Some(parent) = dst.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
             if src
                 .components()
                 .any(|c| matches!(c, Component::Normal(n) if n == ".git"))
@@ -3825,7 +3838,11 @@ pub(crate) fn execute_tool_with_runtime(
                 }
             }
             items.sort();
-            Ok(items.join("\n"))
+            Ok(if items.is_empty() {
+                "(empty directory)".into()
+            } else {
+                items.join("\n")
+            })
         })(),
         "bg_start" => (|| -> Result<String, String> {
             static BG_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -3866,6 +3883,7 @@ pub(crate) fn execute_tool_with_runtime(
             let mut child = cmd
                 .spawn()
                 .map_err(|e| format!("Failed spawning background command: {e}"))?;
+            let os_pid = child.id();
             let logs = Arc::new(Mutex::new(Vec::new()));
             if let Some(stdout) = child.stdout.take() {
                 spawn_bg_pipe_reader(stdout, Arc::clone(&logs));
@@ -3882,7 +3900,7 @@ pub(crate) fn execute_tool_with_runtime(
                     started_at: Instant::now(),
                 },
             );
-            Ok(format!("Started background process {id}: {cmd_str}"))
+            Ok(format!("Started background process {id} (pid={os_pid}): {cmd_str}"))
         })(),
         "bg_logs" => (|| -> Result<String, String> {
             let id = call
@@ -3899,8 +3917,8 @@ pub(crate) fn execute_tool_with_runtime(
                 .unwrap_or(80)
                 .clamp(1, 400);
             let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
+            prune_expired_bg_procs(&mut map);
             if id.is_empty() || id.eq_ignore_ascii_case("all") {
-                prune_expired_bg_procs(&mut map);
                 if map.is_empty() {
                     return Ok("No active background processes.".into());
                 }
@@ -3953,6 +3971,7 @@ pub(crate) fn execute_tool_with_runtime(
             }
             let mut proc = {
                 let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
+                prune_expired_bg_procs(&mut map);
                 map.remove(id)
                     .ok_or_else(|| format!("Unknown background process: {id}"))?
             };
@@ -3980,9 +3999,22 @@ pub(crate) fn execute_tool_with_runtime(
                 .unwrap_or(80)
                 .clamp(1, 200);
             let rules = load_gitignore_rules(&root);
+            let sort_by_mtime = call
+                .args
+                .get("sortByMtime")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let mut hits = Vec::new();
             glob_recursive(&root, &start, pattern, &rules, &mut hits, max);
-            hits.sort();
+            if sort_by_mtime {
+                hits.sort_by(|a, b| {
+                    let ma = fs::metadata(root.join(a)).and_then(|m| m.modified()).ok();
+                    let mb = fs::metadata(root.join(b)).and_then(|m| m.modified()).ok();
+                    mb.cmp(&ma).then_with(|| a.cmp(b))
+                });
+            } else {
+                hits.sort();
+            }
             Ok(if hits.is_empty() {
                 "(no matching files)".into()
             } else {
@@ -4038,7 +4070,9 @@ pub(crate) fn execute_tool_with_runtime(
             Ok(if matches.is_empty() {
                 "No matches found.".into()
             } else {
-                cap_utf8(&matches.join("\n"), MAX_TOOL_OUTPUT_BYTES)
+                let suffix = if matches.len() >= max { "+ (capped)" } else { "" };
+                let header = format!("[Found {}{suffix} match(es)]\n", matches.len());
+                cap_utf8(&format!("{header}{}", matches.join("\n")), MAX_TOOL_OUTPUT_BYTES)
             })
         })(),
         "git_status_diff" => (|| -> Result<String, String> {
@@ -4395,11 +4429,18 @@ pub(crate) fn execute_tool_with_runtime(
                     }
                 }
             }
+            if out.status_code == Some(0) && combined.trim().is_empty() {
+                return Ok("[exit=0] (no output)".into());
+            }
             let capped = cap_head_tail_utf8(&combined, MAX_TOOL_OUTPUT_BYTES);
+            let labeled = match out.status_code {
+                Some(code) => format!("[exit={code}]\n{capped}"),
+                None => capped,
+            };
             if out.status_code == Some(0) {
-                Ok(capped)
+                Ok(labeled)
             } else {
-                Err(capped)
+                Err(labeled)
             }
         })(),
         "load_skill" => (|| -> Result<String, String> {
@@ -11920,6 +11961,61 @@ mod tests {
         fs::write(&file, "hello modified externally").unwrap();
         let h2 = file_bytes_sha256(&file).unwrap();
         assert_ne!(h1, h2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_file_rejects_binary_and_list_dir_reports_empty() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova_bin_empty_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join("empty")).unwrap();
+        fs::write(dir.join("img.bin"), b"PNG\0\x01\x02").unwrap();
+        let bin_call = ToolCall {
+            id: "b1".into(),
+            name: "read_file".into(),
+            args: json!({ "path": "img.bin" }),
+        };
+        let bin_out = execute_tool(&dir, "company", None, &bin_call);
+        assert!(!bin_out.ok);
+        assert!(bin_out.output.contains("binary file"), "{}", bin_out.output);
+        let empty_call = ToolCall {
+            id: "e1".into(),
+            name: "list_dir".into(),
+            args: json!({ "path": "empty" }),
+        };
+        let empty_out = execute_tool(&dir, "company", None, &empty_call);
+        assert!(empty_out.ok);
+        assert_eq!(empty_out.output, "(empty directory)");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn glob_files_sort_by_mtime_orders_newest_first() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova_glob_mtime_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.txt"), "old").unwrap();
+        std::thread::sleep(Duration::from_millis(20));
+        fs::write(dir.join("b.txt"), "new").unwrap();
+        let call = ToolCall {
+            id: "g1".into(),
+            name: "glob_files".into(),
+            args: json!({ "pattern": "*.txt", "sortByMtime": true }),
+        };
+        let out = execute_tool(&dir, "company", None, &call);
+        assert!(out.ok, "{}", out.output);
+        let lines: Vec<&str> = out.output.lines().collect();
+        assert_eq!(lines[0], "b.txt", "{lines:?}");
         let _ = fs::remove_dir_all(&dir);
 
         // Returns None when all candidates are excluded or missing keys.
