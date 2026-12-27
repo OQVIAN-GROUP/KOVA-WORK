@@ -268,7 +268,7 @@ export default function KovaWorkRun({
   runMode?: 'engine' | 'cli';
   permissionMode?: PermissionMode;
   onPermissionModeChange?: (mode: PermissionMode) => void;
-  onOpenChanges?: () => void;
+  onOpenChanges?: (filePath?: string) => void;
   onUsageChange?: (used: number, max: number) => void;
   exportSignal?: number;
   undoSignal?: number;
@@ -1824,7 +1824,20 @@ export default function KovaWorkRun({
                             </summary>
                             {turn.toolCalls?.filter(tc => tc.change).map(tc => (
                               <details key={tc.call_id} className="kova-activity-item">
-                                <summary>{tc.change!.path} <b className="change-added">+{tc.change!.added}</b> <b className="change-removed">-{tc.change!.removed}</b></summary>
+                                <summary>
+                                  {onOpenChanges ? (
+                                    <button
+                                      type="button"
+                                      className="kova-run-link"
+                                      style={{ fontWeight: 600 }}
+                                      title={`Open ${tc.change!.path} in Changes`}
+                                      onClick={e => { e.preventDefault(); e.stopPropagation(); onOpenChanges(tc.change!.path); }}
+                                    >
+                                      {tc.change!.path}
+                                    </button>
+                                  ) : tc.change!.path}{' '}
+                                  <b className="change-added">+{tc.change!.added}</b> <b className="change-removed">-{tc.change!.removed}</b>
+                                </summary>
                                 <pre>{tc.change!.diff}</pre>
                               </details>
                             ))}

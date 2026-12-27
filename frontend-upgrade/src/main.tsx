@@ -211,6 +211,8 @@ function App() {
   }, []);
   const [workbenchOpen,setWorkbenchOpen] = useState(false);
   const [workbenchView,setWorkbenchView] = useState<WorkbenchView>('launcher');
+  const [workbenchFocusFile,setWorkbenchFocusFile] = useState<{ path: string; token: number } | null>(null);
+  const workbenchFocusTokenRef = useRef(0);
   const [workbenchWidth,setWorkbenchWidth] = useState<WorkbenchWidthMode>('dock');
   const [workbenchPx,setWorkbenchPx] = useState<number>(() => {
     const saved = Number(safeGetItem('kova-workbench-px'));
@@ -1031,6 +1033,7 @@ function App() {
         suppressBrowser={inSettings || paletteOpen || shortcutsOpen || menu}
         onClose={() => setWorkbenchOpen(false)}
         onOpenTrustedRepos={() => openSettingsSection('repos')}
+        focusFile={workbenchFocusFile}
         kits={kits}
         activeKitId={activeKitId}
         onSelectKit={setActiveKitId}
@@ -1076,7 +1079,16 @@ function App() {
           permissionMode={homePermissionMode}
           onPermissionModeChange={setHomePermissionMode}
           onUsageChange={(used, max) => setHomeSessionUsage({ used, max })}
-          onOpenChanges={() => { setWorkbenchOpen(true); setWorkbenchView('changes'); }}
+          onOpenChanges={filePath => {
+            setWorkbenchOpen(true);
+            setWorkbenchView('changes');
+            if (filePath) {
+              workbenchFocusTokenRef.current += 1;
+              setWorkbenchFocusFile({ path: filePath, token: workbenchFocusTokenRef.current });
+            } else {
+              setWorkbenchFocusFile(null);
+            }
+          }}
           engineProviderId={homeEngineProviderId}
           engineModel={homeEngineModel}
           engineEffort={homeEffort}
