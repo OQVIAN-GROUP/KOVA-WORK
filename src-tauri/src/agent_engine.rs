@@ -159,7 +159,7 @@ fn is_read_only_tool(name: &str) -> bool {
 fn is_edit_tool(name: &str) -> bool {
     matches!(
         name,
-        "write_file" | "edit_file" | "create_dir" | "move_file" | "memory_save"
+        "write_file" | "edit_file" | "apply_patch" | "create_dir" | "move_file" | "memory_save"
     )
 }
 
@@ -273,6 +273,24 @@ fn summarize_tool_call(call: &ToolCall) -> String {
             .and_then(Value::as_str)
             .unwrap_or("(pattern)")
             .to_string(),
+        "apply_patch" => {
+            let paths: Vec<&str> = call
+                .args
+                .get("files")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|f| f.get("path").and_then(Value::as_str))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if paths.is_empty() {
+                "apply_patch".to_string()
+            } else {
+                let shown: Vec<&str> = paths.iter().copied().take(3).collect();
+                format!("{} file(s): {}", paths.len(), shown.join(", "))
+            }
+        }
         "move_file" => format!(
             "{} -> {}",
             call.args.get("from").and_then(Value::as_str).unwrap_or("?"),
@@ -550,6 +568,20 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
                 "target": { "type": "string" },
                 "replacement": { "type": "string" },
                 "replaceAll": { "type": "boolean", "description": "Replace every exact match (default false)." }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "apply_patch",
+            "description": "Atomically apply multiple exact target->replacement hunks across one or more repo files. All hunks are validated in memory before any file is written.",
+            "parameters": { "type": "object", "required": ["files"], "properties": {
+                "files": { "type": "array", "items": { "type": "object", "required": ["path", "hunks"], "properties": {
+                    "path": { "type": "string" },
+                    "hunks": { "type": "array", "items": { "type": "object", "required": ["target", "replacement"], "properties": {
+                        "target": { "type": "string" },
+                        "replacement": { "type": "string" },
+                        "replaceAll": { "type": "boolean" }
+                    }}}
+                }}}
             }}
         }}),
         json!({ "type": "function", "function": {
@@ -3445,6 +3477,131 @@ pub(crate) fn execute_tool_with_runtime(
             let mut msg = format!("Replaced {count} occurrence(s) in {rel}");
             if let Some(note) = post_edit_diagnostics_note(repo_root, rel) {
                 msg.push_str(&note);
+            }
+            Ok(msg)
+        })(),
+        "apply_patch" => (|| -> Result<String, String> {
+            const MAX_PATCH_FILES: usize = 16;
+            const MAX_PATCH_HUNKS: usize = 64;
+            let files = call
+                .args
+                .get("files")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "apply_patch requires a 'files' array".to_string())?;
+            if files.is_empty() {
+                return Err("apply_patch 'files' must not be empty".into());
+            }
+            if files.len() > MAX_PATCH_FILES {
+                return Err(format!("apply_patch supports at most {MAX_PATCH_FILES} files per call"));
+            }
+            let default_contract = IntentContract::default();
+            let mut staged: std::collections::HashMap<PathBuf, (String, String)> =
+                std::collections::HashMap::new();
+            let mut order: Vec<PathBuf> = Vec::new();
+            let mut total_hunks = 0usize;
+
+            for entry in files {
+                let rel = entry
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| "apply_patch file entry requires string 'path'".to_string())?;
+                if rel.trim().is_empty() {
+                    return Err("apply_patch file 'path' must not be empty".into());
+                }
+                if has_git_internal_component(rel) {
+                    return Err(format!("Refusing to patch .git internals: {rel}"));
+                }
+                if let PolicyVerdict::Deny(reason) =
+                    evaluate_intent_contract(&default_contract, "edit_file", &json!({ "path": rel }), 0)
+                {
+                    return Err(format!("Blocked by Intent Contract: {reason}"));
+                }
+                let abs = resolve_contained_path(repo_root, rel, false)?;
+                if !staged.contains_key(&abs) {
+                    let meta = fs::symlink_metadata(&abs).map_err(|e| format!("stat failed ({rel}): {e}"))?;
+                    if meta.file_type().is_symlink() {
+                        return Err(format!("Refusing to patch through symlink: {rel}"));
+                    }
+                    if !meta.is_file() {
+                        return Err(format!("apply_patch target must be a regular file: {rel}"));
+                    }
+                    if meta.len() > MAX_WRITE_BYTES as u64 {
+                        return Err(format!("File exceeds {MAX_WRITE_BYTES} byte limit: {rel}"));
+                    }
+                    let mut text = String::new();
+                    File::open(&abs)
+                        .map_err(|e| format!("open failed ({rel}): {e}"))?
+                        .read_to_string(&mut text)
+                        .map_err(|e| format!("read failed ({rel}): {e}"))?;
+                    order.push(abs.clone());
+                    staged.insert(abs.clone(), (rel.to_string(), text));
+                }
+                let hunks = entry
+                    .get("hunks")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| format!("apply_patch entry for '{rel}' requires 'hunks' array"))?;
+                if hunks.is_empty() {
+                    return Err(format!("apply_patch entry for '{rel}' has empty 'hunks'"));
+                }
+                let text = &mut staged.get_mut(&abs).expect("staged").1;
+                for (idx, h) in hunks.iter().enumerate() {
+                    total_hunks += 1;
+                    if total_hunks > MAX_PATCH_HUNKS {
+                        return Err(format!("apply_patch supports at most {MAX_PATCH_HUNKS} hunks per call"));
+                    }
+                    let target_str = h
+                        .get("target")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| format!("apply_patch {rel} hunk #{idx} requires string 'target'"))?;
+                    if target_str.is_empty() {
+                        return Err(format!("apply_patch {rel} hunk #{idx} requires non-empty 'target'"));
+                    }
+                    let replacement = h
+                        .get("replacement")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| format!("apply_patch {rel} hunk #{idx} requires string 'replacement'"))?;
+                    let replace_all = match h.get("replaceAll") {
+                        None => false,
+                        Some(Value::Bool(flag)) => *flag,
+                        Some(_) => return Err(format!("apply_patch {rel} hunk #{idx} 'replaceAll' must be boolean")),
+                    };
+                    let count = text.matches(target_str).count();
+                    if count == 0 {
+                        return Err(format!("apply_patch failed: target not found in {rel} (hunk #{idx})"));
+                    }
+                    if count > 1 && !replace_all {
+                        return Err(format!(
+                            "apply_patch failed: target matches {count} locations in {rel} (hunk #{idx}); add context or set replaceAll: true"
+                        ));
+                    }
+                    let updated = if replace_all {
+                        text.replace(target_str, replacement)
+                    } else {
+                        text.replacen(target_str, replacement, 1)
+                    };
+                    if updated.len() > MAX_WRITE_BYTES {
+                        return Err(format!("Patched file exceeds {MAX_WRITE_BYTES} byte limit: {rel}"));
+                    }
+                    *text = updated;
+                }
+            }
+
+            let mut rels = Vec::with_capacity(order.len());
+            for abs in &order {
+                let (rel, updated) = staged.get(abs).expect("staged");
+                fs::write(abs, updated.as_bytes())
+                    .map_err(|e| format!("write failed ({rel}): {e}"))?;
+                rels.push(rel.clone());
+            }
+            let mut msg = format!(
+                "Applied {total_hunks} hunk(s) across {} file(s): {}",
+                rels.len(),
+                rels.join(", ")
+            );
+            for rel in rels.iter().take(3) {
+                if let Some(note) = post_edit_diagnostics_note(repo_root, rel) {
+                    msg.push_str(&note);
+                }
             }
             Ok(msg)
         })(),
@@ -6596,7 +6753,7 @@ where
                 .and_then(|path| file_change_text(repo_root, path));
             if !auto_checkpoint_taken
                 && store.is_some()
-                && matches!(tc.name.as_str(), "write_file" | "edit_file" | "delete_file" | "move_file")
+                && matches!(tc.name.as_str(), "write_file" | "edit_file" | "apply_patch" | "delete_file" | "move_file")
                 && repo_root.join(".git").exists()
             {
                 auto_checkpoint_taken = true;
@@ -6655,7 +6812,7 @@ where
                 && outcome.ok
                 && matches!(
                     tc.name.as_str(),
-                    "write_file" | "edit_file" | "delete_file" | "move_file" | "create_dir"
+                    "write_file" | "edit_file" | "apply_patch" | "delete_file" | "move_file" | "create_dir"
                 )
             {
                 file_writes_count += 1;
@@ -8262,8 +8419,8 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 25);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 26);
+        assert_eq!(base_tools.as_array().unwrap().len(), 26);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 27);
         for required in [
             "edit_file",
             "create_dir",
@@ -8829,6 +8986,74 @@ mod tests {
     }
 
     #[test]
+    fn apply_patch_is_atomic_across_files_and_blocks_protected_paths() {
+        let repo = temp_repo("apply-patch");
+        fs::write(repo.join("a.txt"), "foo 1\nbar 2\n").unwrap();
+        fs::write(repo.join("b.txt"), "hello world\n").unwrap();
+        fs::write(repo.join(".env"), "SECRET=1\n").unwrap();
+
+        let ok = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "p1".into(),
+                name: "apply_patch".into(),
+                args: json!({
+                    "files": [
+                        { "path": "a.txt", "hunks": [
+                            { "target": "foo 1", "replacement": "foo 10" },
+                            { "target": "bar 2", "replacement": "bar 20" }
+                        ]},
+                        { "path": "b.txt", "hunks": [
+                            { "target": "hello", "replacement": "hi" }
+                        ]}
+                    ]
+                }),
+            },
+        );
+        assert!(ok.ok, "{}", ok.output);
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "foo 10\nbar 20\n");
+        assert_eq!(fs::read_to_string(repo.join("b.txt")).unwrap(), "hi world\n");
+
+        let fail_atomic = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "p2".into(),
+                name: "apply_patch".into(),
+                args: json!({
+                    "files": [
+                        { "path": "a.txt", "hunks": [{ "target": "foo 10", "replacement": "SHOULD_NOT_WRITE" }] },
+                        { "path": "b.txt", "hunks": [{ "target": "MISSING_TARGET", "replacement": "x" }] }
+                    ]
+                }),
+            },
+        );
+        assert!(!fail_atomic.ok);
+        assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "foo 10\nbar 20\n");
+        assert_eq!(fs::read_to_string(repo.join("b.txt")).unwrap(), "hi world\n");
+
+        let blocked_env = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "p3".into(),
+                name: "apply_patch".into(),
+                args: json!({
+                    "files": [{ "path": ".env", "hunks": [{ "target": "SECRET=1", "replacement": "SECRET=2" }] }]
+                }),
+            },
+        );
+        assert!(!blocked_env.ok);
+        assert_eq!(fs::read_to_string(repo.join(".env")).unwrap(), "SECRET=1\n");
+
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
     fn bg_process_start_logs_and_stop_lifecycle() {
         let repo = temp_repo("bg-procs");
         for bad in ["sudo ls", "rm -rf /"] {
@@ -9239,7 +9464,7 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 5);
-        assert_eq!(full_tools.as_array().unwrap().len(), 25);
+        assert_eq!(full_tools.as_array().unwrap().len(), 26);
         assert!(is_read_only_tool("load_skill") && is_untrusted_external_tool("load_skill"));
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(
