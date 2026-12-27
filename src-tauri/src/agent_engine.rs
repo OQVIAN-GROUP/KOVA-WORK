@@ -3644,7 +3644,7 @@ pub(crate) fn execute_tool_with_runtime(
                     matched_fuzzy = true;
                     format!("{}{}{}", &text[..start], replacement, &text[end..])
                 } else {
-                    return Err(format!("Target text not found in {rel}. Tip: call read_file with startLine/endLine to verify exact text and whitespace before retrying."));
+                    return Err(format!("Target text not found in {rel}. Tip: call read_file with startLine/endLine to verify exact text, or call edit_file with startLine/endLine and replacement."));
                 }
             } else if count == 0 {
                 return Err(format!("Target text not found in {rel}. Tip: call read_file with startLine/endLine to verify exact text and whitespace before retrying."));
@@ -5036,6 +5036,86 @@ pub(crate) fn extract_xml_tool_calls(text: &str) -> (String, Vec<ToolCall>) {
     (cleaned.trim().to_string(), calls)
 }
 
+fn is_known_builtin_tool_name(name: &str) -> bool {
+    matches!(
+        name,
+        "read_file"
+            | "write_file"
+            | "edit_file"
+            | "apply_patch"
+            | "search_text"
+            | "list_dir"
+            | "glob_files"
+            | "run_command"
+            | "git_status_diff"
+            | "delete_file"
+            | "move_file"
+            | "start_preview"
+            | "ask_user"
+            | "spawn_subagent"
+            | "bg_start"
+            | "bg_logs"
+            | "bg_stop"
+            | "web_search"
+            | "fetch_url"
+            | "lsp_diagnostics"
+    )
+}
+
+pub(crate) fn extract_fenced_json_tool_calls(text: &str) -> (String, Vec<ToolCall>) {
+    let mut calls = Vec::new();
+    let mut cleaned = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut idx = 0usize;
+    while let Some(open_pos) = rest.find("```") {
+        let after_open = &rest[open_pos + 3..];
+        let Some(nl_pos) = after_open.find('\n') else {
+            break;
+        };
+        let lang = after_open[..nl_pos].trim().to_ascii_lowercase();
+        let body_start = &after_open[nl_pos + 1..];
+        let Some(close_pos) = body_start.find("```") else {
+            break;
+        };
+        let inner = body_start[..close_pos].trim();
+        let block_end = open_pos + 3 + nl_pos + 1 + close_pos + 3;
+        if (lang.is_empty() || lang == "json") && calls.len() < 4 {
+            if let Ok(val) = parse_tool_args_json(inner) {
+                let name = val
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("");
+                let raw_args = val.get("arguments").or_else(|| val.get("args"));
+                if is_known_builtin_tool_name(name) {
+                    let parsed_args = match raw_args {
+                        Some(Value::Object(_)) => raw_args.cloned(),
+                        Some(Value::String(s)) => {
+                            parse_tool_args_json(s).ok().filter(|v| v.is_object())
+                        }
+                        _ => None,
+                    };
+                    if let Some(args) = parsed_args {
+                        idx += 1;
+                        calls.push(ToolCall {
+                            id: format!("fenced_{idx}"),
+                            name: name.to_string(),
+                            args,
+                        });
+                        cleaned.push_str(&rest[..open_pos]);
+                        rest = &rest[block_end..];
+                        continue;
+                    }
+                }
+            }
+        }
+        cleaned.push_str(&rest[..block_end]);
+        rest = &rest[block_end..];
+    }
+    cleaned.push_str(rest);
+    (cleaned.trim().to_string(), calls)
+}
+
 fn find_unique_trimmed_line_span(text: &str, target: &str) -> Option<(usize, usize)> {
     let target_lines: Vec<&str> = target.lines().map(str::trim_end).collect();
     if target_lines.is_empty() {
@@ -5261,6 +5341,13 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     calls = extracted;
                 }
             }
+            if calls.is_empty() && text.contains("```") {
+                let (cleaned, extracted) = extract_fenced_json_tool_calls(&text);
+                if !extracted.is_empty() {
+                    text = cleaned;
+                    calls = extracted;
+                }
+            }
             let has_output = !text.trim().is_empty() || !calls.is_empty();
             check_finish_reason(
                 protocol,
@@ -5346,6 +5433,13 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     calls = extracted;
                 }
             }
+            if calls.is_empty() && text.contains("```") {
+                let (cleaned, extracted) = extract_fenced_json_tool_calls(&text);
+                if !extracted.is_empty() {
+                    text = cleaned;
+                    calls = extracted;
+                }
+            }
             let has_output = !text.trim().is_empty() || !calls.is_empty();
             check_finish_reason(
                 protocol,
@@ -5424,6 +5518,13 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
             }
             if calls.is_empty() && text.contains("<tool_call>") {
                 let (cleaned, extracted) = extract_xml_tool_calls(&text);
+                if !extracted.is_empty() {
+                    text = cleaned;
+                    calls = extracted;
+                }
+            }
+            if calls.is_empty() && text.contains("```") {
+                let (cleaned, extracted) = extract_fenced_json_tool_calls(&text);
                 if !extracted.is_empty() {
                     text = cleaned;
                     calls = extracted;
@@ -14232,5 +14333,20 @@ mod tests {
         assert_eq!(attempts, 2);
         assert_eq!(snap.text, "recovered");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn extract_fenced_json_tool_calls_parses_known_tools_and_ignores_plain_json() {
+        let plain = "Example:\n```json\n{\"hello\":\"world\"}\n```";
+        let (p_clean, p_calls) = extract_fenced_json_tool_calls(plain);
+        assert!(p_calls.is_empty());
+        assert!(p_clean.contains("\"hello\""));
+
+        let tc = "Reading now.\n```json\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"src/main.rs\"}}\n```";
+        let (clean, calls) = extract_fenced_json_tool_calls(tc);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "read_file");
+        assert_eq!(calls[0].args["path"], "src/main.rs");
+        assert!(!clean.contains("```json"));
     }
 }
