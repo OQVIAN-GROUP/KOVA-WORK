@@ -1,0 +1,22 @@
+.agent-code-tools, .kova-tool-dialog {
+  color: var(--text-primary, #e5e7eb);
+  background: #20232b;
+  border: 1px solid #555b68;
+  border-radius: 12px;
+  padding: 20px;
+  max-height: 85vh;
+  overflow: auto;
+}
+.agent-code-tools {
+  width: min(640px, 90vw);
+  margin: 5vh 2vw 5vh auto;
+}
+.agent-code-tools::backdrop, .kova-tool-dialog::backdrop { background: #0008; }
+.agent-code-tools header, .agent-code-tools nav { display: flex; align-items: center; gap: 10px; }
+.agent-code-tools header { justify-content: space-between; }
+.agent-code-tools label { display: grid; gap: 5px; margin: 10px 0; }
+.agent-code-tools input, .agent-code-tools textarea { width: 100%; }
+.agent-code-tools button, .kova-tool-dialog button { cursor: pointer; margin: 3px; }
+.agent-code-tools button:disabled, .kova-tool-dialog button:disabled { cursor: not-allowed; }
+.agent-code-tools pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.agent-code-tools li, .kova-tool-dialog li { overflow-wrap: anywhere; }
