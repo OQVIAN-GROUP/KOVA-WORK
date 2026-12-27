@@ -3426,6 +3426,27 @@ pub(crate) fn execute_tool_with_runtime(
         "read_file" => (|| -> Result<String, String> {
             let rel = call.args.get("path").and_then(Value::as_str).unwrap_or("");
             let path = resolve_contained_path(repo_root, rel, false)?;
+            if call
+                .args
+                .get("outlineOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                let syms = crate::context::index_repo_symbols(repo_root, None, Some(rel), 120)?;
+                if syms.is_empty() {
+                    return Ok("(no symbols found in file)".into());
+                }
+                let lines: Vec<String> = syms
+                    .iter()
+                    .map(|s| format!("L{} [{}] {}", s.line, s.kind, s.signature))
+                    .collect();
+                return Ok(format!(
+                    "[Outline: {} ({} symbols)]\n{}",
+                    rel,
+                    syms.len(),
+                    lines.join("\n")
+                ));
+            }
             let mut raw = Vec::new();
             File::open(&path)
                 .map_err(|e| format!("open failed: {e}"))?
@@ -8146,6 +8167,8 @@ pub(crate) fn start_engine_run_inner(
         }
     }
     if tool_tier != ToolTier::None {
+        let profile = resolve_model_harness_profile(&provider, &model);
+        system_parts.push(format!("Model guidance: {}", profile.prompt_hint));
         let global_kova_dir = dirs::home_dir().map(|h| h.join(".kova"));
         let (user_md, project_md) =
             load_instruction_md_context(&trusted_repo, global_kova_dir.as_deref(), 6144);
@@ -9446,6 +9469,75 @@ pub(crate) fn worktree_diff_summary_inner(wt_path: &Path) -> Result<Value, Strin
 pub async fn engine_subagent_worktree_diff(worktree_path: String) -> Result<Value, String> {
     let p = PathBuf::from(worktree_path.trim());
     crate::util::run_blocking(move || worktree_diff_summary_inner(&p)).await
+}
+
+pub(crate) fn worktree_merge_back_inner(
+    repo_root: &Path,
+    branch: &str,
+    squash: bool,
+) -> Result<Value, String> {
+    let clean = branch.trim();
+    if !clean.starts_with("ox/")
+        || clean.contains("..")
+        || !clean
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'))
+    {
+        return Err("Only ox/* worktree branches can be merged".into());
+    }
+    if !repo_root.is_dir() {
+        return Err("Working directory does not exist".into());
+    }
+    let status = crate::util::no_window(Command::new("git"))
+        .args(["status", "--porcelain"])
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| format!("git status failed: {e}"))?;
+    if !status.status.success() {
+        return Err("git status failed in working directory".into());
+    }
+    if !String::from_utf8_lossy(&status.stdout).trim().is_empty() {
+        return Err(
+            "Working tree has uncommitted changes; commit or stash before merging".into(),
+        );
+    }
+    let args: Vec<&str> = if squash {
+        vec!["merge", "--squash", clean]
+    } else {
+        vec!["merge", "--no-ff", "--no-edit", clean]
+    };
+    let out = crate::util::no_window(Command::new("git"))
+        .args(&args)
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| format!("git merge failed: {e}"))?;
+    if !out.status.success() {
+        let _ = crate::util::no_window(Command::new("git"))
+            .args(["merge", "--abort"])
+            .current_dir(repo_root)
+            .output();
+        return Err(format!(
+            "Merge conflict or failure on {clean}: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(json!({
+        "merged": true,
+        "branch": clean,
+        "squash": squash,
+        "output": String::from_utf8_lossy(&out.stdout).trim(),
+    }))
+}
+
+#[tauri::command]
+pub async fn engine_subagent_worktree_merge(
+    repo_cwd: String,
+    branch: String,
+    squash: Option<bool>,
+) -> Result<Value, String> {
+    let p = PathBuf::from(repo_cwd.trim());
+    crate::util::run_blocking(move || worktree_merge_back_inner(&p, &branch, squash.unwrap_or(false)))
+        .await
 }
 
 #[tauri::command]
@@ -12836,6 +12928,64 @@ mod tests {
             .iter()
             .any(|v| v.as_str().unwrap_or("").contains("a.txt")));
         assert!(summary["diff"].as_str().unwrap_or("").contains("hello world"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_file_outline_only_returns_file_symbols() {
+        let dir = temp_repo("outline_mode");
+        fs::write(
+            dir.join("mod.rs"),
+            "pub fn alpha() {}\npub struct Beta {}\n",
+        )
+        .unwrap();
+        let out = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "ol1".into(),
+                name: "read_file".into(),
+                args: json!({ "path": "mod.rs", "outlineOnly": true }),
+            },
+        );
+        assert!(out.ok, "{}", out.output);
+        assert!(out.output.contains("[Outline:"), "{}", out.output);
+        assert!(out.output.contains("[fn]"), "{}", out.output);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn worktree_merge_back_merges_ox_branch_and_rejects_invalid_branch() {
+        let dir = temp_repo("wt_merge");
+        assert!(worktree_merge_back_inner(&dir, "main", false).is_err());
+        assert!(worktree_merge_back_inner(&dir, "-evil", false).is_err());
+
+        let git = |args: &[&str]| {
+            let out = crate::util::no_window(Command::new("git"))
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        fs::write(dir.join("base.txt"), "base\n").unwrap();
+        git(&["add", "base.txt"]);
+        git(&["commit", "-m", "init"]);
+        let default_branch = git(&["rev-parse", "--abbrev-ref", "HEAD"]);
+        git(&["checkout", "-b", "ox/task-1"]);
+        fs::write(dir.join("sub.txt"), "from subagent\n").unwrap();
+        git(&["add", "sub.txt"]);
+        git(&["commit", "-m", "subagent change"]);
+        git(&["checkout", &default_branch]);
+
+        let res = worktree_merge_back_inner(&dir, "ox/task-1", false).unwrap();
+        assert_eq!(res["merged"], true);
+        assert!(dir.join("sub.txt").is_file());
         let _ = fs::remove_dir_all(&dir);
     }
 }

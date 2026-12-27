@@ -249,6 +249,7 @@ pub fn run() {
             agent_engine::engine_subagent_worktree_start,
             agent_engine::engine_subagent_worktree_cleanup,
             agent_engine::engine_subagent_worktree_diff,
+            agent_engine::engine_subagent_worktree_merge,
             agent_engine::engine_code_symbols,
             agent_engine::engine_model_profile,
             agent_engine::engine_bg_list,

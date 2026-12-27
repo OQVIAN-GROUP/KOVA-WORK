@@ -253,3 +253,15 @@ export function getWorktreeSubagentDiff(
     worktreePath,
   });
 }
+
+export function mergeWorktreeSubagent(
+  repoCwd: string,
+  branch: string,
+  squash?: boolean,
+): Promise<{ merged: boolean; branch: string; squash: boolean; output: string }> {
+  return invoke('engine_subagent_worktree_merge', {
+    repoCwd,
+    branch,
+    squash,
+  });
+}
