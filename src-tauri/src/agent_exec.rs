@@ -185,6 +185,85 @@ fn opencode_event(line: &str) -> (Option<String>, Option<String>, Option<String>
     (text, error, session)
 }
 
+// Only assistant content belongs in the conversation; CLI diagnostics and tool events do not.
+fn subscription_event(
+    provider: &str,
+    line: &str,
+    has_text: bool,
+) -> (Option<String>, Option<String>) {
+    let Ok(event) = serde_json::from_str::<Value>(line) else {
+        return (None, None);
+    };
+    let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+    let mut text = None;
+    let mut error = None;
+    match (provider, kind) {
+        ("codex-sub", "item.completed")
+            if event.pointer("/item/type").and_then(Value::as_str) == Some("agent_message") =>
+        {
+            text = event
+                .pointer("/item/text")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
+        ("codex-sub", "turn.failed") => {
+            error = event
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
+        ("claude-sub", "assistant") => {
+            if let Some(parts) = event.pointer("/message/content").and_then(Value::as_array) {
+                let content: String = parts
+                    .iter()
+                    .filter(|part| part.get("type").and_then(Value::as_str) == Some("text"))
+                    .filter_map(|part| part.get("text").and_then(Value::as_str))
+                    .collect();
+                if !content.is_empty() {
+                    text = Some(content);
+                }
+            }
+        }
+        ("claude-sub", "result") => {
+            if event.get("is_error").and_then(Value::as_bool) == Some(true) {
+                error = Some(
+                    event
+                        .get("result")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Claude request failed")
+                        .to_owned(),
+                );
+            } else if !has_text {
+                text = event
+                    .get("result")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+            }
+        }
+        ("gemini-sub", "message")
+            if event.get("role").and_then(Value::as_str) == Some("assistant") =>
+        {
+            text = event
+                .get("content")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
+        ("gemini-sub", "result")
+            if event.get("status").and_then(Value::as_str) == Some("error") =>
+        {
+            error = Some(
+                event
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("Gemini request failed")
+                    .to_owned(),
+            );
+        }
+        _ => {}
+    }
+    (text, error)
+}
+
 fn valid_opencode_session(id: &str) -> bool {
     id.starts_with("ses_")
         && id.len() <= 96
@@ -299,7 +378,7 @@ pub fn build_cli_invocation_with_model(
     };
     match provider_id.trim().to_ascii_lowercase().as_str() {
         "claude-sub" => {
-            let mut args = vec!["-p".into()];
+            let mut args = vec!["-p".into(), "--output-format".into(), "stream-json".into(), "--verbose".into()];
             if let Some(m) = clean_model {
                 args.push("--model".into());
                 args.push(m);
@@ -311,7 +390,8 @@ pub fn build_cli_invocation_with_model(
         "codex-sub" => {
             let mut args = vec![
                 "exec".into(),
-                "-s".into(),
+                "--json".into(),
+                "--sandbox".into(),
                 "workspace-write".into(),
                 "--skip-git-repo-check".into(),
             ];
@@ -324,7 +404,7 @@ pub fn build_cli_invocation_with_model(
             Ok(("codex", args))
         }
         "gemini-sub" => {
-            let mut args = Vec::new();
+            let mut args = vec!["--output-format".into(), "stream-json".into()];
             if let Some(m) = clean_model {
                 args.push("-m".into());
                 args.push(m);
@@ -1120,10 +1200,9 @@ fn finalize_cli_run(
                 "OpenCode returned no response. Check its connection and free usage limit.".into(),
             );
         }
+    } else if buf.error.is_some() {
+        buf.status = AgentRunStatus::Failed;
     } else if code == Some(0) {
-        if buf.output.trim().is_empty() && !stderr_text.trim().is_empty() {
-            append_text_capped(buf, stderr_text.trim());
-        }
         buf.status = AgentRunStatus::Completed;
     } else {
         buf.status = AgentRunStatus::Failed;
@@ -1239,12 +1318,35 @@ fn start_cli_run(
         );
     }
 
+    let structured = matches!(
+        provider_id.as_str(),
+        "codex-sub" | "claude-sub" | "gemini-sub"
+    );
+    let cli_provider = provider_id.clone();
     let out_reader = stdout.map(|so| {
         let b = Arc::clone(&buf);
         let sig = ReaderSignal::new();
         let sig_w = Arc::clone(&sig);
         let handle = thread::spawn(move || {
             let _done = DoneGuard(sig_w);
+            if structured {
+                for line in BufReader::new(so).lines().map_while(Result::ok) {
+                    if let Ok(mut guard) = b.lock() {
+                        let (text, error) =
+                            subscription_event(&cli_provider, &line, !guard.output.is_empty());
+                        if let Some(text) = text {
+                            if !guard.output.is_empty() && cli_provider != "gemini-sub" {
+                                append_capped(&mut guard, b"\n\n");
+                            }
+                            append_capped(&mut guard, text.as_bytes());
+                        }
+                        if let Some(error) = error {
+                            guard.error = Some(error.chars().take(1000).collect());
+                        }
+                    }
+                }
+                return;
+            }
             if free_chat {
                 use std::io::BufRead;
                 for line in std::io::BufReader::new(so).lines().map_while(Result::ok) {
@@ -1316,6 +1418,13 @@ fn start_cli_run(
         join_reader_bounded(err_reader, PIPE_JOIN_TIMEOUT);
         let stderr_text = wait_stderr.lock().map(|g| g.clone()).unwrap_or_default();
         if let Ok(mut guard) = wait_buf.lock() {
+            if structured
+                && code == Some(0)
+                && guard.output.trim().is_empty()
+                && guard.error.is_none()
+            {
+                guard.error = Some("The provider returned no assistant message. Check the CLI version and sign-in.".into());
+            }
             finalize_cli_run(
                 &mut guard,
                 code,
@@ -1494,6 +1603,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn subscription_streams_only_assistant_text_and_errors() {
+        let codex = r#"{"type":"item.completed","item":{"type":"agent_message","text":"Hi!"}}"#;
+        assert_eq!(
+            subscription_event("codex-sub", codex, false).0.as_deref(),
+            Some("Hi!")
+        );
+        for line in [
+            "OpenAI Codex v0.169.0",
+            r#"{"type":"thread.started","thread_id":"private"}"#,
+            r#"{"type":"item.completed","item":{"type":"command_execution","text":"logs"}}"#,
+        ] {
+            assert_eq!(subscription_event("codex-sub", line, false), (None, None));
+        }
+        let claude = r#"{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"Hello"}]}}"#;
+        assert_eq!(
+            subscription_event("claude-sub", claude, false).0.as_deref(),
+            Some("Hello")
+        );
+        assert_eq!(
+            subscription_event("claude-sub", r#"{"type":"result","result":"Hello"}"#, true).0,
+            None
+        );
+        assert_eq!(
+            subscription_event(
+                "gemini-sub",
+                r#"{"type":"message","role":"assistant","content":"Hi","delta":true}"#,
+                false
+            )
+            .0
+            .as_deref(),
+            Some("Hi")
+        );
+        assert_eq!(
+            subscription_event(
+                "gemini-sub",
+                r#"{"type":"message","role":"user","content":"Hi"}"#,
+                false
+            )
+            .0,
+            None
+        );
+        assert_eq!(
+            subscription_event(
+                "codex-sub",
+                r#"{"type":"turn.failed","error":{"message":"Unavailable"}}"#,
+                false
+            )
+            .1
+            .as_deref(),
+            Some("Unavailable")
+        );
+    }
+
+    #[test]
     fn opencode_json_stream_preserves_text_session_and_quota_errors() {
         let (text, error, session) =
             opencode_event(r#"{"type":"text","sessionID":"ses_abc123","part":{"text":"Hello"}}"#);
@@ -1584,14 +1747,34 @@ mod tests {
     fn allowlists_subscription_providers_and_rejects_empty_or_oversized() {
         let (bin, args) = build_cli_invocation("claude-sub", "fix bug").unwrap();
         assert_eq!(bin, "claude");
-        assert_eq!(args, vec!["-p", "--", "fix bug"]);
+        assert_eq!(
+            args,
+            vec![
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--",
+                "fix bug"
+            ]
+        );
         let (_, dash_args) = build_cli_invocation("claude-sub", "- bullet prompt").unwrap();
-        assert_eq!(dash_args, vec!["-p", "--", "- bullet prompt"]);
+        assert_eq!(
+            dash_args,
+            vec![
+                "-p",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--",
+                "- bullet prompt"
+            ]
+        );
         assert!(build_cli_invocation("codex-sub", "hi").is_ok());
         let (codex_bin, codex_args) = build_cli_invocation("codex-sub", "hi").unwrap();
         assert_eq!(codex_bin, "codex");
-        assert!(codex_args.contains(&"-s".to_string()));
-        assert!(codex_args.contains(&"workspace-write".to_string()));
+        assert!(codex_args.windows(2).any(|a| a == ["--sandbox", "workspace-write"]));
+        assert!(!codex_args.contains(&"--full-auto".to_string()));
         assert!(codex_args.contains(&"--skip-git-repo-check".to_string()));
         assert!(build_cli_invocation("gemini-sub", "hi").is_ok());
         assert!(build_cli_invocation("opencode-sub", "hi").is_ok());
@@ -2097,7 +2280,7 @@ mod tests {
         };
         finalize_cli_run(&mut fallback_buf, Some(0), false, false, "Only stderr");
         assert_eq!(fallback_buf.status, AgentRunStatus::Completed);
-        assert_eq!(fallback_buf.output, "Only stderr");
+        assert!(fallback_buf.output.is_empty());
 
         let mut fail_buf = RunBuffer {
             cli_session: None,

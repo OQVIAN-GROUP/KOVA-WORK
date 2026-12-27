@@ -1,3 +1,5 @@
+import { isCliProviderId, isOpenCodeFreeModel } from './lastModel.ts';
+
 export type DiffLine = { kind: 'add' | 'del' | 'meta' | 'ctx'; text: string };
 
 export function parseDiffLines(
@@ -115,6 +117,23 @@ export function detectRunTarget(prompt: string): AutoRunTarget {
     return { mode: 'cli', providerId: PROVIDER_MAP[named] };
   }
   return { mode: 'cli' };
+}
+
+/** Subscription selections must run through their signed-in CLI, including restored model pairs. */
+export function resolveRunTarget(prompt: string, runMode: 'engine' | 'cli', providerId: string, engineProvider: string, model: string) {
+  const target = detectRunTarget(prompt);
+  const freeChat = runMode === 'engine' && isOpenCodeFreeModel(engineProvider, model);
+  const subscription = isCliProviderId(engineProvider) ? engineProvider : undefined;
+  const mode = runMode === 'cli' || freeChat || subscription ? 'cli' : target.mode;
+  const cliProvider = freeChat ? 'opencode-sub'
+    : target.mode === 'cli' && target.providerId ? target.providerId
+      : runMode === 'cli' ? providerId : subscription ?? providerId;
+  return {
+    mode,
+    cliProvider,
+    cliModel: freeChat || (mode === 'cli' && cliProvider === engineProvider) ? model || null : null,
+    freeChat,
+  };
 }
 
 function parseSemver(raw: string): [number, number, number] | null {
