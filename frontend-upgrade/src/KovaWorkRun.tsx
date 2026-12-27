@@ -1,3 +1,4 @@
+import CheckpointRestoreDialog from './CheckpointRestoreDialog';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -310,6 +311,7 @@ export default function KovaWorkRun({
   const engineModel = controlledModel ?? internalModel;
   const [undoTurnId, setUndoTurnId] = useState<string | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
+  const [undoPreview, setUndoPreview] = useState<{ id: string; repoCwd: string } | null>(null);
   const [queuedPrompts, setQueuedPrompts] = useState<string[]>([]);
   const [activeRun, setActiveRun] = useState<ActiveRun | null>(null);
   const activeRunRef = useRef<ActiveRun | null>(null);
@@ -1139,14 +1141,26 @@ export default function KovaWorkRun({
         emitToast({ category: 'question_permission', title: 'No checkpoint found', body: 'No git checkpoint available to restore.' });
         return;
       }
-      await invoke('checkpoint_restore', { id: latest.id, repoCwd: repoCwd.trim() });
-      setUndoTurnId(null);
-      emitToast({ category: 'question_permission', title: 'Reverted edits', body: `Restored checkpoint ${latest.id}` });
+      setUndoPreview({ id: latest.id, repoCwd: repoCwd.trim() });
     } catch (reason) {
       emitToast({ category: 'question_permission', title: 'Undo failed', body: String(reason) });
     } finally {
       setUndoBusy(false);
     }
+  }
+
+  async function confirmUndoCheckpoint() {
+    if (!undoPreview || undoBusy) return;
+    const target = undoPreview;
+    setUndoPreview(null);
+    setUndoBusy(true);
+    try {
+      await invoke('checkpoint_restore', target);
+      setUndoTurnId(null);
+      emitToast({ category: 'question_permission', title: 'Reverted edits', body: `Restored checkpoint ${target.id}` });
+    } catch (reason) {
+      emitToast({ category: 'question_permission', title: 'Undo failed', body: String(reason) });
+    } finally { setUndoBusy(false); }
   }
 
   function approvePlanAndRun(nextMode: 'accept_edits' | 'bypass') {
@@ -1922,6 +1936,8 @@ export default function KovaWorkRun({
           ↓ Latest
         </button>
       )}
+      {undoPreview && <CheckpointRestoreDialog id={undoPreview.id} repoCwd={undoPreview.repoCwd}
+        onCancel={() => setUndoPreview(null)} onConfirm={() => void confirmUndoCheckpoint()} />}
     </section>
   );
 }

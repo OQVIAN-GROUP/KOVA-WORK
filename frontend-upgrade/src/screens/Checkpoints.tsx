@@ -1,3 +1,4 @@
+import CheckpointRestoreDialog from '../CheckpointRestoreDialog';
 import { useState, type FormEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { CHECKPOINT_LIST_LIMIT, capList, parseCheckpointList } from '../stressLimits';
@@ -45,20 +46,21 @@ export default function Checkpoints() {
   const available = isTauri();
   const repoCwd = path.trim();
   async function run(action: 'list' | 'save' | 'restore', id?: string) {
-    if (!available || !repoCwd || busy || pruning) return;
+    if (!available || !(action === 'restore' ? loadedPath : repoCwd) || busy || pruning) return;
     setBusy(true);
     setMessage('');
     setFailed(false);
     let completed = false;
     try {
       if (action === 'save') await invoke('checkpoint_save', { repoCwd, label: label.trim() || null });
-      if (action === 'restore') await invoke('checkpoint_restore', { repoCwd, id });
+      if (action === 'restore') await invoke('checkpoint_restore', { repoCwd: loadedPath, id });
       completed = action !== 'list';
-      const raw = await invoke<unknown>('checkpoint_list', { repoCwd });
+      const target = action === 'restore' ? loadedPath : repoCwd;
+      const raw = await invoke<unknown>('checkpoint_list', { repoCwd: target });
       const bounded = capList(parseCheckpointList(raw), CHECKPOINT_LIST_LIMIT);
       setItems(bounded.items as Checkpoint[]);
       setTotal(bounded.total);
-      setLoadedPath(repoCwd);
+      setLoadedPath(target);
       setMessage(action === 'save' ? 'Checkpoint saved.' : action === 'restore' ? 'Checkpoint files applied. Review the working tree and staging area.' : 'Checkpoints loaded.');
     } catch (error) {
       setFailed(true);
@@ -305,17 +307,7 @@ export default function Checkpoints() {
           <ol>{replay.events.map((event, index) => <li key={index}><pre>{formatReplayEvent(event)}</pre></li>)}</ol></>
         : <p className="settings-state">No replay events recorded yet.</p>)}
     </section>
-    {confirmId && (
-      <div className="settings-dialog" role="dialog" aria-modal="true" aria-labelledby="checkpoint-restore-title">
-        <div className="settings-dialog-card">
-          <h2 id="checkpoint-restore-title">Restore checkpoint?</h2>
-          <p>Restore checkpoint {confirmId} in {repoCwd}. This resets the index to the snapshot, removes tracked files added since the snapshot, and aborts if untracked or ignored files would collide. HEAD is left intact. Review the working tree afterwards.</p>
-          <div className="settings-form">
-            <button type="button" disabled={busy} onClick={cancelRestore}>Cancel</button>
-            <button className="settings-primary" type="button" disabled={busy} onClick={() => void confirmRestore()}>Restore</button>
-          </div>
-        </div>
-      </div>
-    )}
+    {confirmId && <CheckpointRestoreDialog key={confirmId} id={confirmId} repoCwd={loadedPath}
+      onCancel={cancelRestore} onConfirm={() => void confirmRestore()} />}
   </main>;
 }

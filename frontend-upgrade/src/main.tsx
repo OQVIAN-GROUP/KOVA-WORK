@@ -1012,6 +1012,9 @@ function App() {
     <main className="agent-home chat-home" hidden={section !== 'KOVA Agent'}>
       {section === 'KOVA Agent' && <KovaStatusPanel
         workspace={workspace}
+        workspaceId={workspaceId ?? workspace}
+        engineProvider={homeEngineProviderId}
+        engineModel={homeEngineModel}
         draft={homeDraft}
         modelName={homeModel}
         runMode={homeRunMode}

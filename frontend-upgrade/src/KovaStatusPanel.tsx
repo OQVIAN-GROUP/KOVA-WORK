@@ -1,3 +1,4 @@
+import AgentCodeTools from './AgentCodeTools';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { Icon } from './screens/work-icons';
@@ -97,6 +98,9 @@ function UsageRing({ pct, tone }: { pct: number; tone: 'ok' | 'warn' | 'danger' 
 
 export default function KovaStatusPanel({
   workspace,
+  engineProvider,
+  engineModel,
+  workspaceId,
   draft,
   modelName,
   runMode = 'engine',
@@ -113,6 +117,9 @@ export default function KovaStatusPanel({
   onOpenMemory,
 }: {
   workspace: 'company' | 'personal';
+  engineProvider: string;
+  engineModel: string;
+  workspaceId: string;
   draft: string;
   modelName: string;
   runMode?: 'engine' | 'cli';
@@ -129,6 +136,7 @@ export default function KovaStatusPanel({
   onOpenMemory?: () => void;
 }) {
   const available = isTauri();
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [popover, setPopover] = useState<'none' | 'context' | 'mcp'>('none');
   const open = popover === 'context';
   const mcpOpen = popover === 'mcp';
@@ -819,6 +827,13 @@ export default function KovaStatusPanel({
               </div>
             )}
           </div>
+
+          <div className="ksp-group">
+            <button type="button" className="ksp-group-head" disabled={!available || !trustedRoot}
+              onClick={() => setToolsOpen(true)}>Repository tools</button>
+          </div>
+          {toolsOpen && <AgentCodeTools repoCwd={trustedRoot} workspaceId={workspaceId}
+            provider={engineProvider} model={engineModel} onClose={() => setToolsOpen(false)} />}
 
           {/* Working folder section */}
           <div className="ksp-group" data-open={sectionsOpen.folder ? 'true' : 'false'}>
