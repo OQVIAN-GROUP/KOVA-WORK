@@ -7710,6 +7710,8 @@ where
     let mut final_text = String::new();
     let mut total_in = 0u64;
     let mut total_out = 0u64;
+    let mut total_cache_read = 0u64;
+    let mut total_cache_creation = 0u64;
     let mut completed_turns = 0;
     let mut limit_reason = "KOVA paused after reaching its run limit.".to_string();
     let mut consecutive_search_fails: usize = 0;
@@ -7804,8 +7806,8 @@ where
                     input_tokens: total_in,
                     output_tokens: total_out,
                     total_tokens: total_in.saturating_add(total_out),
-                    cache_read_tokens: 0,
-                    cache_creation_tokens: 0,
+                    cache_read_tokens: total_cache_read,
+                    cache_creation_tokens: total_cache_creation,
                 },
                 pending_approval: None,
                 pending_question: None,
@@ -7892,6 +7894,8 @@ where
         completed_turns = turn;
         total_in = total_in.saturating_add(resp.input_tokens);
         total_out = total_out.saturating_add(resp.output_tokens);
+        total_cache_read = total_cache_read.saturating_add(resp.cache_read_tokens);
+        total_cache_creation = total_cache_creation.saturating_add(resp.cache_creation_tokens);
         if !resp.text.is_empty() {
             final_text = resp.text.clone();
         }
@@ -7939,8 +7943,8 @@ where
                     input_tokens: total_in,
                     output_tokens: total_out,
                     total_tokens: total_in.saturating_add(total_out),
-                    cache_read_tokens: 0,
-                    cache_creation_tokens: 0,
+                    cache_read_tokens: total_cache_read,
+                    cache_creation_tokens: total_cache_creation,
                 },
                 pending_approval: None,
                 pending_question: None,
@@ -8018,8 +8022,8 @@ where
                     input_tokens: total_in,
                     output_tokens: total_out,
                     total_tokens: total_in.saturating_add(total_out),
-                    cache_read_tokens: 0,
-                    cache_creation_tokens: 0,
+                    cache_read_tokens: total_cache_read,
+                    cache_creation_tokens: total_cache_creation,
                 },
                 pending_approval: None,
                 pending_question: None,
@@ -8120,8 +8124,8 @@ where
                         input_tokens: total_in,
                         output_tokens: total_out,
                         total_tokens: total_in.saturating_add(total_out),
-                        cache_read_tokens: 0,
-                        cache_creation_tokens: 0,
+                        cache_read_tokens: total_cache_read,
+                        cache_creation_tokens: total_cache_creation,
                     },
                     pending_approval: None,
                 pending_question: None,
@@ -8601,8 +8605,8 @@ where
             input_tokens: total_in,
             output_tokens: total_out,
             total_tokens: total_in.saturating_add(total_out),
-            cache_read_tokens: 0,
-            cache_creation_tokens: 0,
+            cache_read_tokens: total_cache_read,
+            cache_creation_tokens: total_cache_creation,
         },
         pending_approval: None,
         pending_question: None,
