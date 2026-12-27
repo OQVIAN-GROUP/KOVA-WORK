@@ -598,6 +598,32 @@
   white-space: pre-wrap;
 }
 
+.kova-steered-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 8px;
+}
+
+.kova-steered-chip {
+  max-width: 100%;
+  box-sizing: border-box;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.kova-steered-chip strong {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 /* Inline edit user prompt */
 .kova-inline-edit {
   width: min(100%, 620px);
@@ -888,6 +914,30 @@
   font-weight: 600;
 }
 
+/* Update banner — flat matte Bento card */
+.kova-update-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin: 0 0 8px;
+  padding: 8px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.kova-update-banner__actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
 /* Issue #260 — direct HTTPS API completion stream panel */
 .composer-run {
   margin-top: 12px;
@@ -1013,19 +1063,26 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+  width: 100%;
   max-width: 540px;
+  box-sizing: border-box;
   margin: 0 auto 12px;
   padding: 13px 15px;
-  border-radius: 12px;
-  background: var(--sp-card-bg, var(--surface));
+  border-radius: var(--radius-md);
+  background: var(--surface);
   border: 1px solid var(--line);
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
+}
+
+.kova-trust-card.kova-plan-approval {
+  margin-top: 10px;
 }
 
 .kova-trust-title {
   font-size: 13px;
   font-weight: 600;
   color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 .kova-trust-desc {
@@ -1033,19 +1090,35 @@
   font-size: 11.5px;
   line-height: 1.45;
   color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.kova-trust-preview {
+  max-height: 110px;
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--soft);
 }
 
 .kova-trust-input {
   width: 100%;
+  min-width: 0;
   box-sizing: border-box;
   padding: 7px 10px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   border: 1px solid var(--line-strong);
   background: var(--bg);
   color: var(--text);
   font-family: var(--font-mono);
   font-size: 11.5px;
   outline: none;
+}
+
+.kova-trust-input--grow {
+  flex: 1 1 160px;
+  width: auto;
 }
 
 .kova-trust-input:focus {
@@ -1055,39 +1128,82 @@
 .kova-trust-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.kova-trust-actions--wrap {
+  flex-wrap: wrap;
+}
+
+.kova-trust-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kova-trust-row .kova-trust-input:not(.kova-trust-input--grow) {
+  flex: 1 1 160px;
+  width: auto;
 }
 
 .kova-trust-btn,
 .kova-trust-btn-primary {
   appearance: none;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   padding: 6px 12px;
   font: inherit;
   font-size: 11.5px;
   font-weight: 550;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .kova-trust-btn-primary {
-  border: 1px solid #d97757;
-  background: #d97757;
-  color: #fffdfb;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 
 .kova-trust-btn-primary:hover:not(:disabled) {
-  background: #c86450;
-  border-color: #c86450;
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+
+.kova-trust-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
 }
 
 .kova-trust-btn {
   border: 1px solid var(--line);
-  background: transparent;
+  background: var(--surface);
   color: var(--text);
 }
 
 .kova-trust-btn:hover:not(:disabled) {
   background: var(--hover);
+}
+
+.kova-trust-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.kova-trust-btn:focus-visible,
+.kova-trust-btn-primary:focus-visible,
+.kova-update-banner .kova-run-link:focus-visible,
+.kova-context-meter .kova-run-link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 480px) {
+  .kova-trust-card {
+    padding: 12px;
+  }
 }
 
 /* Quiet ChatGPT-style generation speed readout inline right of message actions */

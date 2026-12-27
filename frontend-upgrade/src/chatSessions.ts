@@ -5,6 +5,7 @@ export interface ChatSessionItem {
   title: string;
   draft: string;
   createdAt: number;
+  engineSessionId?: string;
 }
 
 export const MAX_CHAT_SESSIONS = 20;
@@ -42,7 +43,11 @@ function isValidSession(value: unknown): value is ChatSessionItem {
     typeof item.draft === 'string' &&
     item.draft.length <= MAX_DRAFT_LENGTH &&
     typeof item.createdAt === 'number' &&
-    Number.isFinite(item.createdAt)
+    Number.isFinite(item.createdAt) &&
+    (item.engineSessionId === undefined ||
+      (typeof item.engineSessionId === 'string' &&
+        item.engineSessionId.length > 0 &&
+        item.engineSessionId.length <= 160))
   );
 }
 

@@ -65,12 +65,55 @@ fn git_diff_summary_blocking(cwd: Option<String>) -> Result<GitDiffSummary, Stri
     };
 
     let diff_out = no_window(Command::new("git"))
-        .args(["diff", "--no-color"])
+        .args(["diff", "HEAD", "--no-color", "--"])
         .current_dir(&dir)
         .output()
         .map_err(|e| format!("git diff failed: {e}"))?;
 
-    let raw_diff = String::from_utf8_lossy(&diff_out.stdout);
+    let mut raw_diff = if diff_out.status.success() {
+        String::from_utf8_lossy(&diff_out.stdout).to_string()
+    } else {
+        let fallback = no_window(Command::new("git"))
+            .args(["diff", "--no-color", "--"])
+            .current_dir(&dir)
+            .output()
+            .map_err(|e| format!("git diff failed: {e}"))?;
+        if !fallback.status.success() {
+            return Ok(GitDiffSummary {
+                ok: false,
+                cwd: dir.to_string_lossy().to_string(),
+                status: String::from_utf8_lossy(&fallback.stderr).trim().to_string(),
+                diff: String::new(),
+                truncated: false,
+            });
+        }
+        String::from_utf8_lossy(&fallback.stdout).to_string()
+    };
+
+    let untracked_out = no_window(Command::new("git"))
+        .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+        .current_dir(&dir)
+        .output()
+        .map_err(|e| format!("git status failed: {e}"))?;
+    if untracked_out.status.success() {
+        for record in untracked_out.stdout.split(|byte| *byte == 0) {
+            if record.len() < 4 || &record[..2] != b"??" {
+                continue;
+            }
+            let relative = String::from_utf8_lossy(&record[3..]).replace('\\', "/");
+            if relative.is_empty() {
+                continue;
+            }
+            if let Some(pseudo) = untracked_file_diff(&dir, &relative) {
+                if !raw_diff.is_empty() && !raw_diff.ends_with('\n') {
+                    raw_diff.push('\n');
+                }
+                raw_diff.push_str(&pseudo);
+                raw_diff.push('\n');
+            }
+        }
+    }
+
     let truncated = raw_diff.len() > MAX_DIFF_BYTES;
     let diff = if truncated {
         raw_diff.chars().take(MAX_DIFF_BYTES).collect()
@@ -85,6 +128,41 @@ fn git_diff_summary_blocking(cwd: Option<String>) -> Result<GitDiffSummary, Stri
         diff,
         truncated,
     })
+}
+
+fn untracked_file_diff(dir: &Path, relative: &str) -> Option<String> {
+    let path = dir.join(relative);
+    let bytes = std::fs::read(&path).ok()?;
+    if bytes.contains(&0) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
+    let lines: Vec<&str> = text.split('\n').collect();
+    let line_count = if text.is_empty() {
+        0
+    } else if text.ends_with('\n') {
+        lines.len().saturating_sub(1)
+    } else {
+        lines.len()
+    };
+
+    let mut diff = format!(
+        "diff --git a/{0} b/{0}\nnew file mode 100644\n--- /dev/null\n+++ b/{0}\n",
+        relative
+    );
+    if line_count > 0 {
+        diff.push_str(&format!("@@ -0,0 +1,{} @@\n", line_count));
+        let content_lines: Vec<&str> = text.split('\n').collect();
+        for (index, line) in content_lines.iter().enumerate() {
+            if index + 1 == content_lines.len() && text.ends_with('\n') {
+                break;
+            }
+            diff.push('+');
+            diff.push_str(line);
+            diff.push('\n');
+        }
+    }
+    Some(diff)
 }
 
 /// Reads scheduled routines from `<hive>/routines.json`.
@@ -176,4 +254,68 @@ pub fn replay_append(event: Value) -> Result<Value, String> {
     }
     write_json_atomic(&path, &doc, MAX_JSON_BYTES)?;
     Ok(doc)
+}
+
+#[cfg(test)]
+mod git_diff_summary_tests {
+    use super::git_diff_summary_blocking;
+    use std::fs;
+    use std::process::Command;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_repo(name: &str) -> std::path::PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("kova-{name}-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {:?} failed: {}", args, String::from_utf8_lossy(&output.stderr));
+    }
+
+    #[test]
+    fn git_diff_summary_includes_untracked_text_files() {
+        let dir = temp_repo("diff-untracked");
+        git(&dir, &["init"]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["config", "user.name", "KOVA Test"]);
+        fs::write(dir.join("tracked.txt"), "before\n").unwrap();
+        git(&dir, &["add", "tracked.txt"]);
+        git(&dir, &["commit", "-m", "initial"]);
+        fs::write(dir.join("tracked.txt"), "after\n").unwrap();
+        fs::write(dir.join("new-file.txt"), "hello\nworld\n").unwrap();
+
+        let summary = git_diff_summary_blocking(Some(dir.to_string_lossy().to_string())).unwrap();
+        assert!(summary.ok);
+        assert!(summary.diff.contains("diff --git a/tracked.txt b/tracked.txt"));
+        assert!(summary.diff.contains("diff --git a/new-file.txt b/new-file.txt"));
+        assert!(summary.diff.contains("+hello"));
+        assert!(summary.diff.contains("+world"));
+        assert!(summary.status.contains("tracked.txt"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn git_diff_summary_skips_binary_untracked_files() {
+        let dir = temp_repo("diff-binary");
+        git(&dir, &["init"]);
+        fs::write(dir.join("image.bin"), [0, 1, 2, 3]).unwrap();
+
+        let summary = git_diff_summary_blocking(Some(dir.to_string_lossy().to_string())).unwrap();
+        assert!(summary.ok);
+        assert!(!summary.diff.contains("image.bin"));
+        assert!(summary.status.contains("?? image.bin"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
 }
