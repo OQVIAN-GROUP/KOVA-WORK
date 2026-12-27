@@ -186,6 +186,7 @@ function App() {
   ));
   const [homePermissionMode,setHomePermissionMode] = useState<'plan'|'manual'|'ask'|'accept_edits'|'bypass'>('ask');
   const [homeSessionUsage,setHomeSessionUsage] = useState<{ used: number; max: number }>({ used: 0, max: 250_000 });
+  const [homeExportSignal,setHomeExportSignal] = useState(0);
   const [availableUpdate,setAvailableUpdate] = useState<{ version: string; url: string } | null>(null);
   const [updateDismissed,setUpdateDismissed] = useState(false);
 
@@ -878,6 +879,7 @@ function App() {
           onActiveChange={setHomeHasTurns}
           stopSignal={homeStopSignal}
           compactSignal={homeCompactSignal}
+          exportSignal={homeExportSignal}
           onKitsExtracted={capabilities.kits ? upsertKits : undefined}
           kitsEnabled={capabilities.kits}
           onOpenKit={kit => {
@@ -940,6 +942,7 @@ function App() {
             setSessionResetTick(t => t + 1);
           }}
           onCompactSession={() => setHomeCompactSignal(s => s + 1)}
+          onExportSession={() => setHomeExportSignal(s => s + 1)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
           onOpenConnect={q => { setConnectQuery(q ?? ''); setConnectOpen(true); }}

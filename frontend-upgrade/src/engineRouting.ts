@@ -183,3 +183,57 @@ export function formatContextMeter(
     warn: pct >= 75,
   };
 }
+
+export function describeLiveActivity(
+  toolCalls?: ReadonlyArray<{ name: string; summary?: string; running?: boolean }>,
+  thinking?: string,
+): string | undefined {
+  const active = toolCalls?.find(tc => tc.running);
+  if (active) {
+    const labels: Record<string, string> = {
+      read_file: 'Reading',
+      write_file: 'Writing',
+      edit_file: 'Editing',
+      apply_patch: 'Editing',
+      run_command: 'Running',
+      start_preview: 'Starting preview',
+      web_search: 'Searching',
+      web_fetch: 'Fetching',
+      list_dir: 'Listing',
+      search_text: 'Searching',
+    };
+    const verb = labels[active.name] ?? active.name.replaceAll('_', ' ');
+    const summary = (active.summary ?? '').trim();
+    const combined = summary && summary !== active.name ? `${verb} ${summary}` : verb;
+    return combined.length > 60 ? `${combined.slice(0, 57)}…` : combined;
+  }
+  if (thinking) {
+    const lines = thinking.split('\n').map(l => l.trim()).filter(Boolean);
+    const prep = [...lines].reverse().find(l => l.startsWith('Preparing '));
+    if (prep) return prep.length > 60 ? `${prep.slice(0, 57)}…` : prep;
+  }
+  return undefined;
+}
+
+export function formatConversationMarkdown(
+  title: string,
+  turns: ReadonlyArray<{
+    prompt: string;
+    output: string;
+    toolCalls?: ReadonlyArray<{ name: string; summary?: string; ok?: boolean }>;
+  }>,
+): string {
+  const header = `# ${(title || 'KOVA Session').trim()}`;
+  const sections = turns.map(t => {
+    const parts = [`## User\n\n${t.prompt.trim()}`];
+    if (t.toolCalls && t.toolCalls.length > 0) {
+      const tools = t.toolCalls.map(tc => `${tc.name}${tc.ok === false ? ' (failed)' : ''}`).join(', ');
+      parts.push(`- Tools: ${tools}`);
+    }
+    if (t.output.trim()) {
+      parts.push(`## Assistant\n\n${t.output.trim()}`);
+    }
+    return parts.join('\n\n');
+  });
+  return [header, ...sections].join('\n\n---\n\n');
+}

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { buildResumePrompt, detectRunTarget, engineSnapshotKey, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
+import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, formatConversationMarkdown, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
 import { runPollDelay } from './agentRun';
 import { isOpenCodeFreeModel } from './lastModel';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
@@ -239,6 +239,7 @@ export default function KovaWorkRun({
   onPermissionModeChange,
   onOpenChanges,
   onUsageChange,
+  exportSignal,
   engineProviderId: controlledProviderId,
   engineModel: controlledModel,
   engineEffort,
@@ -266,6 +267,7 @@ export default function KovaWorkRun({
   onPermissionModeChange?: (mode: PermissionMode) => void;
   onOpenChanges?: () => void;
   onUsageChange?: (used: number, max: number) => void;
+  exportSignal?: number;
   engineProviderId?: string;
   engineModel?: string;
   engineEffort?: string;
@@ -1216,6 +1218,51 @@ export default function KovaWorkRun({
   }, [turns, onUsageChange]);
 
   useEffect(() => {
+    if (!exportSignal || turns.length === 0) return;
+    const md = formatConversationMarkdown(chatSessionTitle || 'KOVA Session', turns);
+    void navigator.clipboard?.writeText(md).catch(() => {});
+    emitToast({
+      category: 'question_permission',
+      title: 'Copied conversation',
+      body: `${turns.length} turn(s) copied as Markdown`,
+    });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [exportSignal]);
+
+  useEffect(() => {
+    if (!pendingApproval && !pendingQuestion) return;
+    const onKey = (e: KeyboardEvent) => {
+      const el = document.activeElement as HTMLElement | null;
+      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+      if (pendingApproval) {
+        const k = e.key.toLowerCase();
+        if (k === 'y' || e.key === 'Enter') {
+          e.preventDefault();
+          void respondApproval('approve');
+        } else if (k === 'a' && pendingApproval.allowAcceptEdits) {
+          e.preventDefault();
+          void respondApproval('accept_edits');
+        } else if (k === 'n' || e.key === 'Escape') {
+          e.preventDefault();
+          void respondApproval('deny');
+        }
+        return;
+      }
+      if (pendingQuestion && e.key >= '1' && e.key <= '5') {
+        const idx = Number(e.key) - 1;
+        const opt = pendingQuestion.options[idx];
+        if (opt) {
+          e.preventDefault();
+          void respondQuestion(opt);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingApproval, pendingQuestion]);
+
+  useEffect(() => {
     if (!hasContent || !runScrollRef.current || !nearBottomRef.current) return;
     runScrollRef.current.scrollTop = runScrollRef.current.scrollHeight;
   }, [hasContent, turns]);
@@ -1232,15 +1279,15 @@ export default function KovaWorkRun({
           <pre className="kova-run-log" style={{ maxHeight: 110, margin: 0 }}>{pendingApproval.argsPreview}</pre>
           <div className="kova-trust-actions">
             <button type="button" className="kova-trust-btn-primary" onClick={() => void respondApproval('approve')}>
-              Approve
+              Approve (Y)
             </button>
             {pendingApproval.allowAcceptEdits && (
               <button type="button" className="kova-trust-btn" onClick={() => void respondApproval('accept_edits')}>
-                Accept edits
+                Accept edits (A)
               </button>
             )}
             <button type="button" className="kova-trust-btn" onClick={() => void respondApproval('deny')}>
-              Deny
+              Deny (N)
             </button>
           </div>
         </div>
@@ -1251,14 +1298,14 @@ export default function KovaWorkRun({
           <strong className="kova-trust-title">{pendingQuestion.question}</strong>
           {pendingQuestion.options.length > 0 && (
             <div className="kova-trust-actions" style={{ flexWrap: 'wrap' }}>
-              {pendingQuestion.options.map(opt => (
+              {pendingQuestion.options.map((opt, oi) => (
                 <button
                   key={opt}
                   type="button"
                   className="kova-trust-btn"
                   onClick={() => void respondQuestion(opt)}
                 >
-                  {opt}
+                  {oi + 1}. {opt}
                 </button>
               ))}
             </div>
@@ -1548,7 +1595,8 @@ export default function KovaWorkRun({
                             activity={(() => {
                               const current = turn.toolCalls?.find(tc => tc.running);
                               const query = current?.name === 'run_command' ? searchActivity(current.summary) : null;
-                              return query ? `Searching ${query}` : undefined;
+                              if (query) return `Searching ${query}`;
+                              return describeLiveActivity(turn.toolCalls, turn.thinking);
                             })()}
                             label={turn.toolCalls && turn.toolCalls.length > 0
                               ? turn.toolCalls[turn.toolCalls.length - 1].name

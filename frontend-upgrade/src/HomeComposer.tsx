@@ -69,7 +69,7 @@ type SlashAction =
   | { kind: 'nav'; page: string; description: string }
   | { kind: 'workbench'; tab: WorkbenchTab; description: string }
   | { kind: 'mode'; mode: PermissionOptionId; description: string }
-  | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'compact' | 'help' | 'search' | 'connect'; description: string };
+  | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'compact' | 'export' | 'help' | 'search' | 'connect'; description: string };
 
 const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
   // Right workbench tools
@@ -88,6 +88,7 @@ const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
   { cmd: '/new', target: { kind: 'action', id: 'new', description: 'Start a new session' } },
   { cmd: '/clear', target: { kind: 'action', id: 'clear', description: 'Clear the current draft & turns' } },
   { cmd: '/compact', target: { kind: 'action', id: 'compact', description: 'Summarize older turns to keep thread snappy' } },
+  { cmd: '/export', target: { kind: 'action', id: 'export', description: 'Copy this conversation as Markdown' } },
   { cmd: '/search', target: { kind: 'action', id: 'search', description: 'Open command palette (Ctrl K)' } },
   { cmd: '/help', target: { kind: 'action', id: 'help', description: 'Show keyboard shortcuts' } },
   { cmd: '/hidebot', target: { kind: 'action', id: 'hidebot', description: 'Hide the floating agent bot' } },
@@ -213,6 +214,7 @@ export default function HomeComposer({
   onNewSession,
   onClearSession,
   onCompactSession,
+  onExportSession,
   onOpenShortcuts,
   onOpenPalette,
   onOpenConnect,
@@ -241,6 +243,7 @@ export default function HomeComposer({
   onNewSession?: () => void;
   onClearSession?: () => void;
   onCompactSession?: () => void;
+  onExportSession?: () => void;
   onOpenShortcuts?: () => void;
   onOpenPalette?: () => void;
   onOpenConnect?: (initialQuery?: string) => void;
@@ -752,6 +755,8 @@ export default function HomeComposer({
       onClearSession?.();
     } else if (target.id === 'compact') {
       onCompactSession?.();
+    } else if (target.id === 'export') {
+      onExportSession?.();
     } else if (target.id === 'help') {
       onOpenShortcuts?.();
     } else if (target.id === 'search') {

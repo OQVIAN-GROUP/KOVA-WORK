@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildResumePrompt, detectRunTarget, engineSnapshotKey, extractReleaseUpdate, formatContextMeter, isNewerSemver, nextPermissionMode, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession } from '../src/engineRouting.ts';
+import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractReleaseUpdate, formatContextMeter, formatConversationMarkdown, isNewerSemver, nextPermissionMode, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession } from '../src/engineRouting.ts';
 
 test('parseDiffLines classifies diff prefixes and enforces maxLines', () => {
   const sample = ['--- a/x.ts', '+++ b/x.ts', '@@ -1,2 +1,2 @@', ' keep', '-old', '+new', '+extra'].join('\n');
@@ -123,4 +123,26 @@ test('formatContextMeter formats compact label and warns at 75%', () => {
   assert.deepEqual(formatContextMeter(14_200, 250_000), { label: '14.2k / 250k · 6%', pct: 6, warn: false });
   assert.deepEqual(formatContextMeter(200_000, 250_000), { label: '200k / 250k · 80%', pct: 80, warn: true });
   assert.deepEqual(formatContextMeter(0, 250_000), { label: '0 / 250k · 0%', pct: 0, warn: false });
+});
+
+test('describeLiveActivity shows running tool or Preparing line', () => {
+  assert.equal(
+    describeLiveActivity([{ name: 'write_file', summary: 'index.html', running: true }], ''),
+    'Writing index.html',
+  );
+  assert.equal(
+    describeLiveActivity([], 'thinking...\nPreparing edit_file…\n'),
+    'Preparing edit_file…',
+  );
+  assert.equal(describeLiveActivity([], ''), undefined);
+});
+
+test('formatConversationMarkdown exports clean markdown thread', () => {
+  const md = formatConversationMarkdown('Demo', [
+    { prompt: 'hi', output: 'hello', toolCalls: [{ name: 'read_file', ok: true }] },
+  ]);
+  assert.ok(md.startsWith('# Demo'));
+  assert.ok(md.includes('## User\n\nhi'));
+  assert.ok(md.includes('- Tools: read_file'));
+  assert.ok(md.includes('## Assistant\n\nhello'));
 });
