@@ -896,9 +896,20 @@ fn is_simple_greeting(prompt: &str) -> bool {
             | "good morning"
             | "good afternoon"
             | "good evening"
+            | "good night"
             | "hi kova"
             | "hey kova"
             | "hello kova"
+            | "how are you"
+            | "how are u"
+            | "how r u"
+            | "how's it going"
+            | "whats up"
+            | "what's up"
+            | "sup"
+            | "yo"
+            | "thanks"
+            | "thank you"
     )
 }
 
@@ -8711,7 +8722,7 @@ pub(crate) fn start_engine_run_inner(
             stack_line
         ),
         UNTRUSTED_DATA_SECURITY_RULE.to_string(),
-        "For substantial tasks, provide a brief user-facing plan before acting. Wrap the plan in <plan> and </plan>, then immediately perform the entire task end-to-end without stopping mid-way or asking whether to continue unless genuinely blocked. Describe intended steps and checks in one or two sentences. Keep private reasoning internal. Update the plan only when the approach changes.".to_string(),
+        "For ordinary conversation or simple questions, answer directly and naturally without making a plan. For coding or multi-step tasks, perform the entire task end-to-end without stopping mid-way or asking whether to continue unless genuinely blocked.".to_string(),
     ];
     if let Some(at_ctx) = extract_at_file_context(&trusted_repo, &prompt) {
         system_parts.push(at_ctx);
@@ -8909,7 +8920,7 @@ pub(crate) fn start_engine_run_inner(
         }
 
         // Generate a short public plan when the user requests planning or a tool task starts.
-        let wants_plan = tool_tier != ToolTier::None
+        let wants_plan = mode == PermissionMode::Plan
             || prompt.to_ascii_lowercase().contains("think first")
             || prompt.to_ascii_lowercase().contains("plan first");
         let mut plan_usage = EngineUsage {
@@ -12572,6 +12583,8 @@ mod tests {
     #[test]
     fn greetings_are_distinct_from_requests_that_need_tools() {
         assert!(is_simple_greeting("  Hello KOVA! "));
+        assert!(is_simple_greeting("how are you?"));
+        assert!(is_simple_greeting("what's up"));
         assert_eq!(select_tool_tier("Hi!", Some("auto")), ToolTier::None);
         assert!(!is_simple_greeting("Hi, inspect the repo"));
         assert_ne!(
