@@ -1059,6 +1059,18 @@ mod tests {
         assert!(ok.starts_with("HTTP/1.1 200 OK"));
         assert!(ok.contains("Daemon test"));
 
+        let runs_unauth = http_get(port, "/runs", None);
+        assert!(runs_unauth.starts_with("HTTP/1.1 401 Unauthorized"));
+        let runs_ok = http_get(port, "/runs", Some(&token));
+        assert!(runs_ok.starts_with("HTTP/1.1 200 OK"));
+        assert!(runs_ok.contains("\"runs\""));
+
+        let metrics_unauth = http_get(port, "/metrics", None);
+        assert!(metrics_unauth.starts_with("HTTP/1.1 401 Unauthorized"));
+        let metrics_ok = http_get(port, "/metrics", Some(&token));
+        assert!(metrics_ok.starts_with("HTTP/1.1 200 OK"));
+        assert!(metrics_ok.contains("\"requestsTotal\""));
+
         state.stop();
     }
 

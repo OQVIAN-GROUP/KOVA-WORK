@@ -307,7 +307,6 @@ pub async fn run_blocking<T: Send + 'static>(
         .map_err(|e| format!("Background task failed: {e}"))?
 }
 
-#[allow(dead_code)]
 pub(crate) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {

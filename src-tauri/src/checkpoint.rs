@@ -94,7 +94,8 @@ fn write_checkpoint_meta(meta_dir: &Path, id: &str, meta: &CheckpointMeta) -> Re
     let path = meta_dir.join(format!("{id}.json"));
     let content = serde_json::to_string(meta)
         .map_err(|e| format!("checkpoint metadata serialize failed: {e}"))?;
-    fs::write(path, content).map_err(|e| format!("checkpoint metadata write failed: {e}"))
+    crate::util::atomic_write_bytes(&path, content.as_bytes())
+        .map_err(|e| format!("checkpoint metadata write failed: {e}"))
 }
 
 fn parse_nul_paths(bytes: &[u8]) -> Vec<String> {
