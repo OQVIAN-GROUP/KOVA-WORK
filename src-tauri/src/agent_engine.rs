@@ -5027,7 +5027,6 @@ fn parse_tool_args_json(raw: &str) -> Result<Value, String> {
     Err(first_err)
 }
 
-#[allow(dead_code)]
 pub(crate) fn compute_tokens_per_sec(output_tokens: u64, duration_ms: u64) -> Option<f64> {
     if output_tokens == 0 || duration_ms == 0 {
         return None;
@@ -7976,11 +7975,22 @@ where
             on_progress(turn, &final_text, &outcomes, total_in, total_out);
             if let Some(st) = store {
                 if let Ok(conn) = st.0.lock() {
+                    let elapsed_ms = started_at.elapsed().as_millis() as u64;
+                    let tps = compute_tokens_per_sec(total_out, elapsed_ms);
                     if let Ok(ev) = append_event(
                         &conn,
                         session_id,
                         "run_completed",
-                        &json!({ "turns": turn, "inputTokens": total_in, "outputTokens": total_out }).to_string(),
+                        &json!({
+                            "turns": turn,
+                            "inputTokens": total_in,
+                            "outputTokens": total_out,
+                            "cacheReadTokens": total_cache_read,
+                            "cacheCreationTokens": total_cache_creation,
+                            "durationMs": elapsed_ms,
+                            "tokensPerSec": tps,
+                        })
+                        .to_string(),
                     ) {
                         last_event_seq = Some(last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)));
                         record_event_seq(opts.last_event_seq, ev.seq);
