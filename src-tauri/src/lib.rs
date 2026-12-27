@@ -232,6 +232,7 @@ pub fn run() {
             agent_engine::engine_run_steer,
             agent_engine::engine_run_answer,
             agent_engine::engine_workspace_files,
+            agent_engine::engine_session_compact,
             daemon::daemon_status,
             daemon::daemon_start,
             daemon::daemon_stop,

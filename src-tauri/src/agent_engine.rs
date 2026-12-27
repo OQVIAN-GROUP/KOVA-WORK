@@ -649,6 +649,9 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
             "parameters": { "type": "object", "required": ["query"], "properties": {
                 "query": { "type": "string" },
                 "path": { "type": "string" },
+                "include": { "type": "string" },
+                "caseInsensitive": { "type": "boolean" },
+                "contextLines": { "type": "integer", "minimum": 0, "maximum": 3 },
                 "maxResults": { "type": "integer" }
             }}
         }}),
@@ -3166,10 +3169,14 @@ fn glob_recursive(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn search_recursive(
     root: &Path,
     dir: &Path,
     needle: &str,
+    case_insensitive: bool,
+    include_glob: Option<&str>,
+    context_lines: usize,
     rules: &[IgnoreRule],
     matches: &mut Vec<String>,
     max_matches: usize,
@@ -3180,6 +3187,7 @@ fn search_recursive(
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
+    let needle_lower = case_insensitive.then(|| needle.to_ascii_lowercase());
     for entry in entries.flatten() {
         if matches.len() >= max_matches {
             return;
@@ -3201,14 +3209,43 @@ fn search_recursive(
             continue;
         }
         if meta.is_dir() {
-            search_recursive(root, &path, needle, rules, matches, max_matches);
+            search_recursive(
+                root,
+                &path,
+                needle,
+                case_insensitive,
+                include_glob,
+                context_lines,
+                rules,
+                matches,
+                max_matches,
+            );
         } else if meta.is_file() && meta.len() <= 256 * 1024 {
+            if let Some(pat) = include_glob {
+                if !glob_matches(pat, &rel) && !glob_matches(pat, &name) {
+                    continue;
+                }
+            }
             let Ok(text) = fs::read_to_string(&path) else {
                 continue;
             };
-            for (idx, line) in text.lines().enumerate() {
-                if line.contains(needle) {
-                    matches.push(format!("{}:{}: {}", rel, idx + 1, line.trim()));
+            let lines: Vec<&str> = text.lines().collect();
+            for (idx, line) in lines.iter().enumerate() {
+                let hit = match needle_lower.as_deref() {
+                    Some(nl) => line.to_ascii_lowercase().contains(nl),
+                    None => line.contains(needle),
+                };
+                if hit {
+                    if context_lines > 0 {
+                        let start_c = idx.saturating_sub(context_lines);
+                        let end_c = (idx + context_lines).min(lines.len().saturating_sub(1));
+                        for (ci, cline) in lines.iter().enumerate().take(end_c + 1).skip(start_c) {
+                            let sep = if ci == idx { ':' } else { '-' };
+                            matches.push(format!("{}:{}{sep} {}", rel, ci + 1, cline.trim()));
+                        }
+                    } else {
+                        matches.push(format!("{}:{}: {}", rel, idx + 1, line.trim()));
+                    }
                     if matches.len() >= max_matches {
                         return;
                     }
@@ -3878,8 +3915,36 @@ pub(crate) fn execute_tool_with_runtime(
                 .unwrap_or(MAX_SEARCH_MATCHES)
                 .clamp(1, MAX_SEARCH_MATCHES);
             let rules = load_gitignore_rules(&root);
+            let case_insensitive = call
+                .args
+                .get("caseInsensitive")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let include_glob = call
+                .args
+                .get("include")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let context_lines = call
+                .args
+                .get("contextLines")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(0)
+                .min(3);
             let mut matches = Vec::new();
-            search_recursive(&root, &start, query, &rules, &mut matches, max);
+            search_recursive(
+                &root,
+                &start,
+                query,
+                case_insensitive,
+                include_glob,
+                context_lines,
+                &rules,
+                &mut matches,
+                max,
+            );
             Ok(if matches.is_empty() {
                 "No matches found.".into()
             } else {
@@ -6511,14 +6576,35 @@ fn load_prior_conversation_messages(
     let Ok(events) = list_events(&conn, session_id) else {
         return Vec::new();
     };
+    let latest_compacted = events
+        .iter()
+        .rev()
+        .find(|ev| max_seq.is_none_or(|cap| ev.seq <= cap) && ev.event_type == "session_compacted");
+    let mut out = Vec::new();
+    let mut after_seq: i64 = 0;
+    if let Some(cev) = latest_compacted {
+        if let Ok(val) = serde_json::from_str::<Value>(&cev.payload_json) {
+            after_seq = val.get("afterSeq").and_then(Value::as_i64).unwrap_or(cev.seq);
+            let text = val.get("text").and_then(Value::as_str).unwrap_or("").trim();
+            if !text.is_empty() {
+                let summary = format!("[Compacted conversation summary]: {}", cap_utf8(text, 3000));
+                match protocol {
+                    ApiProtocol::Gemini => {
+                        out.push(json!({ "role": "user", "parts": [{ "text": summary }] }))
+                    }
+                    _ => out.push(json!({ "role": "user", "content": summary })),
+                }
+            }
+        }
+    }
     let filtered: Vec<_> = events
         .iter()
         .filter(|ev| {
-            max_seq.is_none_or(|cap| ev.seq <= cap)
+            ev.seq > after_seq
+                && max_seq.is_none_or(|cap| ev.seq <= cap)
                 && matches!(ev.event_type.as_str(), "user_prompt" | "assistant_message")
         })
         .collect();
-    let mut out = Vec::new();
     for ev in filtered.iter().rev().take(24).rev() {
         let Ok(val) = serde_json::from_str::<Value>(&ev.payload_json) else {
             continue;
@@ -8632,6 +8718,74 @@ pub(crate) fn list_workspace_files_inner(
     }
     files.sort();
     Ok(files)
+}
+
+pub(crate) fn compact_engine_session_inner(
+    store: &AgentStoreState,
+    session_id: &str,
+    keep_recent: usize,
+) -> Result<Value, String> {
+    let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
+    let events = list_events(&conn, session_id)?;
+    let prev_after_seq = events
+        .iter()
+        .rev()
+        .find(|ev| ev.event_type == "session_compacted")
+        .and_then(|ev| serde_json::from_str::<Value>(&ev.payload_json).ok())
+        .and_then(|v| v.get("afterSeq").and_then(Value::as_i64))
+        .unwrap_or(0);
+    let msgs: Vec<_> = events
+        .iter()
+        .filter(|ev| {
+            ev.seq > prev_after_seq
+                && matches!(ev.event_type.as_str(), "user_prompt" | "assistant_message")
+        })
+        .collect();
+    let keep_events = keep_recent.clamp(1, 12).saturating_mul(2);
+    if msgs.len() <= keep_events {
+        return Ok(json!({ "compacted": false, "summarizedEvents": 0 }));
+    }
+    let split_idx = msgs.len() - keep_events;
+    let cutoff_seq = msgs[split_idx - 1].seq;
+    let mut bullets = Vec::new();
+    for ev in &msgs[..split_idx] {
+        let Ok(val) = serde_json::from_str::<Value>(&ev.payload_json) else {
+            continue;
+        };
+        let text = val.get("text").and_then(Value::as_str).unwrap_or("").trim();
+        if text.is_empty() {
+            continue;
+        }
+        let role = if ev.event_type == "user_prompt" { "User" } else { "Assistant" };
+        let excerpt = cap_utf8(&text.replace('\n', " "), 160);
+        bullets.push(format!("- {role}: {excerpt}"));
+    }
+    let summary = cap_utf8(&bullets.join("\n"), 3000);
+    append_event(
+        &conn,
+        session_id,
+        "session_compacted",
+        &json!({
+            "text": summary,
+            "afterSeq": cutoff_seq,
+            "summarizedEvents": split_idx,
+        })
+        .to_string(),
+    )?;
+    Ok(json!({
+        "compacted": true,
+        "summarizedEvents": split_idx,
+        "afterSeq": cutoff_seq,
+    }))
+}
+
+#[tauri::command]
+pub fn engine_session_compact(
+    store: State<'_, AgentStoreState>,
+    session_id: String,
+    keep_recent: Option<usize>,
+) -> Result<Value, String> {
+    compact_engine_session_inner(store.inner(), &session_id, keep_recent.unwrap_or(4))
 }
 
 #[tauri::command]
@@ -11376,6 +11530,63 @@ mod tests {
         assert!(files.contains(&"src/main.rs".to_string()), "{files:?}");
         assert!(!files.iter().any(|f| f.starts_with(".git/")), "{files:?}");
         assert!(!files.contains(&"debug.log".to_string()), "{files:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn session_compaction_truncates_prior_history_and_injects_summary() {
+        let db = std::env::temp_dir().join(format!(
+            "kova_compact_test_{}.sqlite",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = AgentStoreState::open(&db).unwrap();
+        let conn = store.0.lock().unwrap();
+        let sess = create_session(&conn, "company", "demo", ".", "kilocode-api", "kilo-auto/free").unwrap();
+        for i in 1..=6 {
+            append_event(&conn, &sess.id, "user_prompt", &json!({ "text": format!("q{i}") }).to_string()).unwrap();
+            append_event(&conn, &sess.id, "assistant_message", &json!({ "text": format!("a{i}") }).to_string()).unwrap();
+        }
+        drop(conn);
+        let res = compact_engine_session_inner(&store, &sess.id, 2).unwrap();
+        assert_eq!(res["compacted"], true);
+        assert_eq!(res["summarizedEvents"], 8);
+        let loaded = load_prior_conversation_messages(ApiProtocol::OpenAiCompat, &store, &sess.id, None);
+        assert!(loaded[0]["content"].as_str().unwrap().contains("[Compacted conversation summary]"));
+        assert!(loaded[0]["content"].as_str().unwrap().contains("q1"));
+        assert_eq!(loaded.len(), 5); // 1 summary + 4 recent events (q5, a5, q6, a6)
+        let _ = fs::remove_file(&db);
+    }
+
+    #[test]
+    fn search_text_supports_case_insensitive_include_glob_and_context_lines() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova_search_ext_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/a.rs"), "line1\nHelloWorld\nline3\n").unwrap();
+        fs::write(dir.join("src/b.txt"), "HelloWorld\n").unwrap();
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "search_text".into(),
+            args: json!({
+                "query": "helloworld",
+                "caseInsensitive": true,
+                "include": "*.rs",
+                "contextLines": 1
+            }),
+        };
+        let out = execute_tool(&dir, "company", None, &call).output;
+        assert!(out.contains("src/a.rs:1- line1"), "{out}");
+        assert!(out.contains("src/a.rs:2: HelloWorld"), "{out}");
+        assert!(out.contains("src/a.rs:3- line3"), "{out}");
+        assert!(!out.contains("b.txt"), "{out}");
         let _ = fs::remove_dir_all(&dir);
 
         // Returns None when all candidates are excluded or missing keys.

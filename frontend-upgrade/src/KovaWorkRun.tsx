@@ -563,6 +563,22 @@ export default function KovaWorkRun({
     if (compactSignal !== undefined && compactSignal !== prevCompactRef.current) {
       prevCompactRef.current = compactSignal;
       setTurns(prev => (prev.length > 4 ? compactTurns(prev, 4) : prev));
+      if (available && sessionIdRef.current) {
+        void invoke<{ compacted: boolean; summarizedEvents?: number }>('engine_session_compact', {
+          sessionId: sessionIdRef.current,
+          keepRecent: 4,
+        })
+          .then(res => {
+            if (res?.compacted) {
+              emitToast({
+                category: 'question_permission',
+                title: 'Compacted session',
+                body: `Summarized ${res.summarizedEvents ?? 0} older event(s) in backend history.`,
+              });
+            }
+          })
+          .catch(() => {});
+      }
     }
   }, [compactSignal]);
 
