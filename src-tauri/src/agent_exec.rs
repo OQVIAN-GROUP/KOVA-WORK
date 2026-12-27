@@ -311,7 +311,8 @@ pub fn build_cli_invocation_with_model(
         "codex-sub" => {
             let mut args = vec![
                 "exec".into(),
-                "--full-auto".into(),
+                "-s".into(),
+                "workspace-write".into(),
                 "--skip-git-repo-check".into(),
             ];
             if let Some(m) = clean_model {
@@ -1589,7 +1590,8 @@ mod tests {
         assert!(build_cli_invocation("codex-sub", "hi").is_ok());
         let (codex_bin, codex_args) = build_cli_invocation("codex-sub", "hi").unwrap();
         assert_eq!(codex_bin, "codex");
-        assert!(codex_args.contains(&"--full-auto".to_string()));
+        assert!(codex_args.contains(&"-s".to_string()));
+        assert!(codex_args.contains(&"workspace-write".to_string()));
         assert!(codex_args.contains(&"--skip-git-repo-check".to_string()));
         assert!(build_cli_invocation("gemini-sub", "hi").is_ok());
         assert!(build_cli_invocation("opencode-sub", "hi").is_ok());

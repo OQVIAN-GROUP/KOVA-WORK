@@ -691,9 +691,16 @@ export default function KovaWorkRun({
       void invoke(prevCmd, { runId: prevRun.runId }).catch(() => {});
     }
     const target = detectRunTarget(prompt);
+    const isCliSubModel = ['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(engineProviderId);
     const openCodeFree = runMode === 'engine' && isOpenCodeFreeModel(engineProviderId, engineModel);
-    const mode: 'cli' | 'engine' = runMode === 'cli' || openCodeFree ? 'cli' : target.mode;
-    const resolvedCliProvider = openCodeFree ? 'opencode-sub' : target.mode === 'cli' && target.providerId ? target.providerId : providerId;
+    const mode: 'cli' | 'engine' = runMode === 'cli' || isCliSubModel || openCodeFree ? 'cli' : target.mode;
+    const resolvedCliProvider = isCliSubModel
+      ? engineProviderId
+      : openCodeFree
+        ? 'opencode-sub'
+        : target.mode === 'cli' && target.providerId
+          ? target.providerId
+          : providerId;
     const id = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
     const markPrevSuperseded = (prev: MessageTurn[]) => (
@@ -770,7 +777,7 @@ export default function KovaWorkRun({
       providerId: resolvedCliProvider,
       repoCwd: targetRepo,
       prompt,
-      model: openCodeFree ? engineModel : null,
+      model: (isCliSubModel || openCodeFree) && engineModel.trim() ? engineModel.trim() : null,
       cliSession: previousCliSession ?? null,
     }).then(
       handle => {

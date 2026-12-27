@@ -416,9 +416,7 @@ export default function HomeComposer({
     for (const m of [...liveModels, ...ENGINE_CATALOG_MODELS, ...savedFallback]) {
       if (seen.has(m.key)) continue;
       seen.add(m.key);
-      out.push(m.key.startsWith('opencode-sub::opencode/')
-        ? { ...m, execution: 'direct' }
-        : { ...m, execution: 'tools' });
+      out.push({ ...m, execution: 'tools' });
     }
     return out;
   }, [liveModels, savedModel]);
