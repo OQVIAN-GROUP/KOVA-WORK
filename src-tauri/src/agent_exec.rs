@@ -880,7 +880,11 @@ pub fn parse_sse_data_line(protocol: ApiProtocol, line: &str) -> ParsedSseChunk 
             if let Some(u) = val.get("usage") {
                 out.input_tokens = u.get("prompt_tokens").and_then(Value::as_u64);
                 out.output_tokens = u.get("completion_tokens").and_then(Value::as_u64);
-                out.cache_read_tokens = u.get("prompt_tokens_details").and_then(|d| d.get("cached_tokens")).and_then(Value::as_u64);
+                out.cache_read_tokens = u
+                    .get("prompt_tokens_details")
+                    .and_then(|d| d.get("cached_tokens"))
+                    .or_else(|| u.get("prompt_cache_hit_tokens"))
+                    .and_then(Value::as_u64);
             }
         }
         ApiProtocol::Gemini => {
@@ -2469,5 +2473,14 @@ mod tests {
             build_cli_invocation_with_session("claude-sub", "hi", None, Some("a;rm -rf /"))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn parse_sse_data_line_extracts_deepseek_prompt_cache_hit_tokens() {
+        let line = r#"data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":15,"prompt_cache_hit_tokens":96}}"#;
+        let parsed = parse_sse_data_line(ApiProtocol::OpenAiCompat, line);
+        assert_eq!(parsed.input_tokens, Some(120));
+        assert_eq!(parsed.output_tokens, Some(15));
+        assert_eq!(parsed.cache_read_tokens, Some(96));
     }
 }
