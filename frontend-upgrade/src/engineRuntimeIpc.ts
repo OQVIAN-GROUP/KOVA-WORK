@@ -70,6 +70,25 @@ export interface MemoryEntrySummary {
   updatedAtMs: number;
 }
 
+export interface SessionSummary {
+  id: string;
+  workspaceId: string;
+  title: string;
+  repoCwd: string;
+  providerId: string;
+  model: string;
+  headSeq: number;
+  forkedFromSessionId: string | null;
+  forkedFromSeq: number | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface SessionDeleteResult {
+  deleted: boolean;
+  sessionId: string;
+}
+
 export interface SessionStatsSummary {
   sessionId: string;
   eventCount?: number;
@@ -146,20 +165,24 @@ export function pruneCheckpoints(
   });
 }
 
-export function renameSession(sessionId: string, title: string): Promise<unknown> {
-  return invoke('engine_session_rename', { sessionId, title });
+export function renameSession(sessionId: string, title: string): Promise<SessionSummary> {
+  return invoke<SessionSummary>('engine_session_rename', { sessionId, title });
 }
 
-export function deleteSession(sessionId: string): Promise<unknown> {
-  return invoke('engine_session_delete', { sessionId });
+export function deleteSession(sessionId: string): Promise<SessionDeleteResult> {
+  return invoke<SessionDeleteResult>('engine_session_delete', { sessionId });
 }
 
 export function searchSessions(
   workspaceId: string,
   query: string,
   limit?: number,
-): Promise<unknown[]> {
-  return invoke<unknown[]>('engine_session_search', { workspaceId, query, limit });
+): Promise<SessionSummary[]> {
+  return invoke<SessionSummary[]>('engine_session_search', {
+    workspaceId,
+    query,
+    limit: limit ?? null,
+  });
 }
 
 export function exportSessionMd(sessionId: string): Promise<string> {

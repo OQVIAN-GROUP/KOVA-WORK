@@ -926,7 +926,7 @@
   align-items: center;
   gap: 6px;
   height: 24px;
-  padding: 0 22px 0 8px;
+  padding: 0 52px 0 8px;
   border: 1px solid transparent;
   border-radius: 6px;
   background: transparent;
@@ -989,9 +989,54 @@
   transition: opacity 120ms ease, background-color 120ms ease, color 120ms ease;
 }
 
+#kova-sidebar .sidebar-session-actions {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 1px;
+  pointer-events: none;
+}
+
+#kova-sidebar .sidebar-session-actions .sidebar-session-remove {
+  position: static;
+  right: auto;
+}
+
+#kova-sidebar .sidebar-session-row:hover .sidebar-session-actions,
+#kova-sidebar .sidebar-session-row:focus-within .sidebar-session-actions {
+  pointer-events: auto;
+}
+
 #kova-sidebar .sidebar-session-row:hover .sidebar-session-remove,
 #kova-sidebar .sidebar-session-row:focus-within .sidebar-session-remove {
   opacity: 0.85;
+}
+
+#kova-sidebar .sidebar-session-rename {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+
+#kova-sidebar .sidebar-session-rename-input {
+  width: 100%;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--border-strong, rgba(255, 255, 255, 0.18));
+  border-radius: 6px;
+  background: var(--surface-2, rgba(255, 255, 255, 0.04));
+  color: var(--sp-ink, var(--shell-ink));
+  font-family: var(--font-sans);
+  font-size: 10px;
+  outline: none;
+}
+
+#kova-sidebar .sidebar-session-rename-input:focus {
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.3));
 }
 
 #kova-sidebar .sidebar-session-remove:hover {

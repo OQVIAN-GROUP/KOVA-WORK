@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { extractReleaseUpdate } from './engineRouting';
 import CommandPalette from './CommandPalette';
 import FirstRunWizard, { resetWizardCompletion } from './FirstRunWizard';
@@ -39,8 +39,11 @@ import BgProcessIndicator from './components/BgProcessIndicator';
 import { isShortcutsHelpTrigger } from './shortcuts';
 import { safeGetItem, safeSetItem } from './storage';
 import { DEFAULT_LAST_MODEL, loadLastModel, saveLastModel, type CliProviderId, type LastModelSelection } from './lastModel';
-import { filterChatSessions, loadChatSessions, prependChatSession, refineSessionTitle, removeChatSession, saveChatSessions, type ChatSessionItem } from './chatSessions';
-import { deleteSessionTurns, pruneOrphanedSessionTurns } from './sessionTurns';
+import { filterChatSessions, loadChatSessions, MAX_CHAT_SESSIONS, prependChatSession, refineSessionTitle, removeChatSession, saveChatSessions, type ChatSessionItem } from './chatSessions';
+import { deleteSessionTurns, pruneOrphanedSessionTurns, resolveEngineSessionId } from './sessionTurns';
+import { deleteSession, renameSession, searchSessions, type SessionSummary } from './engineRuntimeIpc';
+import { errorText, LOCAL_SESSION_TITLE_MAX_CHARS, mergeSessionSearchResults, parseSessionSearchResults, parseSessionSummary, sanitizeSessionTitle, SESSION_SEARCH_DEBOUNCE_MS, SESSION_SEARCH_LIMIT, sessionSummaryToChatItem, shouldRunSessionSearch } from './sessionIpc';
+import { emitToast } from './toastLogic';
 import { loadKits, mergeKits, saveKits, type KitItem, type KitKind } from './kits';
 import { CAPABILITIES_CHANGED_EVENT, loadCapabilities, saveCapabilities, type CapabilitiesState } from './capabilities';
 import { isValidRoomId } from './relayChat';
@@ -222,6 +225,12 @@ function App() {
   const sessionScope = workspaceId ?? workspace;
   const [chatSessions,setChatSessions] = useState<ChatSessionItem[]>(() => loadChatSessions('company'));
   const [sessionQuery,setSessionQuery] = useState('');
+  const [remoteSearchResults,setRemoteSearchResults] = useState<SessionSummary[] | null>(null);
+  const [sessionSearchLoading,setSessionSearchLoading] = useState(false);
+  const sessionSearchReqRef = useRef(0);
+  const [editingSessionId,setEditingSessionId] = useState<string | null>(null);
+  const [renameDraft,setRenameDraft] = useState('');
+  const skipRenameSaveRef = useRef(false);
   const [pinnedIds,setPinnedIds] = useState<string[]>(() => {
     try {
       const raw = safeGetItem('kova-pinned-sessions:company');
@@ -247,9 +256,43 @@ function App() {
       setPinnedIds(Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []);
     } catch { setPinnedIds([]); }
     setActiveSessionId(null);
+    setEditingSessionId(null);
+    setRenameDraft('');
+    setRemoteSearchResults(null);
+    setSessionSearchLoading(false);
     setKits(loadKits(sessionScope));
     setActiveKitId(null);
   }, [sessionScope]);
+
+  useEffect(() => {
+    const query = sessionQuery.trim();
+    const reqId = ++sessionSearchReqRef.current;
+    if (!available || !shouldRunSessionSearch(query)) {
+      setRemoteSearchResults(null);
+      setSessionSearchLoading(false);
+      return;
+    }
+    setSessionSearchLoading(true);
+    const timer = window.setTimeout(() => {
+      void searchSessions(sessionScope, query, SESSION_SEARCH_LIMIT).then(
+        raw => {
+          if (sessionSearchReqRef.current !== reqId) return;
+          setRemoteSearchResults(parseSessionSearchResults(raw));
+        },
+        () => {
+          if (sessionSearchReqRef.current !== reqId) return;
+          // Offline/non-Tauri or IPC failure falls back to local filtering.
+          setRemoteSearchResults(null);
+        },
+      ).finally(() => {
+        if (sessionSearchReqRef.current === reqId) setSessionSearchLoading(false);
+      });
+    }, SESSION_SEARCH_DEBOUNCE_MS);
+    return () => {
+      window.clearTimeout(timer);
+      if (sessionSearchReqRef.current === reqId) sessionSearchReqRef.current += 1;
+    };
+  }, [sessionQuery, sessionScope, available]);
   function togglePinSession(id: string) {
     setPinnedIds(prev => {
       const next = prev.includes(id) ? prev.filter(x => x !== id) : [id, ...prev];
@@ -335,14 +378,90 @@ function App() {
     setHomeRunPrompt(message);
   }
   function openChatSession(item: ChatSessionItem) {
+    if (!chatSessions.some(s => s.id === item.id)) {
+      const next = [item, ...chatSessions].slice(0, MAX_CHAT_SESSIONS);
+      setChatSessions(next);
+      saveChatSessions(sessionScope, next);
+    }
     setActiveSessionId(item.id);
     setHomeDraft('');
     navigateSection('KOVA Agent');
   }
+  function engineSessionIdForItem(item: ChatSessionItem): string | null {
+    return resolveEngineSessionId(sessionScope, item.id, item.engineSessionId);
+  }
+  function startRenameChatSession(item: ChatSessionItem) {
+    skipRenameSaveRef.current = false;
+    setEditingSessionId(item.id);
+    setRenameDraft(item.title);
+  }
+  function cancelRenameChatSession() {
+    skipRenameSaveRef.current = true;
+    setEditingSessionId(null);
+    setRenameDraft('');
+  }
+  function commitRenameChatSession(item: ChatSessionItem) {
+    if (editingSessionId !== item.id || skipRenameSaveRef.current) return;
+    skipRenameSaveRef.current = true;
+    setEditingSessionId(null);
+    const clean = sanitizeSessionTitle(renameDraft);
+    setRenameDraft('');
+    if (!clean || clean === item.title) return;
+    const exists = chatSessions.some(s => s.id === item.id);
+    const next = exists
+      ? chatSessions.map(s => (s.id === item.id ? { ...s, title: clean } : s))
+      : [{ ...item, title: clean }, ...chatSessions].slice(0, MAX_CHAT_SESSIONS);
+    setChatSessions(next);
+    saveChatSessions(sessionScope, next);
+    const engineId = engineSessionIdForItem(item);
+    setRemoteSearchResults(prev => (prev
+      ? prev.map(row => (row.id === item.id || row.id === engineId ? { ...row, title: clean } : row))
+      : prev));
+    if (!available || !engineId) return;
+    void renameSession(engineId, clean).then(
+      result => {
+        const summary = parseSessionSummary(result);
+        if (!summary) return;
+        const synced = sanitizeSessionTitle(summary.title);
+        if (!synced || synced === clean) return;
+        setChatSessions(prev => {
+          const updated = prev.map(s => (s.id === item.id ? { ...s, title: synced } : s));
+          saveChatSessions(sessionScope, updated);
+          return updated;
+        });
+      },
+      reason => emitToast({
+        category: 'question_permission',
+        title: 'Rename not saved to session store',
+        body: errorText(reason, 'Title updated locally.'),
+      }),
+    );
+  }
   function deleteChatSession(id: string) {
+    const item = chatSessions.find(s => s.id === id)
+      ?? remoteSearchResults?.map(sessionSummaryToChatItem).find(s => s.id === id);
+    if (!item) return;
+    if (!window.confirm(`Delete "${item.title}"? This removes its saved messages from this device.`)) return;
+    const engineId = engineSessionIdForItem(item);
+    if (available && engineId) {
+      void deleteSession(engineId).then(
+        () => {},
+        reason => emitToast({
+          category: 'question_permission',
+          title: 'Session removal not synced',
+          body: errorText(reason, 'Removed from sidebar.'),
+        }),
+      );
+    }
     const next = removeChatSession(chatSessions, id);
     setChatSessions(next);
+    setRemoteSearchResults(prev => (prev ? prev.filter(row => row.id !== id && row.id !== engineId) : prev));
     deleteSessionTurns(sessionScope, id);
+    if (editingSessionId === id) {
+      skipRenameSaveRef.current = true;
+      setEditingSessionId(null);
+      setRenameDraft('');
+    }
     if (activeSessionId === id) {
       setActiveSessionId(null);
       setSessionResetTick(t => t + 1);
@@ -668,67 +787,119 @@ function App() {
         )}
         {sidebarMode === 'chat' && (() => {
           const pinnedSet = new Set(pinnedIds);
-          const visibleSessions = filterChatSessions(chatSessions, sessionQuery);
+          const localFiltered = filterChatSessions(chatSessions, sessionQuery);
+          const visibleSessions = (shouldRunSessionSearch(sessionQuery) && remoteSearchResults)
+            ? mergeSessionSearchResults(
+                chatSessions,
+                localFiltered,
+                remoteSearchResults,
+                item => resolveEngineSessionId(sessionScope, item.id, item.engineSessionId),
+              )
+            : localFiltered;
           const pinnedSessions = visibleSessions.filter(s => pinnedSet.has(s.id));
           const unpinnedSessions = threadFilter === 'rooms' ? [] : visibleSessions.filter(s => !pinnedSet.has(s.id));
           const visibleRooms = threadFilter === 'chats' ? [] : relayRooms;
           const cycleFilter = () => setThreadFilter(f => (f === 'all' ? 'chats' : f === 'chats' ? 'rooms' : 'all'));
-          const renderSessionRow = (item: ChatSessionItem, isPinned: boolean) => (
-            <li key={item.id} className="sidebar-session-row">
-              <button
-                type="button"
-                className="sidebar-session-item"
-                aria-current={activeSessionId === item.id ? 'true' : undefined}
-                title={item.title}
-                onClick={() => openChatSession(item)}
-              >
-                <span className="sidebar-thread-dot" aria-hidden="true" />
-                <span>{item.title}</span>
-              </button>
-              <button
-                type="button"
-                className="sidebar-session-remove"
-                aria-label={isPinned ? `Unpin ${item.title}` : `Pin ${item.title}`}
-                title={isPinned ? 'Unpin' : 'Pin'}
-                onClick={() => togglePinSession(item.id)}
-              >
-                <PageIcon name={isPinned ? 'check-circle' : 'plus'} size={10} strokeWidth={1.8} />
-              </button>
-              <button
-                type="button"
-                className="sidebar-session-remove"
-                aria-label={`Remove session ${item.title}`}
-                title="Remove session"
-                onClick={() => deleteChatSession(item.id)}
-              >
-                <PageIcon name="close" size={10} strokeWidth={1.9} />
-              </button>
-            </li>
-          );
+          const renderSessionRow = (item: ChatSessionItem, isPinned: boolean) => {
+            const isEditing = editingSessionId === item.id;
+            return (
+              <li key={item.id} className="sidebar-session-row" data-editing={isEditing ? 'true' : undefined}>
+                {isEditing ? (
+                  <form
+                    className="sidebar-session-rename"
+                    onSubmit={e => { e.preventDefault(); commitRenameChatSession(item); }}
+                  >
+                    <input
+                      className="sidebar-session-rename-input"
+                      aria-label={`Rename session ${item.title}`}
+                      value={renameDraft}
+                      maxLength={LOCAL_SESSION_TITLE_MAX_CHARS}
+                      autoFocus
+                      onFocus={e => e.currentTarget.select()}
+                      onChange={e => setRenameDraft(e.target.value)}
+                      onBlur={() => commitRenameChatSession(item)}
+                      onKeyDown={e => {
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          cancelRenameChatSession();
+                        }
+                      }}
+                    />
+                  </form>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className="sidebar-session-item"
+                      aria-current={activeSessionId === item.id ? 'true' : undefined}
+                      title={item.title}
+                      onClick={() => openChatSession(item)}
+                    >
+                      <span className="sidebar-thread-dot" aria-hidden="true" />
+                      <span>{item.title}</span>
+                    </button>
+                    <span className="sidebar-session-actions">
+                      <button
+                        type="button"
+                        className="sidebar-session-remove"
+                        aria-label={`Rename session ${item.title}`}
+                        title="Rename session"
+                        onClick={() => startRenameChatSession(item)}
+                      >
+                        <PageIcon name="pencil" size={10} strokeWidth={1.8} />
+                      </button>
+                      <button
+                        type="button"
+                        className="sidebar-session-remove"
+                        aria-label={isPinned ? `Unpin ${item.title}` : `Pin ${item.title}`}
+                        title={isPinned ? 'Unpin' : 'Pin'}
+                        onClick={() => togglePinSession(item.id)}
+                      >
+                        <PageIcon name={isPinned ? 'check-circle' : 'plus'} size={10} strokeWidth={1.8} />
+                      </button>
+                      <button
+                        type="button"
+                        className="sidebar-session-remove"
+                        aria-label={`Delete session ${item.title}`}
+                        title="Delete session"
+                        onClick={() => deleteChatSession(item.id)}
+                      >
+                        <PageIcon name="close" size={10} strokeWidth={1.9} />
+                      </button>
+                    </span>
+                  </>
+                )}
+              </li>
+            );
+          };
           return (
             <>
               <div className="sidebar-premium-divider" role="separator" aria-hidden="true" />
-              {chatSessions.length >= 4 && (
-                <div style={{ padding: '4px 8px 6px' }}>
-                  <input
-                    type="search"
-                    aria-label="Filter chats"
-                    placeholder="Filter chats…"
-                    value={sessionQuery}
-                    onChange={e => setSessionQuery(e.target.value)}
-                    onKeyDown={e => { if (e.key === 'Escape') setSessionQuery(''); }}
-                    style={{
-                      width: '100%',
-                      padding: '4px 8px',
-                      fontSize: 12,
-                      borderRadius: 6,
-                      border: '1px solid var(--border, rgba(255,255,255,0.1))',
-                      background: 'var(--surface-2, rgba(255,255,255,0.04))',
-                      color: 'inherit',
-                    }}
-                  />
-                </div>
-              )}
+              <div style={{ padding: '4px 8px 6px' }}>
+                <input
+                  type="search"
+                  aria-label="Search sessions"
+                  placeholder="Search sessions…"
+                  value={sessionQuery}
+                  onChange={e => setSessionQuery(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Escape') setSessionQuery(''); }}
+                  style={{
+                    width: '100%',
+                    padding: '4px 8px',
+                    fontSize: 12,
+                    borderRadius: 6,
+                    border: '1px solid var(--border, rgba(255,255,255,0.1))',
+                    background: 'var(--surface-2, rgba(255,255,255,0.04))',
+                    color: 'inherit',
+                  }}
+                />
+                {sessionSearchLoading && shouldRunSessionSearch(sessionQuery) && (
+                  <span role="status" style={{ display: 'block', marginTop: 4, fontSize: 10, color: 'var(--sp-ink-muted, var(--shell-muted))' }}>
+                    Searching saved sessions…
+                  </span>
+                )}
+              </div>
               <section className="sidebar-sessions" aria-label="Pinned threads">
                 <div className="sidebar-sessions-head">
                   <button type="button" className="sidebar-section-toggle" aria-expanded={pinnedOpen} onClick={() => setPinnedOpen(v => !v)}>
@@ -754,7 +925,7 @@ function App() {
                 </div>
                 {threadsOpen && (
                   unpinnedSessions.length === 0 && visibleRooms.length === 0 ? (
-                    <p className="sidebar-sessions-empty">No threads yet</p>
+                    <p className="sidebar-sessions-empty">{sessionQuery.trim() ? 'No matching threads' : 'No threads yet'}</p>
                   ) : (
                     <ul className="sidebar-sessions-list">
                       {unpinnedSessions.map(item => renderSessionRow(item, false))}

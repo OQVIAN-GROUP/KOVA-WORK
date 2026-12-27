@@ -8,6 +8,7 @@ import {
   MAX_SAVED_TOOL_OUTPUT,
   MAX_SAVED_TURNS,
   pruneOrphanedSessionTurns,
+  resolveEngineSessionId,
   saveSessionTurns,
 } from '../src/sessionTurns.ts';
 
@@ -231,4 +232,21 @@ test('a run paused at a limit stays paused after reopening the chat', () => {
   assert.equal(saved.error, '');
   assert.equal(saved.output, turn.output);
   assert.deepEqual(saved.toolCalls, turn.toolCalls);
+});
+
+test('resolveEngineSessionId prefers saved engine id, then hint, then latest turn session id', () => {
+  const ls = createMemoryStorage();
+  globalThis.localStorage = ls;
+
+  saveSessionTurns('company', 'chat-linked', 'eng-linked', []);
+  assert.equal(resolveEngineSessionId('company', 'chat-linked'), 'eng-linked');
+
+  assert.equal(resolveEngineSessionId('company', 'chat-hint', '  eng-hint  '), 'eng-hint');
+
+  saveSessionTurns('company', 'chat-turn', null, [
+    { id: 't-1', mode: 'engine', prompt: 'a', output: 'b', error: '', bin: '', sessionId: 'eng-old', status: 'done' },
+    { id: 't-2', mode: 'engine', prompt: 'c', output: 'd', error: '', bin: '', sessionId: 'eng-latest', status: 'done' },
+  ]);
+  assert.equal(resolveEngineSessionId('company', 'chat-turn'), 'eng-latest');
+  assert.equal(resolveEngineSessionId('company', 'missing'), null);
 });

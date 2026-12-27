@@ -9,6 +9,8 @@ import { PREVIEW_PROVIDERS } from './providersCatalog';
 import { TRUSTED_REPOS_CHANGED_EVENT, emitTrustedReposChanged, loadLastFolder, pickAndTrustFolder, pickFolderOnly } from './pickFolder';
 import { classifyKitKind, extractKitsFromOutput, kitKindLabel, type KitItem } from './kits';
 import { emitToast } from './toastLogic';
+import { exportSessionMd } from './engineRuntimeIpc';
+import { errorText, pickExportSessionId } from './sessionIpc';
 import { MarkdownOutput } from './components/MarkdownOutput';
 import { KovaThinking } from './components/KovaThinking';
 import { extractThinkingAndText, searchActivity, suggestFollowUps } from './components/outputLogic';
@@ -1236,14 +1238,48 @@ export default function KovaWorkRun({
   }, [turns, onUsageChange]);
 
   useEffect(() => {
-    if (!exportSignal || turns.length === 0) return;
-    const md = formatConversationMarkdown(chatSessionTitle || 'KOVA Session', turns);
-    void navigator.clipboard?.writeText(md).catch(() => {});
-    emitToast({
-      category: 'question_permission',
-      title: 'Copied conversation',
-      body: `${turns.length} turn(s) copied as Markdown`,
-    });
+    if (!exportSignal) return;
+    let cancelled = false;
+    const copyLocalTurns = () => {
+      if (turns.length === 0) return;
+      const md = formatConversationMarkdown(chatSessionTitle || 'KOVA Session', turns);
+      void navigator.clipboard?.writeText(md).catch(() => {});
+      emitToast({
+        category: 'question_permission',
+        title: 'Copied conversation',
+        body: `${turns.length} turn(s) copied as Markdown`,
+      });
+    };
+    const sqliteSessionId = pickExportSessionId(sessionIdRef.current, turns);
+    if (!available || !sqliteSessionId) {
+      copyLocalTurns();
+      return;
+    }
+    void exportSessionMd(sqliteSessionId).then(
+      md => {
+        if (cancelled) return;
+        if (typeof md === 'string' && md.trim()) {
+          void navigator.clipboard?.writeText(md).catch(() => {});
+          emitToast({
+            category: 'question_permission',
+            title: 'Copied conversation',
+            body: 'Saved session copied as Markdown',
+          });
+        } else {
+          copyLocalTurns();
+        }
+      },
+      reason => {
+        if (cancelled) return;
+        if (turns.length > 0) copyLocalTurns();
+        else emitToast({
+          category: 'question_permission',
+          title: 'Export failed',
+          body: errorText(reason, 'Could not export this session as Markdown.'),
+        });
+      },
+    );
+    return () => { cancelled = true; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exportSignal]);
 
