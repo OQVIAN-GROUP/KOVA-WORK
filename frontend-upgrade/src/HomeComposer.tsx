@@ -20,7 +20,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import PromptBar, { type PromptBarCommand, type PromptBarModel, type PromptBarSource } from './components/PromptBar';
 import { expandAtMentions, splitSlashCommand } from './promptTokens';
-import { PREVIEW_PROVIDERS } from './providersCatalog';
+import { PREVIEW_PROVIDERS, catalogStatusSummary, type ModelCatalogResult } from './providersCatalog';
 import { PROVIDERS_CHANGED_EVENT } from './connectProviderLogic';
 import { DEFAULT_LAST_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
 import { TRUSTED_REPOS_CHANGED_EVENT, loadLastFolder, pickAndTrustFolder } from './pickFolder';
@@ -569,14 +569,11 @@ export default function HomeComposer({
     const fetchModels = () => {
       const current = ++request;
       setModelsStatus('Loading models…');
-      invoke<{
-        models: Array<{ providerId: string; providerLabel: string; id: string; name: string; free: boolean }>;
-        providers: Array<{ providerId: string; providerLabel: string; state: string; summary: string; modelCount: number }>;
-      }>('providers_fetch_catalog')
+      invoke<ModelCatalogResult>('providers_fetch_catalog')
         .then(catalog => {
           if (!active || current !== request) return;
           const items = Array.isArray(catalog?.models) ? catalog.models : [];
-          const providers = Array.isArray(catalog?.providers) ? catalog.providers : [];
+          const summary = catalog ? catalogStatusSummary(catalog) : '';
           if (items.length > 0) {
             setLiveModels(items.map(m => ({
               key: `${m.providerId}::${m.id}`,
@@ -584,18 +581,10 @@ export default function HomeComposer({
               group: m.providerLabel,
               free: m.free,
             })));
-            const unavailable = providers.filter(p =>
-              p.state !== 'available' && p.providerId !== 'opencode-sub',
-            );
-            setModelsStatus(unavailable.length > 0
-              ? unavailable.map(p => `${p.providerLabel}: ${p.summary}`).join(' · ')
-              : '');
+            setModelsStatus(summary);
           } else {
             setLiveModels([]);
-            const unavailable = providers.filter(p => p.state !== 'available');
-            setModelsStatus(unavailable.length > 0
-              ? unavailable.map(p => `${p.providerLabel}: ${p.summary}`).join(' · ')
-              : 'No live models returned — check provider connections in Settings → Providers.');
+            setModelsStatus(summary || 'No live models returned — check API keys in Settings → Providers.');
           }
         })
         .catch(() => {
