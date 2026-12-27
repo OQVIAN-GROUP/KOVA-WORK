@@ -315,11 +315,42 @@ function CapabilitiesSheet({
           </li>
           <li className="sp-row">
             <div className="sp-row-label">
-              <span className="sp-row-title">Active guardrails</span>
-              <p className="sp-row-desc">
-                Protected paths: {policy.deniedPaths.slice(0, 5).join(', ')}{policy.deniedPaths.length > 5 ? ` +${policy.deniedPaths.length - 5} more` : ''}.
-                {' '}Blocked commands: {policy.deniedCommandPatterns.slice(0, 4).join(', ')}{policy.deniedCommandPatterns.length > 4 ? ` +${policy.deniedCommandPatterns.length - 4} more` : ''}.
-              </p>
+              <label className="sp-row-title" htmlFor="sp-policy-paths">Protected paths</label>
+              <p className="sp-row-desc">Comma-separated globs or prefixes denied for file mutations (max 64).</p>
+            </div>
+            <div className="sp-row-control">
+              <input
+                id="sp-policy-paths"
+                type="text"
+                disabled={!policyAvailable}
+                defaultValue={policy.deniedPaths.join(', ')}
+                key={`paths-${policy.deniedPaths.join('|')}`}
+                style={{ width: 260 }}
+                onBlur={(e) => {
+                  const next = Array.from(new Set(e.target.value.split(',').map((x) => x.trim()).filter(Boolean))).slice(0, 64);
+                  if (next.join('|') !== policy.deniedPaths.join('|')) void savePolicy({ ...policy, deniedPaths: next });
+                }}
+              />
+            </div>
+          </li>
+          <li className="sp-row">
+            <div className="sp-row-label">
+              <label className="sp-row-title" htmlFor="sp-policy-cmds">Blocked command patterns</label>
+              <p className="sp-row-desc">Comma-separated substrings blocked in run_command (max 64).</p>
+            </div>
+            <div className="sp-row-control">
+              <input
+                id="sp-policy-cmds"
+                type="text"
+                disabled={!policyAvailable}
+                defaultValue={policy.deniedCommandPatterns.join(', ')}
+                key={`cmds-${policy.deniedCommandPatterns.join('|')}`}
+                style={{ width: 260 }}
+                onBlur={(e) => {
+                  const next = Array.from(new Set(e.target.value.split(',').map((x) => x.trim()).filter(Boolean))).slice(0, 64);
+                  if (next.join('|') !== policy.deniedCommandPatterns.join('|')) void savePolicy({ ...policy, deniedCommandPatterns: next });
+                }}
+              />
             </div>
           </li>
         </ul>

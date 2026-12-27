@@ -285,6 +285,7 @@ pub fn run() {
             audit::audit_stats,
             audit::audit_export,
             audit::audit_verify_chain,
+            audit::audit_export_evidence_pack,
             usage::usage_record,
             usage::usage_list,
             usage::usage_summary,

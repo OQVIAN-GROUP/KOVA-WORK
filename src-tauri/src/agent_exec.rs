@@ -603,6 +603,8 @@ pub struct ParsedSseChunk {
     pub delta: String,
     pub input_tokens: Option<u64>,
     pub output_tokens: Option<u64>,
+    pub cache_read_tokens: Option<u64>,
+    pub cache_creation_tokens: Option<u64>,
     pub done: bool,
     /// Provider emitted a completion signal (stop reason, finish reason, [DONE], message_stop).
     pub terminal: bool,
@@ -685,6 +687,8 @@ pub fn parse_sse_data_line(protocol: ApiProtocol, line: &str) -> ParsedSseChunk 
             {
                 out.input_tokens = u.get("input_tokens").and_then(Value::as_u64);
                 out.output_tokens = u.get("output_tokens").and_then(Value::as_u64);
+                out.cache_read_tokens = u.get("cache_read_input_tokens").and_then(Value::as_u64);
+                out.cache_creation_tokens = u.get("cache_creation_input_tokens").and_then(Value::as_u64);
             }
         }
         ApiProtocol::OpenAiCompat => {
@@ -711,6 +715,7 @@ pub fn parse_sse_data_line(protocol: ApiProtocol, line: &str) -> ParsedSseChunk 
             if let Some(u) = val.get("usage") {
                 out.input_tokens = u.get("prompt_tokens").and_then(Value::as_u64);
                 out.output_tokens = u.get("completion_tokens").and_then(Value::as_u64);
+                out.cache_read_tokens = u.get("prompt_tokens_details").and_then(|d| d.get("cached_tokens")).and_then(Value::as_u64);
             }
         }
         ApiProtocol::Gemini => {
@@ -741,6 +746,7 @@ pub fn parse_sse_data_line(protocol: ApiProtocol, line: &str) -> ParsedSseChunk 
             if let Some(u) = val.get("usageMetadata") {
                 out.input_tokens = u.get("promptTokenCount").and_then(Value::as_u64);
                 out.output_tokens = u.get("candidatesTokenCount").and_then(Value::as_u64);
+                out.cache_read_tokens = u.get("cachedContentTokenCount").and_then(Value::as_u64);
             }
         }
     }
@@ -1415,6 +1421,20 @@ pub fn agent_run_cancel(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn parse_sse_extracts_prompt_cache_tokens() {
+        let a = parse_sse_data_line(
+            ApiProtocol::Anthropic,
+            r#"data: {"type":"message_start","message":{"usage":{"input_tokens":10,"output_tokens":2,"cache_read_input_tokens":80,"cache_creation_input_tokens":20}}}"#,
+        );
+        assert_eq!((a.cache_read_tokens, a.cache_creation_tokens), (Some(80), Some(20)));
+        let o = parse_sse_data_line(
+            ApiProtocol::OpenAiCompat,
+            r#"data: {"usage":{"prompt_tokens":100,"completion_tokens":5,"prompt_tokens_details":{"cached_tokens":64}}}"#,
+        );
+        assert_eq!(o.cache_read_tokens, Some(64));
+    }
+
     use super::*;
 
     #[test]

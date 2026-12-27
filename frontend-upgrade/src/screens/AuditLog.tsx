@@ -30,6 +30,7 @@ export default function AuditLog() {
   const [notice, setNotice] = useState('');
   const [chainStatus, setChainStatus] = useState<AuditChainVerification | null>(null);
   const [verifyingChain, setVerifyingChain] = useState(false);
+  const [exportingPack, setExportingPack] = useState(false);
 
   const loadGate = useRef(0);
   const exportGate = useRef(false);
@@ -81,6 +82,31 @@ export default function AuditLog() {
       setError(String(reason));
     } finally {
       setVerifyingChain(false);
+    }
+  }
+
+  async function handleExportEvidencePack() {
+    if (!available || exportingPack) return;
+    setExportingPack(true);
+    setExportError('');
+    setNotice('');
+    try {
+      const raw = await invoke<unknown>('audit_export_evidence_pack', { sessionId: null });
+      if (typeof raw !== 'string') throw new Error('Malformed evidence pack response.');
+      const blob = new Blob([raw], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `evidence-pack-${new Date().toISOString().replace(/[:.]/g, '-')}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNotice('Exported tamper-evident Evidence Pack.');
+    } catch (reason) {
+      setExportError(String(reason));
+    } finally {
+      setExportingPack(false);
     }
   }
 
@@ -139,6 +165,10 @@ export default function AuditLog() {
           <p>Review recorded audit events and export them as JSONL. Audit entries are never mutated from this screen.</p>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
+          <button type="button" className="ops-btn" disabled={!available || exportingPack} onClick={() => void handleExportEvidencePack()}>
+            <Icon name="file-text" size={15} />
+            {exportingPack ? 'Packing…' : 'Evidence pack'}
+          </button>
           <button type="button" className="ops-btn" disabled={!available || verifyingChain} onClick={() => void handleVerifyChain()}>
             <Icon name="activity" size={15} />
             {verifyingChain ? 'Verifying…' : 'Verify chain'}

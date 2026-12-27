@@ -399,6 +399,10 @@ pub struct TurnResponse {
     pub tool_calls: Vec<ToolCall>,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_creation_tokens: u64,
     #[serde(skip)]
     pub tool_args_errors: Vec<(String, String, String)>,
     /// Set when a streamed turn ended before a terminal provider event.
@@ -418,6 +422,8 @@ fn plain_turn_response(
         tool_calls,
         input_tokens,
         output_tokens,
+        cache_read_tokens: 0,
+        cache_creation_tokens: 0,
         tool_args_errors: Vec::new(),
         incomplete: None,
     }
@@ -429,6 +435,10 @@ pub struct EngineUsage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub total_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_creation_tokens: u64,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -3909,6 +3919,8 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
                 tool_args_errors,
+                cache_read_tokens: 0,
+                cache_creation_tokens: 0,
                 incomplete: None,
             })
         }
@@ -3985,6 +3997,8 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
                 tool_args_errors,
+                cache_read_tokens: 0,
+                cache_creation_tokens: 0,
                 incomplete: None,
             })
         }
@@ -4059,6 +4073,8 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
                 tool_args_errors,
+                cache_read_tokens: 0,
+                cache_creation_tokens: 0,
                 incomplete: None,
             })
         }
@@ -4122,6 +4138,8 @@ struct SseTurnAccumulator {
     text_truncated: bool,
     input_tokens: u64,
     output_tokens: u64,
+    cache_read_tokens: u64,
+    cache_creation_tokens: u64,
     openai_calls: BTreeMap<usize, PendingToolDelta>,
     anth_calls: BTreeMap<usize, PendingToolDelta>,
     gemini_calls: Vec<ToolCall>,
@@ -4186,6 +4204,12 @@ impl SseTurnAccumulator {
         }
         if let Some(o) = parsed.output_tokens {
             self.output_tokens = o;
+        }
+        if let Some(cr) = parsed.cache_read_tokens {
+            self.cache_read_tokens = cr;
+        }
+        if let Some(cc) = parsed.cache_creation_tokens {
+            self.cache_creation_tokens = cc;
         }
         if let Some(err_msg) = val
             .get("error")
@@ -4345,6 +4369,8 @@ impl SseTurnAccumulator {
                 tool_calls: Vec::new(),
                 input_tokens: self.input_tokens,
                 output_tokens: self.output_tokens,
+                cache_read_tokens: 0,
+                cache_creation_tokens: 0,
                 tool_args_errors: Vec::new(),
                 incomplete: Some(
                     "Model stream ended before a terminal event; response marked incomplete."
@@ -4428,6 +4454,8 @@ impl SseTurnAccumulator {
             input_tokens: self.input_tokens,
             output_tokens: self.output_tokens,
             tool_args_errors,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
             incomplete: None,
         })
     }
@@ -5405,6 +5433,8 @@ fn execute_gated_tool(
             active_child,
         )
     };
+    let mut outcome = outcome;
+    outcome.output = crate::secrets::scrub_file_vault_secrets(&outcome.output);
     if let Some(st) = store {
         if let Ok(conn) = st.0.lock() {
             let _ = append_event(
@@ -5695,6 +5725,8 @@ where
                     input_tokens: total_in,
                     output_tokens: total_out,
                     total_tokens: total_in.saturating_add(total_out),
+                    cache_read_tokens: 0,
+                    cache_creation_tokens: 0,
                 },
                 pending_approval: None,
                 permission_mode,
@@ -5809,6 +5841,8 @@ where
                     input_tokens: total_in,
                     output_tokens: total_out,
                     total_tokens: total_in.saturating_add(total_out),
+                    cache_read_tokens: 0,
+                    cache_creation_tokens: 0,
                 },
                 pending_approval: None,
                 permission_mode,
@@ -5870,6 +5904,8 @@ where
                     input_tokens: total_in,
                     output_tokens: total_out,
                     total_tokens: total_in.saturating_add(total_out),
+                    cache_read_tokens: 0,
+                    cache_creation_tokens: 0,
                 },
                 pending_approval: None,
                 permission_mode,
@@ -5920,6 +5956,8 @@ where
                         input_tokens: total_in,
                         output_tokens: total_out,
                         total_tokens: total_in.saturating_add(total_out),
+                        cache_read_tokens: 0,
+                        cache_creation_tokens: 0,
                     },
                     pending_approval: None,
                     permission_mode,
@@ -6276,6 +6314,8 @@ where
             input_tokens: total_in,
             output_tokens: total_out,
             total_tokens: total_in.saturating_add(total_out),
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
         },
         pending_approval: None,
         permission_mode,
@@ -6518,6 +6558,8 @@ pub(crate) fn start_engine_run_inner(
             input_tokens: 0,
             output_tokens: 0,
             total_tokens: 0,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
         },
         pending_approval: None,
         permission_mode: mode,
@@ -6621,6 +6663,8 @@ pub(crate) fn start_engine_run_inner(
             input_tokens: 0,
             output_tokens: 0,
             total_tokens: 0,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
         };
         if wants_plan && !cancel_t.load(Ordering::Relaxed) {
             let plan_messages =
@@ -6788,6 +6832,8 @@ pub(crate) fn start_engine_run_inner(
                             total_tokens: in_tok
                                 .saturating_add(out_tok)
                                 .saturating_add(plan_usage.total_tokens),
+                            cache_read_tokens: 0,
+                            cache_creation_tokens: 0,
                         };
                         if latest_seq > 0 {
                             g.last_event_seq = Some(latest_seq);
@@ -7120,6 +7166,8 @@ mod tests {
         let mut response = TurnResponse {
             text: "first".into(),
             tool_calls: vec![ToolCall { id: "1".into(), name: "read_file".into(), args: json!({"path": "a"}) }],
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
             input_tokens: 0, output_tokens: 0, tool_args_errors: vec![], incomplete: None,
         };
         let mut outcome = ToolOutcome {
@@ -7888,6 +7936,8 @@ mod tests {
                     input_tokens: 1,
                     output_tokens: 2,
                     tool_args_errors: Vec::new(),
+                    cache_read_tokens: 0,
+                    cache_creation_tokens: 0,
                     incomplete: Some("stream ended early".into()),
                 })
             },

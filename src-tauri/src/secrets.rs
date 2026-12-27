@@ -235,13 +235,52 @@ fn decrypt_vault_value(key: &[u8; 32], stored: &str) -> Result<String, String> {
     String::from_utf8(pt).map_err(|_| "Vault entry is not UTF-8".to_string())
 }
 
-#[allow(dead_code)]
 pub(crate) fn redact_secret_values(text: &str, secrets: &[&str]) -> String {
     let mut out = text.to_string();
     for s in secrets.iter().filter(|s| s.len() >= 6) {
         out = out.replace(*s, "[REDACTED]");
     }
     out
+}
+
+#[cfg(not(test))]
+pub(crate) fn scrub_file_vault_secrets(text: &str) -> String {
+    let Ok(vp) = vault_path() else { return text.to_string(); };
+    let Ok(map) = read_vault(&vp) else { return text.to_string(); };
+    let key = vault_key_path().ok().and_then(|kp| load_or_create_vault_key_at(&kp).ok());
+    let mut vals = Vec::new();
+    for entry in map.values() {
+        if entry.storage != StorageKind::FileVault || entry.value.is_empty() {
+            continue;
+        }
+        if entry.value.starts_with(VAULT_ENC_PREFIX) {
+            if let Some(ref k) = key {
+                if let Ok(pt) = decrypt_vault_value(k, &entry.value) {
+                    vals.push(pt);
+                }
+            }
+        } else {
+            vals.push(entry.value.clone());
+        }
+    }
+    if vals.is_empty() { return text.to_string(); }
+    let refs: Vec<&str> = vals.iter().map(String::as_str).collect();
+    redact_secret_values(text, &refs)
+}
+
+#[cfg(test)]
+pub(crate) fn scrub_file_vault_secrets(text: &str) -> String {
+    text.to_string()
+}
+
+#[allow(dead_code)]
+pub(crate) fn scrub_json_value(val: &serde_json::Value, secrets: &[&str]) -> serde_json::Value {
+    match val {
+        serde_json::Value::String(s) => serde_json::Value::String(redact_secret_values(s, secrets)),
+        serde_json::Value::Array(arr) => serde_json::Value::Array(arr.iter().map(|v| scrub_json_value(v, secrets)).collect()),
+        serde_json::Value::Object(map) => serde_json::Value::Object(map.iter().map(|(k, v)| (k.clone(), scrub_json_value(v, secrets))).collect()),
+        other => other.clone(),
+    }
 }
 
 fn detect_keychain_backend() -> Option<&'static str> {
@@ -585,6 +624,16 @@ fn secrets_delete_blocking(lock: State<'_, SecretVaultLock>, name: String) -> Re
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scrub_json_value_redacts_nested_secrets() {
+        let v = serde_json::json!({"a": "k sk-12345678", "b": ["ok", {"c": "sk-12345678"}], "n": 42});
+        let out = scrub_json_value(&v, &["sk-12345678"]);
+        assert_eq!(out["a"], "k [REDACTED]");
+        assert_eq!(out["b"][0], "ok");
+        assert_eq!(out["b"][1]["c"], "[REDACTED]");
+        assert_eq!(out["n"], 42);
+    }
+
     #[test]
     fn aead_vault_encrypt_decrypt_roundtrip_legacy_fallback_and_tamper_detection() {
         let key = [7u8; 32];

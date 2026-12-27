@@ -83,6 +83,95 @@ fn read_last_entry_hash(path: &Path) -> String {
         .unwrap_or_else(|| GENESIS_HASH.to_string())
 }
 
+fn scrub_audit_detail(val: Value) -> Value {
+    match val {
+        Value::String(s) => Value::String(crate::secrets::scrub_file_vault_secrets(&s)),
+        Value::Array(arr) => Value::Array(arr.into_iter().map(scrub_audit_detail).collect()),
+        Value::Object(map) => Value::Object(map.into_iter().map(|(k, v)| (k, scrub_audit_detail(v))).collect()),
+        other => other,
+    }
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidencePack {
+    pub schema_version: &'static str,
+    pub generated_at_ms: u64,
+    pub session_id: Option<String>,
+    pub policy: crate::governor::IntentPolicyConfig,
+    pub audit_chain: AuditChainVerification,
+    pub audit_entries_count: usize,
+    pub session_events: Vec<Value>,
+    pub pack_sha256: String,
+}
+
+pub fn build_evidence_pack(
+    session_id: Option<String>,
+    policy: crate::governor::IntentPolicyConfig,
+    audit_entries: &[AuditEntry],
+    session_events: Vec<Value>,
+) -> EvidencePack {
+    let generated_at_ms = now_epoch_ms();
+    let audit_chain = verify_audit_chain(audit_entries);
+    let audit_entries_count = audit_entries.len();
+    let material = json!({
+        "schemaVersion": "kova.evidence.v1",
+        "generatedAtMs": generated_at_ms,
+        "sessionId": &session_id,
+        "policy": &policy,
+        "auditChain": &audit_chain,
+        "auditEntriesCount": audit_entries_count,
+        "sessionEvents": &session_events,
+    });
+    let pack_sha256: String = Sha256::digest(material.to_string().as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    EvidencePack {
+        schema_version: "kova.evidence.v1",
+        generated_at_ms,
+        session_id,
+        policy,
+        audit_chain,
+        audit_entries_count,
+        session_events,
+        pack_sha256,
+    }
+}
+
+#[tauri::command]
+pub fn audit_export_evidence_pack(
+    lock: State<'_, AuditLock>,
+    store: State<'_, crate::agent_store::AgentStoreState>,
+    session_id: Option<String>,
+) -> Result<String, String> {
+    let _g = lock.0.lock().map_err(|_| "audit lock poisoned")?;
+    let path = audit_path()?;
+    let entries: Vec<AuditEntry> = if path.exists() {
+        let file = File::open(path).map_err(|e| format!("audit open failed: {e}"))?;
+        BufReader::new(file)
+            .lines()
+            .map_while(Result::ok)
+            .filter_map(|l| serde_json::from_str::<AuditEntry>(&l).ok())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let policy = crate::governor::load_intent_policy_internal();
+    let session_events: Vec<Value> = match session_id.as_deref() {
+        Some(sid) if !sid.trim().is_empty() => {
+            let conn = store.0.lock().map_err(|_| "agent store lock poisoned")?;
+            crate::agent_store::list_events(&conn, sid)?
+                .into_iter()
+                .filter_map(|ev| serde_json::to_value(ev).ok())
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    let pack = build_evidence_pack(session_id, policy, &entries, session_events);
+    serde_json::to_string_pretty(&pack).map_err(|e| e.to_string())
+}
+
 fn chain_entry(path: &Path, mut entry: AuditEntry) -> AuditEntry {
     let prev = read_last_entry_hash(path);
     entry.entry_hash = Some(compute_entry_hash(&prev, &entry));
@@ -172,7 +261,7 @@ pub(crate) fn record_event(category: &str, action: &str, actor: &str, detail: Va
         category: truncate_str(category, 64),
         action: truncate_str(action, 128),
         actor: truncate_str(actor, 64),
-        detail,
+        detail: scrub_audit_detail(detail),
         prev_hash: None,
         entry_hash: None,
     };
@@ -218,7 +307,7 @@ pub fn audit_append(
         category: truncate_str(cat, 64),
         action: truncate_str(act, 128),
         actor: truncate_str(actor.as_deref().unwrap_or("system"), 64),
-        detail: detail_val,
+        detail: scrub_audit_detail(detail_val),
         prev_hash: None,
         entry_hash: None,
     };
@@ -324,6 +413,17 @@ pub fn audit_stats(lock: State<'_, AuditLock>) -> Result<AuditStats, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn build_evidence_pack_includes_chain_and_sha256() {
+        let p = crate::governor::IntentPolicyConfig::default();
+        let e1 = build_evidence_pack(Some("s1".into()), p.clone(), &[], vec![json!({"k": 1})]);
+        let e2 = build_evidence_pack(Some("s1".into()), p, &[], vec![json!({"k": 2})]);
+        assert_eq!(e1.schema_version, "kova.evidence.v1");
+        assert!(e1.audit_chain.valid);
+        assert_eq!(e1.pack_sha256.len(), 64);
+        assert_ne!(e1.pack_sha256, e2.pack_sha256);
+    }
+
     #[test]
     fn audit_hash_chain_verifies_valid_and_detects_tampering() {
         let mk = |id: &str, d: Value| AuditEntry {

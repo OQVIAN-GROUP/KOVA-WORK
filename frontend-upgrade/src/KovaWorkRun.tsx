@@ -38,7 +38,7 @@ type PendingApproval = {
   allowAcceptEdits: boolean;
 };
 type EngineToolOutcome = { call_id: string; name: string; ok: boolean; output: string; summary?: string; running?: boolean; change?: { path: string; added: number; removed: number; diff: string } };
-type EngineUsage = { inputTokens: number; outputTokens: number; totalTokens: number };
+type EngineUsage = { inputTokens: number; outputTokens: number; totalTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number };
 type EngineHandle = { runId: string; sessionId: string };
 type EnginePoll = {
   runId: string;
@@ -1353,8 +1353,9 @@ export default function KovaWorkRun({
                         )}
                         {parsed.body && (() => {
                           const tps = formatTokensPerSecond(turn);
+                          const cachedTok = turn.usage?.cacheReadTokens ?? 0;
                           const tokTotal = turn.usage && turn.usage.totalTokens > 0
-                            ? `${formatTokenCount(turn.usage.totalTokens)} tok`
+                            ? `${formatTokenCount(turn.usage.totalTokens)} tok${cachedTok > 0 ? ` · ${formatTokenCount(cachedTok)} cached` : ''}`
                             : null;
                           const budget = turn.maxTokensBudget ?? DEFAULT_MAX_TOKENS_BUDGET;
                           const tipParts: string[] = [];
