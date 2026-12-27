@@ -765,6 +765,9 @@ pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolT
     if mode == "always" {
         return ToolTier::Full;
     }
+    if mode == "chat" {
+        return ToolTier::None;
+    }
 
     if is_simple_greeting(prompt) {
         return ToolTier::None;
@@ -6383,8 +6386,11 @@ pub(crate) fn start_engine_run_inner(
     }
     let greeting = is_simple_greeting(&prompt);
     let requested_tier = select_tool_tier(&prompt, tool_access.as_deref());
-    let chat_without_folder =
-        repo_cwd.trim().is_empty() && select_tool_tier(&prompt, Some("auto")) == ToolTier::None;
+    let explicit_chat_mode = tool_access
+        .as_deref()
+        .is_some_and(|m| m.trim().eq_ignore_ascii_case("chat"));
+    let chat_without_folder = explicit_chat_mode
+        || (repo_cwd.trim().is_empty() && select_tool_tier(&prompt, Some("auto")) == ToolTier::None);
     let trusted_repo = if chat_without_folder {
         PathBuf::new()
     } else {
@@ -8150,6 +8156,14 @@ mod tests {
         assert!(friendly_http_error(28, "Connection timed out").contains("connecting"));
         assert!(friendly_http_error(28, "Operation too slow").contains("stalled"));
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn chat_mode_tool_access_never_mounts_coding_tools() {
+        assert_eq!(
+            select_tool_tier("fix the bug in src/main.rs and run git diff", Some("chat")),
+            ToolTier::None
+        );
     }
 
     #[test]

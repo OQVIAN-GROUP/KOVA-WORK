@@ -37,6 +37,7 @@ import ConnectProviderModal from './components/ConnectProviderModal';
 import { isShortcutsHelpTrigger } from './shortcuts';
 import { safeGetItem, safeSetItem } from './storage';
 import { DEFAULT_LAST_MODEL, loadLastModel, saveLastModel, type CliProviderId, type LastModelSelection } from './lastModel';
+import type { SessionMode } from './engineRouting';
 import { loadChatSessions, prependChatSession, removeChatSession, saveChatSessions, type ChatSessionItem } from './chatSessions';
 import { deleteSessionTurns, pruneOrphanedSessionTurns } from './sessionTurns';
 import { loadKits, mergeKits, saveKits, type KitItem, type KitKind } from './kits';
@@ -111,6 +112,20 @@ function Icon({ name }: { name: string }) {
 function App() {
   const [workspace,setWorkspace] = useState<Workspace>('company');
   const [workspaceId,setWorkspaceId] = useState<string | null>(null);
+  const [sessionMode,setSessionMode] = useState<SessionMode>(() => {
+    try {
+      return localStorage.getItem('kova.sessionMode') === 'code' ? 'code' : 'chat';
+    } catch {
+      return 'chat';
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('kova.sessionMode', sessionMode);
+    } catch {
+      // Ignore storage quota or sandbox errors.
+    }
+  }, [sessionMode]);
   const [previewTasks,setPreviewTasks] = useState<ReportTask[] | null>(null);
   const available = isTauri();
   const [section,setSection] = useState(() => parseSettingsSectionFromHash(window.location.hash) ? 'Workspace settings' : 'KOVA Agent');
@@ -813,6 +828,7 @@ function App() {
           chatSessionTitle={chatSessions.find(s => s.id === activeSessionId)?.title}
           providerId={homeProviderId}
           runMode={homeRunMode}
+          sessionMode={sessionMode}
           permissionMode={homePermissionMode}
           engineProviderId={homeEngineProviderId}
           engineModel={homeEngineModel}
@@ -858,6 +874,8 @@ function App() {
           defaultModelKey={savedModel.modelKey}
           savedModel={savedModel}
           onPersistModel={persistLastModel}
+          sessionMode={sessionMode}
+          onSessionModeChange={setSessionMode}
           permissionMode={homePermissionMode}
           onPermissionModeChange={setHomePermissionMode}
           onOpenRepos={() => openSettingsSection('repos')}

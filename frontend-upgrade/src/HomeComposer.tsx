@@ -24,6 +24,7 @@ import { PROVIDERS_CHANGED_EVENT } from './connectProviderLogic';
 import { DEFAULT_LAST_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
 import { TRUSTED_REPOS_CHANGED_EVENT, loadLastFolder, pickAndTrustFolder } from './pickFolder';
 import type { CapabilitiesState } from './capabilities';
+import type { SessionMode } from './engineRouting';
 import type { WorkbenchTab } from './workbenchLogic';
 import './kova-prompt.css';
 import { RELAY_MAX_BODY } from './relayChat';
@@ -190,6 +191,8 @@ export default function HomeComposer({
   savedModel,
   onPersistModel,
   onEffortChange,
+  sessionMode = 'chat',
+  onSessionModeChange,
   permissionMode = 'ask',
   onPermissionModeChange,
   onOpenRepos,
@@ -217,6 +220,8 @@ export default function HomeComposer({
   savedModel?: LastModelSelection;
   onPersistModel?: (selection: LastModelSelection) => void;
   onEffortChange?: (effort: string) => void;
+  sessionMode?: SessionMode;
+  onSessionModeChange?: (mode: SessionMode) => void;
   permissionMode?: PermissionOptionId;
   onPermissionModeChange?: (mode: PermissionOptionId) => void;
   onOpenRepos?: () => void;
@@ -298,7 +303,7 @@ export default function HomeComposer({
           setActiveFolder(prev => {
             if (prev && list.includes(prev)) return prev;
             if (saved && list.includes(saved)) return saved;
-            return list[0];
+            return '';
           });
           setFolderTrusted(true);
         } else {
@@ -795,7 +800,7 @@ export default function HomeComposer({
       onDictate={!capabilities || capabilities.voiceInput ? dictate : undefined} onStopDictate={() => speech.current?.stop()}
       onModelChange={applyModelSelection}
       onEffortChange={effort => onEffortChange?.(effort)}
-      permissionControl={
+      permissionControl={sessionMode === 'code' ? (
         <div className="prompt-bar__perm-wrap" ref={permRef}>
           <button
             type="button"
@@ -838,31 +843,53 @@ export default function HomeComposer({
             </div>
           )}
         </div>
-      }
+      ) : undefined}
       background="var(--surface)" color="var(--text)" menuBackground="var(--surface)"
       sparkColor="var(--accent)" sparkBoost={0} width={640} radius={18} maxRows={8}
       morphDuration={180} squash={0.04} tilt={0} pressScale={0.96} />
     <div className="kova-composer-meta">
       <div className="kova-composer-meta-left">
-        <span className="kova-meta-chip" style={{ cursor: 'default' }}>
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="12" rx="2" />
-            <path d="M2 20h20" />
-          </svg>
-          <span>{available ? 'Local' : 'Preview'}</span>
-        </span>
-        <button
-          type="button"
-          className="kova-meta-chip"
-          disabled={pickingFolder}
-          title={activeFolder ? `${activeFolder}${folderTrusted ? '' : ' (not trusted yet)'} — click to change folder` : 'Select project folder'}
-          onClick={() => void chooseFolder()}
-        >
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-          </svg>
-          <span>{pickingFolder ? 'Opening…' : activeFolderLabel}</span>
-        </button>
+        <div className="kova-mode-toggle" role="group" aria-label="Session mode">
+          <button
+            type="button"
+            className="kova-mode-toggle__btn"
+            aria-pressed={sessionMode === 'chat'}
+            onClick={() => onSessionModeChange?.('chat')}
+          >
+            Chat
+          </button>
+          <button
+            type="button"
+            className="kova-mode-toggle__btn"
+            aria-pressed={sessionMode === 'code'}
+            onClick={() => onSessionModeChange?.('code')}
+          >
+            Code
+          </button>
+        </div>
+        {sessionMode === 'code' && (
+          <>
+            <span className="kova-meta-chip" style={{ cursor: 'default' }}>
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <rect x="3" y="4" width="18" height="12" rx="2" />
+                <path d="M2 20h20" />
+              </svg>
+              <span>{available ? 'Local' : 'Preview'}</span>
+            </span>
+            <button
+              type="button"
+              className={`kova-meta-chip${!activeFolder ? ' kova-meta-chip--required' : ''}`}
+              disabled={pickingFolder}
+              title={activeFolder ? `${activeFolder}${folderTrusted ? '' : ' (not trusted yet)'} — click to change folder` : 'Select project folder'}
+              onClick={() => void chooseFolder()}
+            >
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+              </svg>
+              <span>{pickingFolder ? 'Opening…' : activeFolderLabel}</span>
+            </button>
+          </>
+        )}
       </div>
       <span className="kova-meta-hint">↵ send · ⇧↵ newline</span>
     </div>

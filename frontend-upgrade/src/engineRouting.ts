@@ -1,3 +1,21 @@
+export type SessionMode = 'chat' | 'code';
+
+export function resolveSessionLaunch(opts: {
+  sessionMode: SessionMode;
+  repoCwd: string;
+  openCodeFree?: boolean;
+}): { requiresFolder: boolean; targetRepo: string; toolAccessOverride: 'chat' | null } {
+  if (opts.sessionMode === 'chat') {
+    return { requiresFolder: false, targetRepo: '', toolAccessOverride: 'chat' };
+  }
+  const cleanRepo = opts.repoCwd.trim();
+  return {
+    requiresFolder: cleanRepo.length === 0,
+    targetRepo: cleanRepo,
+    toolAccessOverride: null,
+  };
+}
+
 export type AutoRunTarget =
   | { mode: 'engine' }
   | { mode: 'cli'; providerId?: 'claude-sub' | 'codex-sub' | 'gemini-sub' | 'opencode-sub' };

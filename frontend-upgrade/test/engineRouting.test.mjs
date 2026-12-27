@@ -1,6 +1,29 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { detectRunTarget } from '../src/engineRouting.ts';
+import { detectRunTarget, resolveSessionLaunch } from '../src/engineRouting.ts';
+
+test('resolveSessionLaunch separates Chat mode (no folder) from Code mode (folder required)', () => {
+  assert.deepEqual(resolveSessionLaunch({ sessionMode: 'chat', repoCwd: '' }), {
+    requiresFolder: false,
+    targetRepo: '',
+    toolAccessOverride: 'chat',
+  });
+  assert.deepEqual(resolveSessionLaunch({ sessionMode: 'chat', repoCwd: '/tmp/repo' }), {
+    requiresFolder: false,
+    targetRepo: '',
+    toolAccessOverride: 'chat',
+  });
+  assert.deepEqual(resolveSessionLaunch({ sessionMode: 'code', repoCwd: '   ' }), {
+    requiresFolder: true,
+    targetRepo: '',
+    toolAccessOverride: null,
+  });
+  assert.deepEqual(resolveSessionLaunch({ sessionMode: 'code', repoCwd: '/tmp/repo' }), {
+    requiresFolder: false,
+    targetRepo: '/tmp/repo',
+    toolAccessOverride: null,
+  });
+});
 
 test('defaults to native Rust Engine for ordinary prompts and cli mentions', () => {
   assert.deepEqual(detectRunTarget('fix the auth bug'), { mode: 'engine' });
