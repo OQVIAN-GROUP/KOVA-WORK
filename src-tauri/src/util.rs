@@ -18,11 +18,58 @@ pub fn now_epoch_ms_i64() -> i64 {
     now_epoch_ms() as i64
 }
 
+/// Strips AppImage `APPDIR` entries from colon-separated loader env vars so
+/// host binaries (`zenity`, `curl`, `secret-tool`, etc.) never load incompatible
+/// bundled libraries from the AppImage mount.
+#[cfg(any(target_os = "linux", test))]
+fn filter_appdir_env_value(val: &str, appdir: &str) -> Option<String> {
+    let kept: Vec<&str> = val
+        .split(':')
+        .filter(|seg| !seg.is_empty() && !seg.starts_with(appdir))
+        .collect();
+    if kept.is_empty() {
+        None
+    } else {
+        Some(kept.join(":"))
+    }
+}
+
 /// Passes `CREATE_NO_WINDOW` (0x0800_0000) on Windows so GUI-subsystem
 /// parents spawning console-subsystem children (curl, git, CLI providers)
-/// never flash a visible console window. No-op on other platforms.
-#[cfg(not(windows))]
+/// never flash a visible console window. On Linux, strips AppImage `APPDIR`
+/// library/plugin overrides so host subprocesses don't hit symbol lookup errors.
+#[cfg(all(not(windows), not(target_os = "linux")))]
 pub fn no_window(command: std::process::Command) -> std::process::Command {
+    command
+}
+
+#[cfg(target_os = "linux")]
+pub fn no_window(mut command: std::process::Command) -> std::process::Command {
+    if let Some(appdir_os) = std::env::var_os("APPDIR") {
+        let appdir = appdir_os.to_string_lossy();
+        if !appdir.is_empty() {
+            for key in [
+                "LD_LIBRARY_PATH",
+                "LD_PRELOAD",
+                "GIO_MODULE_DIR",
+                "GTK_PATH",
+                "GDK_PIXBUF_MODULE_FILE",
+                "QT_PLUGIN_PATH",
+            ] {
+                if let Some(val_os) = std::env::var_os(key) {
+                    let val = val_os.to_string_lossy();
+                    match filter_appdir_env_value(&val, &appdir) {
+                        Some(clean) => {
+                            command.env(key, clean);
+                        }
+                        None => {
+                            command.env_remove(key);
+                        }
+                    }
+                }
+            }
+        }
+    }
     command
 }
 
@@ -332,6 +379,21 @@ mod tests {
         assert!(err.contains("exceeds 8 byte limit"), "unexpected error: {err}");
         assert_eq!(fs::read(&oversized).unwrap().len(), 64);
         let _ = fs::remove_dir_all(oversized.parent().unwrap());
+    }
+
+    #[test]
+    fn filter_appdir_env_value_strips_appimage_mount_and_keeps_host_paths() {
+        assert_eq!(
+            filter_appdir_env_value("/tmp/.mount_KOVA123/usr/lib:/opt/custom/lib", "/tmp/.mount_KOVA123"),
+            Some("/opt/custom/lib".to_string())
+        );
+        assert_eq!(
+            filter_appdir_env_value(
+                "/tmp/.mount_KOVA123/usr/lib:/tmp/.mount_KOVA123/usr/lib/x86_64-linux-gnu",
+                "/tmp/.mount_KOVA123"
+            ),
+            None
+        );
     }
 
     #[test]

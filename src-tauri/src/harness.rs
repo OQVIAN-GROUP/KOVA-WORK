@@ -189,7 +189,7 @@ fn harness_pick_folder_blocking(initial: Option<String>) -> Result<Option<String
 
     #[cfg(target_os = "linux")]
     let raw_out: Option<String> = {
-        let mut zenity = Command::new("zenity");
+        let mut zenity = crate::util::no_window(Command::new("zenity"));
         zenity.args(["--file-selection", "--directory", "--title=Select project folder"]);
         if let Some(ref d) = start_dir {
             let mut s = d.to_string_lossy().to_string();
@@ -214,7 +214,7 @@ fn harness_pick_folder_blocking(initial: Option<String>) -> Result<Option<String
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let mut kdialog = Command::new("kdialog");
+                let mut kdialog = crate::util::no_window(Command::new("kdialog"));
                 kdialog.arg("--getexistingdirectory");
                 kdialog.arg(start_dir.as_deref().unwrap_or_else(|| Path::new(".")));
                 kdialog.args(["--title", "Select project folder"]);
@@ -294,7 +294,7 @@ pub fn shell_open_url(url: String) -> Result<(), String> {
     let clean = validate_external_url(&url)?;
     #[cfg(target_os = "linux")]
     let mut cmd = {
-        let mut c = Command::new("xdg-open");
+        let mut c = crate::util::no_window(Command::new("xdg-open"));
         c.arg(&clean);
         c
     };

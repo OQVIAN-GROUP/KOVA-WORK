@@ -286,7 +286,7 @@ pub(crate) fn scrub_json_value(val: &serde_json::Value, secrets: &[&str]) -> ser
 fn detect_keychain_backend() -> Option<&'static str> {
     #[cfg(target_os = "linux")]
     {
-        let status = Command::new("secret-tool")
+        let status = crate::util::no_window(Command::new("secret-tool"))
             .arg("--help")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -308,7 +308,7 @@ fn detect_keychain_backend() -> Option<&'static str> {
 fn keychain_store(name: &str, value: &str) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     {
-        let mut child = Command::new("secret-tool")
+        let mut child = crate::util::no_window(Command::new("secret-tool"))
             .args([
                 "store",
                 "--label",
@@ -368,7 +368,7 @@ fn keychain_store(name: &str, value: &str) -> Result<(), String> {
 fn keychain_lookup(name: &str) -> Option<String> {
     #[cfg(target_os = "linux")]
     {
-        let out = Command::new("secret-tool")
+        let out = crate::util::no_window(Command::new("secret-tool"))
             .args(["lookup", "service", KEYCHAIN_SERVICE, "name", name])
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -414,7 +414,7 @@ fn keychain_lookup(name: &str) -> Option<String> {
 fn keychain_clear(name: &str) {
     #[cfg(target_os = "linux")]
     {
-        let _ = Command::new("secret-tool")
+        let _ = crate::util::no_window(Command::new("secret-tool"))
             .args(["clear", "service", KEYCHAIN_SERVICE, "name", name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
