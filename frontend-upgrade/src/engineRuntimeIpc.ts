@@ -125,8 +125,13 @@ export interface SessionDeleteResult {
 
 export interface SessionStatsSummary {
   sessionId: string;
-  eventCount?: number;
-  [key: string]: unknown;
+  title: string;
+  totalEvents: number;
+  userTurns: number;
+  assistantTurns: number;
+  toolCalls: number;
+  failedToolCalls: number;
+  chainValid: boolean;
 }
 
 export interface RepoOverviewSummary {
@@ -192,8 +197,8 @@ export function cancelAllRuns(): Promise<{ ok: boolean }> {
   return invoke<{ ok: boolean }>('engine_cancel_all');
 }
 
-export function resetAllBreakers(): Promise<{ reset: number }> {
-  return invoke<{ reset: number }>('harness_breaker_reset_all');
+export function resetAllBreakers(): Promise<number> {
+  return invoke<number>('harness_breaker_reset_all');
 }
 
 export function listBgProcs(): Promise<BgProcSummary[]> {
@@ -266,7 +271,14 @@ export function listMemories(
   workspaceId: string,
   limit?: number,
 ): Promise<MemoryEntrySummary[]> {
-  return invoke<MemoryEntrySummary[]>('engine_memory_list', { workspaceId, limit });
+  return invoke<MemoryEntrySummary[]>('engine_memory_list', { workspaceId, limit: limit ?? 100 });
+}
+
+export function deleteMemory(
+  workspaceId: string,
+  id: string,
+): Promise<{ removed: boolean }> {
+  return invoke<{ removed: boolean }>('engine_memory_delete', { workspaceId, id });
 }
 
 export function updateMemory(

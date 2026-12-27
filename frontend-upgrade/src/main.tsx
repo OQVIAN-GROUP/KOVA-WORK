@@ -31,6 +31,7 @@ import HomeComposer from './HomeComposer';
 import KovaStatusPanel from './KovaStatusPanel';
 import KovaWorkRun from './KovaWorkRun';
 import KovaWorkbench from './KovaWorkbench';
+import MemoryBrowser from './MemoryBrowser';
 import { WORKBENCH_LAUNCHER_ITEMS, type WorkbenchView, type WorkbenchWidthMode } from './workbenchLogic';
 import FloatingAgent from './FloatingAgent';
 import ShortcutsHelp from './ShortcutsHelp';
@@ -244,6 +245,8 @@ function App() {
   const [threadsOpen,setThreadsOpen] = useState(true);
   const [threadFilter,setThreadFilter] = useState<'all' | 'chats' | 'rooms'>('all');
   const [activeSessionId,setActiveSessionId] = useState<string | null>(null);
+  const [activeEngineSessionId,setActiveEngineSessionId] = useState<string | null>(null);
+  const [memoryOpen,setMemoryOpen] = useState(false);
   const [sessionResetTick,setSessionResetTick] = useState(0);
   const [kits,setKits] = useState<KitItem[]>(() => loadKits('company'));
   const [activeKitId,setActiveKitId] = useState<string | null>(null);
@@ -735,6 +738,10 @@ function App() {
               <PageIcon name="search" size={14} strokeWidth={1.65} />
               <span>Find</span>
             </button>
+            <button type="button" className="flat-nav-item" onClick={() => setMemoryOpen(true)}>
+              <PageIcon name="database" size={14} strokeWidth={1.65} />
+              <span>Memory</span>
+            </button>
             <button type="button" className="flat-nav-item" aria-current={section === 'Tasks' ? 'page' : undefined} onClick={() => navigateSection('Tasks')}>
               <PageIcon name="folder" size={14} strokeWidth={1.65} />
               <span>Spaces</span>
@@ -1022,6 +1029,8 @@ function App() {
         onToggleWorkbench={() => setWorkbenchOpen(prev => !prev)}
         onOpenSettings={() => navigateSection('Workspace settings')}
         onOpenExtensions={() => openSettingsSection('extensions')}
+        sessionId={activeEngineSessionId}
+        onOpenMemory={() => setMemoryOpen(true)}
       />}
       {section === 'KOVA Agent' && <KovaWorkbench
         open={workbenchOpen && section === 'KOVA Agent'}
@@ -1086,6 +1095,7 @@ function App() {
           onOpenConnectors={() => navigateSection('Connectors')}
           onBusyChange={setHomeRunBusy}
           onActiveChange={setHomeHasTurns}
+          onEngineSessionChange={setActiveEngineSessionId}
           stopSignal={homeStopSignal}
           compactSignal={homeCompactSignal}
           exportSignal={homeExportSignal}
@@ -1162,6 +1172,7 @@ function App() {
       </div>
     </main>
     {botEnabled && <FloatingAgent draft={homeDraft} setDraft={setHomeDraft} onNavigate={navigateSection} onHideBot={()=>changeBot(false)} onStartSession={msg => { navigateSection('KOVA Agent'); startChatSession(msg); }} onOpenRepos={() => openSettingsSection('repos')} />}
+    {memoryOpen && <MemoryBrowser workspaceId={workspaceId ?? workspace} available={available} onClose={() => setMemoryOpen(false)} />}
 
     </div>
     <ShortcutsHelp open={shortcutsOpen} onClose={()=>setShortcutsOpen(false)} />

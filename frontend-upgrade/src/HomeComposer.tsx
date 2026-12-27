@@ -20,10 +20,12 @@ import {
 } from '@hugeicons/core-free-icons';
 import PromptBar, { type PromptBarCommand, type PromptBarModel, type PromptBarSource } from './components/PromptBar';
 import { expandAtMentions, splitSlashCommand } from './promptTokens';
-import { PREVIEW_PROVIDERS } from './providersCatalog';
+import { PREVIEW_PROVIDERS, catalogStatusSummary, type ModelCatalogResult } from './providersCatalog';
 import { PROVIDERS_CHANGED_EVENT } from './connectProviderLogic';
 import { DEFAULT_LAST_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
 import { TRUSTED_REPOS_CHANGED_EVENT, loadLastFolder, pickAndTrustFolder } from './pickFolder';
+import { getRepoOverview, type RepoOverviewSummary } from './engineRuntimeIpc';
+import { parseRepoOverview, repoOverviewChips } from './enginePanelLogic';
 import type { CapabilitiesState } from './capabilities';
 import type { WorkbenchTab } from './workbenchLogic';
 import './kova-prompt.css';
@@ -297,6 +299,8 @@ export default function HomeComposer({
   const [permOpen, setPermOpen] = useState(false);
   const [activeFolder, setActiveFolder] = useState('');
   const [folderTrusted, setFolderTrusted] = useState(true);
+  const [repoOverview, setRepoOverview] = useState<RepoOverviewSummary | null>(null);
+  const [repoOverviewError, setRepoOverviewError] = useState('');
   const [pickingFolder, setPickingFolder] = useState(false);
   const permRef = useRef<HTMLDivElement>(null);
 
@@ -512,6 +516,35 @@ export default function HomeComposer({
     return () => { alive = false; };
   }, [available, activeFolder]);
 
+  useEffect(() => {
+    const clean = activeFolder.trim();
+    if (!available || !clean || !folderTrusted) {
+      setRepoOverview(null);
+      setRepoOverviewError('');
+      return;
+    }
+    let alive = true;
+    setRepoOverviewError('');
+    void getRepoOverview(clean)
+      .then(raw => {
+        if (!alive) return;
+        try {
+          setRepoOverview(parseRepoOverview(raw));
+        } catch (reason) {
+          setRepoOverview(null);
+          setRepoOverviewError(errorMessage(reason));
+        }
+      })
+      .catch(reason => {
+        if (!alive) return;
+        setRepoOverview(null);
+        setRepoOverviewError(errorMessage(reason));
+      });
+    return () => { alive = false; };
+  }, [available, activeFolder, folderTrusted]);
+
+  const overviewChips = useMemo(() => repoOverviewChips(repoOverview), [repoOverview]);
+
   const visibleCommands = useMemo(
     () => promptCommands.filter(c => !(capabilities && !capabilities.kits && c.name === '/kits')),
     [capabilities],
@@ -536,14 +569,11 @@ export default function HomeComposer({
     const fetchModels = () => {
       const current = ++request;
       setModelsStatus('Loading models…');
-      invoke<{
-        models: Array<{ providerId: string; providerLabel: string; id: string; name: string; free: boolean }>;
-        providers: Array<{ providerId: string; providerLabel: string; state: string; summary: string; modelCount: number }>;
-      }>('providers_fetch_catalog')
+      invoke<ModelCatalogResult>('providers_fetch_catalog')
         .then(catalog => {
           if (!active || current !== request) return;
           const items = Array.isArray(catalog?.models) ? catalog.models : [];
-          const providers = Array.isArray(catalog?.providers) ? catalog.providers : [];
+          const summary = catalog ? catalogStatusSummary(catalog) : '';
           if (items.length > 0) {
             setLiveModels(items.map(m => ({
               key: `${m.providerId}::${m.id}`,
@@ -551,18 +581,10 @@ export default function HomeComposer({
               group: m.providerLabel,
               free: m.free,
             })));
-            const unavailable = providers.filter(p =>
-              p.state !== 'available' && p.providerId !== 'opencode-sub',
-            );
-            setModelsStatus(unavailable.length > 0
-              ? unavailable.map(p => `${p.providerLabel}: ${p.summary}`).join(' · ')
-              : '');
+            setModelsStatus(summary);
           } else {
             setLiveModels([]);
-            const unavailable = providers.filter(p => p.state !== 'available');
-            setModelsStatus(unavailable.length > 0
-              ? unavailable.map(p => `${p.providerLabel}: ${p.summary}`).join(' · ')
-              : 'No live models returned — check provider connections in Settings → Providers.');
+            setModelsStatus(summary || 'No live models returned — check API keys in Settings → Providers.');
           }
         })
         .catch(() => {
@@ -974,6 +996,33 @@ export default function HomeComposer({
       })()}
       <span className="kova-meta-hint">↵ send · ⇧↵ newline</span>
     </div>
+    {available && folderTrusted && activeFolder && (overviewChips.length > 0 || repoOverviewError) && (
+      <div className="kova-repo-overview" aria-label="Repository overview">
+        {overviewChips.slice(0, 10).map(chip => (
+          <span
+            key={`${chip.kind}:${chip.label}`}
+            className="kova-repo-chip"
+            data-kind={chip.kind}
+            title={chip.title}
+          >
+            {chip.label}
+          </span>
+        ))}
+        {overviewChips.length > 10 && (
+          <details className="kova-repo-chip--more">
+            <summary>+{overviewChips.length - 10} more</summary>
+            {overviewChips.slice(10).map(chip => (
+              <span key={`${chip.kind}:${chip.label}`} className="kova-repo-chip" data-kind={chip.kind} title={chip.title}>{chip.label}</span>
+            ))}
+          </details>
+        )}
+        {repoOverviewError && overviewChips.length === 0 && (
+          <span className="kova-repo-chip kova-repo-chip--error" role="status">
+            Repo overview unavailable
+          </span>
+        )}
+      </div>
+    )}
     {selectedDirectRoute && (
       <div className="composer-mode-notice" role="status">
         <span>

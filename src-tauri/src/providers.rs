@@ -13,8 +13,8 @@
 use crate::secrets::{present_secret_names, read_secret_internal, write_secret_internal, SecretVaultLock};
 use crate::util::{hive_root, read_json_capped, write_json_atomic, no_window};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -62,7 +62,7 @@ fn opencode_cli_models() -> Vec<RemoteModelItem> {
     }
     reader.join().unwrap_or_default().lines()
         .filter(|id| is_opencode_catalog_model(id))
-        .take(MAX_MODELS_PER_PROVIDER).map(|id| RemoteModelItem {
+        .take(MAX_MODELS_PER_PROVIDER + 1).map(|id| RemoteModelItem {
             provider_id: "opencode-sub".into(), provider_label: "OpenCode CLI".into(),
             id: id.into(), name: id.trim_start_matches("opencode/").into(),
             free: is_opencode_cli_free_model(id),
@@ -1151,21 +1151,268 @@ pub struct RemoteModelItem {
     pub free: bool,
 }
 
+/// Per-provider catalog outcome (#312) so the selector can show partial
+/// failures and truncation instead of silently dropping providers.
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct ProviderCatalogState {
+pub struct ProviderCatalogStatus {
     pub provider_id: String,
     pub provider_label: String,
-    pub state: String,
-    pub summary: String,
+    pub ok: bool,
     pub model_count: usize,
+    pub error: Option<String>,
+    pub truncated: bool,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct ProviderCatalogResponse {
+pub struct ModelCatalogResult {
     pub models: Vec<RemoteModelItem>,
-    pub providers: Vec<ProviderCatalogState>,
+    pub statuses: Vec<ProviderCatalogStatus>,
+    pub incomplete: bool,
+}
+
+// ---------------------------------------------------------------------------
+// Per-model pricing (#313)
+// ---------------------------------------------------------------------------
+
+/// Fallback rates (USD per 1M tokens) for models that cannot be matched to a
+/// catalog price or a known static fallback. Matches the previous flat
+/// $0.003/1K input and $0.015/1K output estimate.
+pub(crate) const DEFAULT_INPUT_PER_1M: f64 = 3.0;
+pub(crate) const DEFAULT_OUTPUT_PER_1M: f64 = 15.0;
+const PRICING_CACHE_MAX_BYTES: u64 = 2 * 1024 * 1024;
+const PRICING_CACHE_MAX_ENTRIES: usize = 20_000;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ModelPricing {
+    pub input_per_1m: f64,
+    pub output_per_1m: f64,
+}
+
+impl ModelPricing {
+    pub(crate) const fn new(input_per_1m: f64, output_per_1m: f64) -> Self {
+        Self { input_per_1m, output_per_1m }
+    }
+
+    pub(crate) const fn free() -> Self {
+        Self::new(0.0, 0.0)
+    }
+
+    pub(crate) fn cost_usd(self, input_tokens: u64, output_tokens: u64) -> f64 {
+        let cost = (input_tokens as f64 / 1_000_000.0) * self.input_per_1m
+            + (output_tokens as f64 / 1_000_000.0) * self.output_per_1m;
+        ((cost * 1_000_000.0).round()) / 1_000_000.0
+    }
+}
+
+fn pricing_cache_path() -> Result<PathBuf, String> {
+    Ok(hive_root()?.join("model_pricing.json"))
+}
+
+fn canonical_pricing_provider(provider_id: &str) -> String {
+    match provider_id.trim().to_ascii_lowercase().as_str() {
+        "kilo" | "kilo-code" | "kilo_code" | "kilocode" => "kilocode-api".into(),
+        "openrouter" => "openrouter-api".into(),
+        other => other.to_string(),
+    }
+}
+
+fn normalize_pricing_key(provider_id: &str, model: &str) -> String {
+    format!(
+        "{}::{}",
+        canonical_pricing_provider(provider_id),
+        model.trim().to_ascii_lowercase()
+    )
+}
+
+fn parse_price_number(val: Option<&Value>) -> Option<f64> {
+    let n = match val? {
+        Value::String(s) => s.trim().parse::<f64>().ok()?,
+        Value::Number(n) => n.as_f64()?,
+        _ => return None,
+    };
+    (n.is_finite() && n >= 0.0).then_some(n)
+}
+
+/// Catalog pricing units differ by provider: OpenRouter and Kilo expose
+/// `pricing.prompt` / `pricing.completion` as USD per token, while Chutes
+/// exposes the same keys already normalized to USD per 1M tokens. Negative
+/// sentinel values (e.g. kilo `-1`) mean unknown. Other providers are not
+/// parsed here because their pricing units are undocumented/absent.
+fn parse_catalog_pricing(provider_id: &str, entry: &Value) -> Option<ModelPricing> {
+    let provider = canonical_pricing_provider(provider_id);
+    let pricing = entry.get("pricing")?;
+    let input = parse_price_number(pricing.get("prompt"))?;
+    let output = parse_price_number(pricing.get("completion"))?;
+    match provider.as_str() {
+        "openrouter-api" | "kilocode-api" => {
+            Some(ModelPricing::new(input * 1_000_000.0, output * 1_000_000.0))
+        }
+        "chutes-api" => Some(ModelPricing::new(input, output)),
+        _ => None,
+    }
+}
+
+fn is_local_or_free_model(provider_id: &str, model: &str) -> bool {
+    let provider = provider_id.trim().to_ascii_lowercase();
+    if matches!(provider.as_str(), "ollama-local" | "lmstudio-local") {
+        return true;
+    }
+    let lower = model.trim().to_ascii_lowercase();
+    lower == "kilo-auto/free"
+        || lower == "big-pickle"
+        || lower.ends_with(":free")
+        || lower.ends_with("/free")
+        || lower.ends_with("-free")
+        || lower.contains("/free/")
+}
+
+fn static_fallback_pricing(model: &str) -> Option<ModelPricing> {
+    let lower = model.trim().to_ascii_lowercase();
+    let m = lower
+        .strip_prefix("models/")
+        .unwrap_or(&lower)
+        .rsplit('/')
+        .next()
+        .unwrap_or(&lower);
+    // OpenAI
+    if m.starts_with("gpt-4.1-nano") {
+        return Some(ModelPricing::new(0.10, 0.40));
+    }
+    if m.starts_with("gpt-4.1-mini") {
+        return Some(ModelPricing::new(0.40, 1.60));
+    }
+    if m.starts_with("gpt-4.1") {
+        return Some(ModelPricing::new(2.00, 8.00));
+    }
+    if m.starts_with("gpt-4o-mini") {
+        return Some(ModelPricing::new(0.15, 0.60));
+    }
+    if m.starts_with("gpt-4o") {
+        return Some(ModelPricing::new(2.50, 10.00));
+    }
+    if m.starts_with("gpt-5-nano") {
+        return Some(ModelPricing::new(0.05, 0.40));
+    }
+    if m.starts_with("gpt-5-mini") {
+        return Some(ModelPricing::new(0.25, 2.00));
+    }
+    if m.starts_with("gpt-5") {
+        return Some(ModelPricing::new(1.25, 10.00));
+    }
+    if m.starts_with("o4-mini") || m.starts_with("o3-mini") {
+        return Some(ModelPricing::new(1.10, 4.40));
+    }
+    if m == "o3" || m.starts_with("o3-2") {
+        return Some(ModelPricing::new(2.00, 8.00));
+    }
+    // Anthropic
+    if m.contains("opus") {
+        return Some(ModelPricing::new(15.00, 75.00));
+    }
+    if m.contains("sonnet") {
+        return Some(ModelPricing::new(3.00, 15.00));
+    }
+    if m.contains("haiku") {
+        return Some(ModelPricing::new(0.80, 4.00));
+    }
+    // Google Gemini
+    if m.contains("gemini") {
+        if m.contains("flash-lite") {
+            return Some(ModelPricing::new(0.10, 0.40));
+        }
+        if m.contains("flash") {
+            return Some(ModelPricing::new(0.30, 2.50));
+        }
+        if m.contains("pro") {
+            return Some(ModelPricing::new(1.25, 10.00));
+        }
+    }
+    None
+}
+
+/// Resolve pricing from (in order): free/local rules, catalog cache, static
+/// OpenAI/Anthropic/Gemini fallback, then the conservative default.
+fn resolve_model_pricing(
+    provider_id: &str,
+    model: &str,
+    catalog: &BTreeMap<String, ModelPricing>,
+) -> ModelPricing {
+    if is_local_or_free_model(provider_id, model) {
+        return ModelPricing::free();
+    }
+    let trimmed = model.trim();
+    if let Some(p) = catalog.get(&normalize_pricing_key(provider_id, trimmed)) {
+        return *p;
+    }
+    let stripped = trimmed.trim_start_matches("models/");
+    if stripped != trimmed {
+        if let Some(p) = catalog.get(&normalize_pricing_key(provider_id, stripped)) {
+            return *p;
+        }
+    }
+    if let Some(p) = static_fallback_pricing(trimmed) {
+        return p;
+    }
+    ModelPricing::new(DEFAULT_INPUT_PER_1M, DEFAULT_OUTPUT_PER_1M)
+}
+
+fn read_pricing_cache() -> BTreeMap<String, ModelPricing> {
+    let Ok(path) = pricing_cache_path() else {
+        return BTreeMap::new();
+    };
+    let Ok(val) = read_json_capped(&path, PRICING_CACHE_MAX_BYTES, json!({})) else {
+        return BTreeMap::new();
+    };
+    let Some(entries) = val.get("entries").and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    entries
+        .iter()
+        .filter_map(|(key, raw)| {
+            serde_json::from_value::<ModelPricing>(raw.clone())
+                .ok()
+                .filter(|p| p.input_per_1m.is_finite() && p.output_per_1m.is_finite())
+                .map(|p| (key.clone(), p))
+        })
+        .collect()
+}
+
+/// Merge freshly fetched catalog pricing into the on-disk cache. Best effort:
+/// pricing persistence must never break model discovery.
+fn store_catalog_pricing(fresh: &BTreeMap<String, ModelPricing>) {
+    if fresh.is_empty() {
+        return;
+    }
+    let Ok(path) = pricing_cache_path() else {
+        return;
+    };
+    let mut merged = read_pricing_cache();
+    for (key, pricing) in fresh {
+        merged.insert(key.clone(), *pricing);
+    }
+    if merged.len() > PRICING_CACHE_MAX_ENTRIES {
+        let keep_from = merged.len() - PRICING_CACHE_MAX_ENTRIES;
+        let keys: Vec<String> = merged.keys().skip(keep_from).cloned().collect();
+        merged.retain(|k, _| keys.iter().any(|keep| keep == k));
+    }
+    let payload = json!({ "version": 1, "entries": merged });
+    let _ = write_json_atomic(&path, &payload, PRICING_CACHE_MAX_BYTES);
+}
+
+pub(crate) fn model_pricing(provider_id: &str, model: &str) -> ModelPricing {
+    resolve_model_pricing(provider_id, model, &read_pricing_cache())
+}
+
+pub(crate) fn estimate_model_cost_usd(
+    provider_id: &str,
+    model: &str,
+    input_tokens: u64,
+    output_tokens: u64,
+) -> f64 {
+    model_pricing(provider_id, model).cost_usd(input_tokens, output_tokens)
 }
 
 const MAX_MODELS_PER_PROVIDER: usize = 1000;
@@ -1248,14 +1495,30 @@ fn entry_supports_generation(entry: &Value) -> bool {
         .any(|m| m.as_str().map(|s| s == "generateContent").unwrap_or(false))
 }
 
+#[cfg(test)]
 fn parse_models_response(
     provider_id: &str,
     provider_label: &str,
     raw_json: &str,
 ) -> Result<Vec<RemoteModelItem>, String> {
+    parse_models_response_with_pricing(provider_id, provider_label, raw_json)
+        .map(|(items, _, _)| items)
+}
+
+type ParsedModelCatalog = (Vec<RemoteModelItem>, BTreeMap<String, ModelPricing>, bool);
+
+/// Parse a provider `/models` response into items plus any catalog pricing.
+/// Returns `(models, pricing, truncated)` where `truncated` is true when the
+/// provider's cap dropped entries.
+fn parse_models_response_with_pricing(
+    provider_id: &str,
+    provider_label: &str,
+    raw_json: &str,
+) -> Result<ParsedModelCatalog, String> {
     let val: Value =
         serde_json::from_str(raw_json).map_err(|e| format!("Invalid models JSON: {e}"))?;
     let mut items = Vec::new();
+    let mut pricing_map = BTreeMap::new();
     let mut seen = HashSet::new();
 
     let (entries, is_models_shape) = if let Some(arr) = val.get("data").and_then(Value::as_array) {
@@ -1321,6 +1584,12 @@ fn parse_models_response(
                 || id.contains("/free")
                 || id.ends_with("-free")
                 || name.to_ascii_lowercase().contains("free");
+            let key = normalize_pricing_key(provider_id, id);
+            if free {
+                pricing_map.insert(key, ModelPricing::free());
+            } else if let Some(pricing) = parse_catalog_pricing(provider_id, entry) {
+                pricing_map.insert(key, pricing);
+            }
             items.push(RemoteModelItem {
                 provider_id: provider_id.to_string(),
                 provider_label: provider_label.to_string(),
@@ -1336,10 +1605,11 @@ fn parse_models_response(
             .cmp(&a.free)
             .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
     });
-    if items.len() > MAX_MODELS_PER_PROVIDER {
+    let truncated = items.len() > MAX_MODELS_PER_PROVIDER;
+    if truncated {
         items.truncate(MAX_MODELS_PER_PROVIDER);
     }
-    Ok(items)
+    Ok((items, pricing_map, truncated))
 }
 
 fn resolve_provider_secret(cfg: &ProviderConfig) -> Option<String> {
@@ -1355,25 +1625,68 @@ fn resolve_provider_secret(cfg: &ProviderConfig) -> Option<String> {
         })
 }
 
-fn fetch_models_for_provider(cfg: &ProviderConfig, secret: Option<&str>) -> Result<Vec<RemoteModelItem>, String> {
+/// Build provider-specific auth headers for the `/models` request. Kept pure
+/// so unit tests can verify header names without making network calls.
+fn models_auth_headers(
+    provider_id: &str,
+    secret: Option<&str>,
+) -> Result<Vec<(&'static str, String)>, String> {
+    let key_lower = provider_id.to_ascii_lowercase();
+    if matches!(key_lower.as_str(), "anthropic" | "anthropic-api") {
+        let key = secret
+            .filter(|s| !s.is_empty())
+            .ok_or("Missing Anthropic key")?;
+        return Ok(vec![
+            ("x-api-key", key.to_string()),
+            ("anthropic-version", "2023-06-01".to_string()),
+        ]);
+    }
+    if matches!(key_lower.as_str(), "gemini" | "gemini-api" | "google") {
+        let key = secret
+            .filter(|s| !s.is_empty())
+            .ok_or("Missing Gemini key")?;
+        return Ok(vec![("x-goog-api-key", key.to_string())]);
+    }
+    Ok(secret
+        .filter(|s| !s.is_empty())
+        .map(|key| vec![("Authorization", format!("Bearer {key}"))])
+        .unwrap_or_default())
+}
+
+fn models_http_error_message(provider_label: &str, status: reqwest::StatusCode) -> String {
+    match status.as_u16() {
+        401 | 403 => format!(
+            "{provider_label} rejected the API key ({status}). Check the key in Settings \u{2192} Providers."
+        ),
+        404 => format!(
+            "{provider_label} does not expose a /models endpoint ({status}). Enter a model ID manually."
+        ),
+        429 => format!(
+            "{provider_label} rate-limited the model catalog ({status}). Retry in a moment."
+        ),
+        _ => format!("{provider_label} model list failed ({status})"),
+    }
+}
+
+fn fetch_models_for_provider(
+    cfg: &ProviderConfig,
+    secret: Option<&str>,
+) -> Result<ParsedModelCatalog, String> {
     let base = validate_base_url(cfg.base_url.as_deref().unwrap_or(""))?;
     let is_loopback_http = base.starts_with("http://");
-    let key_lower = cfg.id.to_ascii_lowercase();
     let url = models_url_for_provider(&cfg.id, &base);
     let client = models_http_client(is_loopback_http)?;
     let mut req = client.get(&url).header("Accept", "application/json");
 
-    if matches!(key_lower.as_str(), "anthropic" | "anthropic-api") {
-        let key = secret.filter(|s| !s.is_empty()).ok_or("Missing Anthropic key")?;
-        req = req
-            .header("x-api-key", key)
-            .header("anthropic-version", "2023-06-01");
-    } else if matches!(key_lower.as_str(), "gemini" | "gemini-api" | "google") {
-        let key = secret.filter(|s| !s.is_empty()).ok_or("Missing Gemini key")?;
-        req = req.header("x-goog-api-key", key);
-    } else if let Some(key) = secret.filter(|s| !s.is_empty()) {
-        req = req.header("Authorization", format!("Bearer {key}"));
-    } else if !is_loopback_http && !is_public_model_catalog_provider(&cfg.id) {
+    let auth_headers = models_auth_headers(&cfg.id, secret)?;
+    let has_auth = !auth_headers.is_empty();
+    for (name, value) in auth_headers {
+        req = req.header(name, value);
+    }
+    if !has_auth
+        && !is_loopback_http
+        && !is_public_model_catalog_provider(&cfg.id)
+    {
         return Err("Missing API key".into());
     }
 
@@ -1383,12 +1696,12 @@ fn fetch_models_for_provider(cfg: &ProviderConfig, secret: Option<&str>) -> Resu
     })?;
     let status = resp.status();
     if !status.is_success() {
-        return Err(format!("HTTP model list failed ({status})"));
+        return Err(models_http_error_message(&cfg.label, status));
     }
     let body = resp
         .text()
         .map_err(|e| format!("Failed reading models body: {e}"))?;
-    parse_models_response(&cfg.id, &cfg.label, &body)
+    parse_models_response_with_pricing(&cfg.id, &cfg.label, &body)
 }
 
 fn run_subscription_cli_models(cfg: &ProviderConfig) -> Result<Vec<RemoteModelItem>, String> {
@@ -1493,7 +1806,7 @@ fn parse_subscription_cli_models(
         });
     }
     items.sort_by_key(|item| item.name.to_ascii_lowercase());
-    items.truncate(MAX_MODELS_PER_PROVIDER);
+    items.truncate(MAX_MODELS_PER_PROVIDER + 1);
     if items.is_empty() {
         return Err("CLI returned an empty model catalog".into());
     }
@@ -1501,20 +1814,41 @@ fn parse_subscription_cli_models(
 }
 
 #[tauri::command]
-pub async fn providers_fetch_models(app: tauri::AppHandle, provider_id: Option<String>) -> Result<Vec<RemoteModelItem>, String> {
-    use tauri::Manager;
-    crate::util::run_blocking(move || providers_fetch_models_blocking(app.state::<ProvidersLock>(), provider_id)).await
-}
-
-fn providers_fetch_models_blocking(
-    lock: State<'_, ProvidersLock>,
+pub async fn providers_fetch_models(
+    app: tauri::AppHandle,
     provider_id: Option<String>,
 ) -> Result<Vec<RemoteModelItem>, String> {
+    use tauri::Manager;
+    crate::util::run_blocking(move || {
+        providers_fetch_catalog_blocking(app.state::<ProvidersLock>(), provider_id)
+            .map(|r| r.models)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn providers_fetch_catalog(
+    app: tauri::AppHandle,
+    provider_id: Option<String>,
+) -> Result<ModelCatalogResult, String> {
+    use tauri::Manager;
+    crate::util::run_blocking(move || {
+        providers_fetch_catalog_blocking(app.state::<ProvidersLock>(), provider_id)
+    })
+    .await
+}
+
+fn providers_fetch_catalog_blocking(
+    lock: State<'_, ProvidersLock>,
+    provider_id: Option<String>,
+) -> Result<ModelCatalogResult, String> {
     let targets: Vec<(ProviderConfig, Option<String>)> = {
         let _guard = lock.0.lock().map_err(|_| "providers lock poisoned")?;
         let store = load_store();
-        let configs = if let Some(ref pid) = provider_id {
-            vec![find_provider(&store, pid)?]
+        let configs: Vec<ProviderConfig> = if let Some(ref pid) = provider_id {
+            vec![find_provider(&store, pid)?].into_iter()
+                .filter(|p| matches!(p.auth_method, AuthMethod::ApiKey | AuthMethod::Local))
+                .collect()
         } else {
             merged_configs(&store)
                 .into_iter()
@@ -1529,7 +1863,9 @@ fn providers_fetch_models_blocking(
             .into_iter()
             .filter_map(|cfg| {
                 let sec = resolve_provider_secret(&cfg);
-                if cfg.auth_method == AuthMethod::Local
+                let explicit = provider_id.is_some() && cfg.id != "opencode-sub";
+                if explicit
+                    || cfg.auth_method == AuthMethod::Local
                     || sec.is_some()
                     || is_public_model_catalog_provider(&cfg.id)
                 {
@@ -1541,141 +1877,115 @@ fn providers_fetch_models_blocking(
             .collect()
     };
 
-    let mut all_models = Vec::new();
+    let mut statuses: Vec<ProviderCatalogStatus> = Vec::new();
+    let mut all_models: Vec<RemoteModelItem> = Vec::new();
+    let mut fresh_pricing: BTreeMap<String, ModelPricing> = BTreeMap::new();
+
     if provider_id.as_deref().is_none_or(|id| id == "opencode-sub") {
-        all_models.extend(opencode_cli_models());
+        let mut cli_models = opencode_cli_models();
+        let truncated = cli_models.len() > MAX_MODELS_PER_PROVIDER;
+        cli_models.truncate(MAX_MODELS_PER_PROVIDER);
+        statuses.push(ProviderCatalogStatus {
+            provider_id: "opencode-sub".into(),
+            provider_label: "OpenCode CLI".into(),
+            ok: !cli_models.is_empty(),
+            model_count: cli_models.len(),
+            error: cli_models.is_empty().then(|| "OpenCode CLI catalog unavailable".into()),
+            truncated,
+        });
+        all_models.extend(cli_models);
     }
+
+    let subscriptions: Vec<ProviderConfig> = {
+        let _guard = lock.0.lock().map_err(|_| "providers lock poisoned")?;
+        let store = load_store();
+        merged_configs(&store).into_iter().filter(|cfg| {
+            cfg.enabled && cfg.id != "opencode-sub"
+                && matches!(cfg.auth_method, AuthMethod::Subscription | AuthMethod::Oauth)
+                && provider_id.as_ref().is_none_or(|id| id == &cfg.id)
+        }).collect()
+    };
+    for cfg in subscriptions {
+        match run_subscription_cli_models(&cfg) {
+            Ok(mut models) => {
+                let truncated = models.len() > MAX_MODELS_PER_PROVIDER;
+                models.truncate(MAX_MODELS_PER_PROVIDER);
+                let count = models.len();
+                all_models.append(&mut models);
+                statuses.push(ProviderCatalogStatus {
+                    provider_id: cfg.id, provider_label: cfg.label, ok: true,
+                    model_count: count, error: None, truncated,
+                });
+            }
+            Err(error) => statuses.push(ProviderCatalogStatus {
+                provider_id: cfg.id, provider_label: cfg.label, ok: false,
+                model_count: 0, error: Some(error), truncated: false,
+            }),
+        }
+    }
+
     std::thread::scope(|s| {
         let handles: Vec<_> = targets
             .iter()
-            .map(|(cfg, sec)| s.spawn(move || fetch_models_for_provider(cfg, sec.as_deref())))
+            .map(|(cfg, sec)| {
+                let id = cfg.id.clone();
+                let label = cfg.label.clone();
+                let h = s.spawn(move || fetch_models_for_provider(cfg, sec.as_deref()));
+                (id, label, h)
+            })
             .collect();
-        for h in handles {
-            if let Ok(Ok(mut list)) = h.join() {
-                all_models.append(&mut list);
-                if all_models.len() >= MAX_MODELS_TOTAL {
-                    all_models.truncate(MAX_MODELS_TOTAL);
-                    break;
+        for (id, label, h) in handles {
+            match h.join() {
+                Ok(Ok((mut list, pricing, truncated))) => {
+                    fresh_pricing.extend(pricing);
+                    let count = list.len();
+                    all_models.append(&mut list);
+                    statuses.push(ProviderCatalogStatus {
+                        provider_id: id,
+                        provider_label: label,
+                        ok: true,
+                        model_count: count,
+                        error: None,
+                        truncated,
+                    });
+                }
+                Ok(Err(err)) => {
+                    statuses.push(ProviderCatalogStatus {
+                        provider_id: id,
+                        provider_label: label,
+                        ok: false,
+                        model_count: 0,
+                        error: Some(err),
+                        truncated: false,
+                    });
+                }
+                Err(_) => {
+                    statuses.push(ProviderCatalogStatus {
+                        provider_id: id,
+                        provider_label: label,
+                        ok: false,
+                        model_count: 0,
+                        error: Some("Model fetch task failed".into()),
+                        truncated: false,
+                    });
                 }
             }
         }
     });
 
-    Ok(all_models)
-}
+    store_catalog_pricing(&fresh_pricing);
 
-fn providers_fetch_catalog_blocking(
-    lock: State<'_, ProvidersLock>,
-    provider_id: Option<String>,
-) -> Result<ProviderCatalogResponse, String> {
-    let mut response = ProviderCatalogResponse {
-        models: Vec::new(),
-        providers: Vec::new(),
-    };
-    let subscription_configs: Vec<ProviderConfig> = {
-        let _guard = lock.0.lock().map_err(|_| "providers lock poisoned")?;
-        let store = load_store();
-        if let Some(ref pid) = provider_id {
-            vec![find_provider(&store, pid)?]
-        } else {
-            merged_configs(&store)
-                .into_iter()
-                .filter(|cfg| cfg.enabled && matches!(cfg.auth_method, AuthMethod::Subscription | AuthMethod::Oauth))
-                .collect()
-        }
-    };
-    for cfg in subscription_configs {
-        if cfg.id == "opencode-sub" {
-            continue;
-        }
-        let cli_installed = cfg.cli_bin.as_deref().map(cli_on_path).unwrap_or(false);
-        if !cli_installed {
-            response.providers.push(ProviderCatalogState {
-                provider_id: cfg.id.clone(),
-                provider_label: cfg.label.clone(),
-                state: "unavailable".into(),
-                summary: "CLI is not installed or is not on PATH".into(),
-                model_count: 0,
-            });
-            continue;
-        }
-        if cfg.id == "claude-sub" {
-            response.providers.push(ProviderCatalogState {
-                provider_id: cfg.id.clone(),
-                provider_label: cfg.label.clone(),
-                state: "unsupported".into(),
-                summary: "No supported non-interactive Claude CLI model discovery command".into(),
-                model_count: 0,
-            });
-            continue;
-        }
-        match run_subscription_cli_models(&cfg) {
-            Ok(mut models) => {
-                let count = models.len();
-                response.models.append(&mut models);
-                response.providers.push(ProviderCatalogState {
-                    provider_id: cfg.id.clone(),
-                    provider_label: cfg.label.clone(),
-                    state: "available".into(),
-                    summary: format!("{count} models returned by the signed-in CLI"),
-                    model_count: count,
-                });
-            }
-            Err(summary) => {
-                let state = if summary.contains("authentication") || summary.contains("Signed-in") {
-                    "auth_required"
-                } else if summary.contains("timed out") {
-                    "offline"
-                } else {
-                    "error"
-                };
-                response.providers.push(ProviderCatalogState {
-                    provider_id: cfg.id.clone(),
-                    provider_label: cfg.label.clone(),
-                    state: state.into(),
-                    summary,
-                    model_count: 0,
-                });
-            }
-        }
+    let mut incomplete = statuses.iter().any(|s| !s.ok || s.truncated);
+    if all_models.len() > MAX_MODELS_TOTAL {
+        all_models.truncate(MAX_MODELS_TOTAL);
+        incomplete = true;
     }
-    if let Ok(mut api_models) = providers_fetch_models_blocking(lock, provider_id.clone()) {
-        if provider_id.as_deref().is_none_or(|id| id == "opencode-sub") {
-            let count = api_models.iter().filter(|m| m.provider_id == "opencode-sub").count();
-            if count > 0 {
-                response.providers.push(ProviderCatalogState {
-                    provider_id: "opencode-sub".into(),
-                    provider_label: "OpenCode CLI".into(),
-                    state: "available".into(),
-                    summary: format!("{count} models returned by the OpenCode CLI"),
-                    model_count: count,
-                });
-            } else {
-                response.providers.push(ProviderCatalogState {
-                    provider_id: "opencode-sub".into(),
-                    provider_label: "OpenCode (Subscription / Go)".into(),
-                    state: "unavailable".into(),
-                    summary: "OpenCode CLI model discovery is unavailable".into(),
-                    model_count: 0,
-                });
-            }
-        }
-        response.models.append(&mut api_models);
-    }
-    response.models.truncate(MAX_MODELS_TOTAL);
-    Ok(response)
-}
 
-#[tauri::command]
-pub async fn providers_fetch_catalog(
-    app: tauri::AppHandle,
-    provider_id: Option<String>,
-) -> Result<ProviderCatalogResponse, String> {
-    use tauri::Manager;
-    crate::util::run_blocking(move || {
-        providers_fetch_catalog_blocking(app.state::<ProvidersLock>(), provider_id)
+    Ok(ModelCatalogResult {
+        models: all_models,
+        statuses,
+        incomplete,
     })
-    .await
 }
 
 #[cfg(test)]
@@ -1692,6 +2002,15 @@ mod tests {
         let codex = r#"{"models":[{"slug":"gpt-5","display_name":"GPT-5"},{"slug":"gpt-5-mini","display_name":"GPT-5 mini"}]}"#;
         let models = parse_subscription_cli_models("codex-sub", "Codex", codex).unwrap();
         assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["gpt-5", "gpt-5-mini"]);
+    }
+
+    #[test]
+    fn subscription_catalog_retains_one_extra_item_to_report_truncation() {
+        let models: Vec<_> = (0..MAX_MODELS_PER_PROVIDER + 2)
+            .map(|i| json!({ "slug": format!("model-{i}") }))
+            .collect();
+        let parsed = parse_subscription_cli_models("codex-sub", "Codex", &json!({ "models": models }).to_string()).unwrap();
+        assert_eq!(parsed.len(), MAX_MODELS_PER_PROVIDER + 1);
     }
 
     #[test]
@@ -1904,5 +2223,335 @@ mod tests {
             models_url_for_provider("openrouter-api", "https://openrouter.ai/api/v1"),
             "https://openrouter.ai/api/v1/models"
         );
+    }
+
+    fn assert_price(p: ModelPricing, input: f64, output: f64) {
+        assert!(
+            (p.input_per_1m - input).abs() < 1e-9 && (p.output_per_1m - output).abs() < 1e-9,
+            "expected {input}/{output} per 1M, got {}/{}",
+            p.input_per_1m,
+            p.output_per_1m
+        );
+    }
+
+    // ---- #313 per-model pricing ----
+
+    #[test]
+    fn free_models_cost_zero_for_local_or_free_ids() {
+        let catalog = BTreeMap::new();
+        assert_price(resolve_model_pricing("kilo", "kilo-auto/free", &catalog), 0.0, 0.0);
+        assert_price(
+            resolve_model_pricing("openrouter-api", "meta-llama/llama-3.3-70b:free", &catalog),
+            0.0,
+            0.0,
+        );
+        assert_price(
+            resolve_model_pricing("openrouter-api", "vendor/model-free", &catalog),
+            0.0,
+            0.0,
+        );
+        assert_price(resolve_model_pricing("ollama-local", "llama3.1", &catalog), 0.0, 0.0);
+        assert_price(resolve_model_pricing("lmstudio-local", "qwen", &catalog), 0.0, 0.0);
+        assert_eq!(ModelPricing::free().cost_usd(12_345, 67_890), 0.0);
+    }
+
+    #[test]
+    fn catalog_pricing_overrides_static_fallback_and_parses_per_token_units() {
+        let body = r#"{
+            "data": [
+                {"id":"anthropic/claude-sonnet-4","name":"Claude Sonnet 4",
+                 "pricing":{"prompt":"0.000003","completion":"0.000015"}},
+                {"id":"openai/gpt-4.1-mini","name":"GPT 4.1 Mini",
+                 "pricing":{"prompt":"0.0000001","completion":"0.0000004"}},
+                {"id":"kilo-auto/free","name":"Auto Free",
+                 "pricing":{"prompt":"0","completion":"0"}}
+            ]
+        }"#;
+        let (items, catalog, truncated) =
+            parse_models_response_with_pricing("openrouter-api", "OpenRouter API", body).unwrap();
+        assert!(!truncated);
+        assert_eq!(items.len(), 3);
+        let key = normalize_pricing_key("openrouter-api", "anthropic/claude-sonnet-4");
+        assert_price(catalog[&key], 3.0, 15.0);
+
+        // Catalog wins over the Anthropic static fallback when present.
+        let catalog_override = BTreeMap::from([(
+            normalize_pricing_key("openrouter-api", "anthropic/claude-sonnet-4"),
+            ModelPricing::new(2.5, 10.0),
+        )]);
+        let priced = resolve_model_pricing(
+            "openrouter-api",
+            "anthropic/claude-sonnet-4",
+            &catalog_override,
+        );
+        assert_price(priced, 2.5, 10.0);
+        assert_eq!(priced.cost_usd(1_000_000, 1_000_000), 12.5);
+
+        // Kilo sentinel "-1" is treated as unknown rather than a negative rate.
+        let kilo = r#"{"data":[{"id":"unknown/priced","pricing":{"prompt":"-1","completion":"-1"}}]}"#;
+        let (_, kilo_pricing, _) =
+            parse_models_response_with_pricing("kilocode-api", "Kilo", kilo).unwrap();
+        assert!(!kilo_pricing.contains_key(&normalize_pricing_key("kilocode-api", "unknown/priced")));
+    }
+
+    #[test]
+    fn static_fallback_covers_openai_anthropic_and_gemini() {
+        let catalog = BTreeMap::new();
+        assert_price(
+            resolve_model_pricing("openai-api", "gpt-4.1-mini", &catalog),
+            0.40,
+            1.60,
+        );
+        assert_price(
+            resolve_model_pricing("openai-api", "gpt-4.1", &catalog),
+            2.00,
+            8.00,
+        );
+        assert_price(
+            resolve_model_pricing("openai-api", "gpt-5-mini", &catalog),
+            0.25,
+            2.00,
+        );
+        assert_price(
+            resolve_model_pricing("anthropic-api", "claude-sonnet-4", &catalog),
+            3.00,
+            15.00,
+        );
+        assert_price(
+            resolve_model_pricing("anthropic-api", "claude-opus-4", &catalog),
+            15.00,
+            75.00,
+        );
+        assert_price(
+            resolve_model_pricing("anthropic-api", "claude-haiku-4", &catalog),
+            0.80,
+            4.00,
+        );
+        assert_price(
+            resolve_model_pricing("gemini-api", "gemini-2.5-flash", &catalog),
+            0.30,
+            2.50,
+        );
+        assert_price(
+            resolve_model_pricing("gemini-api", "gemini-2.5-pro", &catalog),
+            1.25,
+            10.00,
+        );
+        // Unknown model uses the conservative default rather than the old flat rate.
+        assert_price(
+            resolve_model_pricing("custom-api", "some-unknown-model", &catalog),
+            DEFAULT_INPUT_PER_1M,
+            DEFAULT_OUTPUT_PER_1M,
+        );
+        // models/ prefix from Gemini catalog IDs still resolves.
+        assert_price(
+            resolve_model_pricing("gemini-api", "models/gemini-2.5-flash", &catalog),
+            0.30,
+            2.50,
+        );
+    }
+
+    #[test]
+    fn pricing_parses_numeric_and_string_catalog_values_only_when_valid() {
+        let entry = serde_json::json!({"pricing":{"prompt":0.000001,"completion":"0.000002"}});
+        assert_price(parse_catalog_pricing("openrouter-api", &entry).unwrap(), 1.0, 2.0);
+        let negative = serde_json::json!({"pricing":{"prompt":"-1","completion":"0"}});
+        assert!(parse_catalog_pricing("kilocode-api", &negative).is_none());
+        let missing = serde_json::json!({"pricing":{"prompt":"0"}});
+        assert!(parse_catalog_pricing("openrouter-api", &missing).is_none());
+        let bad = serde_json::json!({"pricing":{"prompt":"nan","completion":"0"}});
+        assert!(parse_catalog_pricing("openrouter-api", &bad).is_none());
+        // Chutes exposes per-1M values directly, not per-token.
+        let chutes = serde_json::json!({"pricing":{"prompt":0.1,"completion":0.32}});
+        assert_price(parse_catalog_pricing("chutes-api", &chutes).unwrap(), 0.1, 0.32);
+        // Unknown provider pricing shapes are ignored instead of mis-scaled.
+        let other = serde_json::json!({"pricing":{"prompt":0.5,"completion":1.5}});
+        assert!(parse_catalog_pricing("groq-api", &other).is_none());
+    }
+
+    // ---- #312 provider catalog shapes, auth headers, caps and status contract ----
+
+    #[test]
+    fn openai_compatible_provider_shapes_preserve_identity_and_free_badges() {
+        let body = r#"{
+            "object": "list",
+            "data": [
+                {"id":"model-paid","object":"model","created":1700000000,"owned_by":"provider"},
+                {"id":"model-free:free","object":"model","created":1700000000,"owned_by":"provider"},
+                {"id":"flagged-free","object":"model","free":true}
+            ]
+        }"#;
+        for (provider_id, label) in [
+            ("chutes-api", "Chutes AI"),
+            ("groq-api", "Groq"),
+            ("deepseek-api", "DeepSeek"),
+            ("mistral-api", "Mistral AI"),
+            ("together-api", "Together AI"),
+            ("fireworks-api", "Fireworks AI"),
+            ("perplexity-api", "Perplexity AI"),
+            ("xai-api", "xAI (Grok)"),
+            ("tokenharbor-api", "Token Harbor"),
+        ] {
+            let models = parse_models_response(provider_id, label, body).unwrap();
+            assert_eq!(models.len(), 3, "{provider_id}");
+            assert!(models.iter().all(|m| m.provider_id == provider_id && m.provider_label == label));
+            assert_eq!(models.iter().filter(|m| m.free).count(), 2, "{provider_id}");
+            assert_eq!(models.iter().filter(|m| !m.free).map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["model-paid"], "{provider_id}");
+        }
+    }
+
+    #[test]
+    fn gemini_provider_shape_filters_non_generation_models_and_strips_prefix() {
+        let body = r#"{"models":[
+            {"name":"models/gemini-2.5-flash","displayName":"Gemini 2.5 Flash","supportedGenerationMethods":["generateContent","countTokens"]},
+            {"name":"models/gemini-embedding-001","displayName":"Embedding","supportedGenerationMethods":["embedContent"]},
+            {"name":"models/gemini-2.5-flash-image","displayName":"Flash Image","supportedGenerationMethods":[]}
+        ]}"#;
+        let models = parse_models_response("gemini-api", "Google Gemini API", body).unwrap();
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert!(ids.contains(&"gemini-2.5-flash"));
+        assert!(ids.contains(&"gemini-2.5-flash-image"));
+        assert!(!ids.contains(&"gemini-embedding-001"));
+        assert!(models.iter().all(|m| m.provider_id == "gemini-api"));
+    }
+
+    #[test]
+    fn auth_headers_match_provider_requirements() {
+        for id in [
+            "chutes-api",
+            "groq-api",
+            "deepseek-api",
+            "mistral-api",
+            "together-api",
+            "fireworks-api",
+            "perplexity-api",
+            "xai-api",
+            "tokenharbor-api",
+        ] {
+            let headers = models_auth_headers(id, Some("test-key")).unwrap();
+            assert_eq!(headers, vec![("Authorization", "Bearer test-key".to_string())], "{id}");
+            assert!(models_auth_headers(id, None).unwrap().is_empty());
+        }
+
+        let anthropic = models_auth_headers("anthropic-api", Some("test-key")).unwrap();
+        assert_eq!(
+            anthropic,
+            vec![
+                ("x-api-key", "test-key".to_string()),
+                ("anthropic-version", "2023-06-01".to_string())
+            ]
+        );
+        assert_eq!(
+            models_auth_headers("anthropic-api", None).unwrap_err(),
+            "Missing Anthropic key"
+        );
+
+        let gemini = models_auth_headers("gemini-api", Some("test-key")).unwrap();
+        assert_eq!(gemini, vec![("x-goog-api-key", "test-key".to_string())]);
+        assert_eq!(
+            models_auth_headers("gemini-api", None).unwrap_err(),
+            "Missing Gemini key"
+        );
+    }
+
+    #[test]
+    fn missing_key_for_keyed_provider_is_actionable_and_secret_free() {
+        let cfg = ProviderConfig {
+            id: "groq-api".into(),
+            label: "Groq".into(),
+            auth_method: AuthMethod::ApiKey,
+            base_url: Some("https://api.groq.com/openai/v1".into()),
+            cli_bin: None,
+            secret_name: None,
+            env_var: None,
+            login_command: None,
+            model_hint: None,
+            enabled: true,
+            custom: false,
+        };
+        let err = fetch_models_for_provider(&cfg, None).unwrap_err();
+        assert_eq!(err, "Missing API key");
+    }
+
+    #[test]
+    fn models_urls_for_added_providers_use_openai_compatible_models_endpoint() {
+        for (id, base) in [
+            ("chutes-api", "https://llm.chutes.ai/v1"),
+            ("groq-api", "https://api.groq.com/openai/v1"),
+            ("deepseek-api", "https://api.deepseek.com"),
+            ("mistral-api", "https://api.mistral.ai/v1"),
+            ("together-api", "https://api.together.xyz/v1"),
+            ("fireworks-api", "https://api.fireworks.ai/inference/v1"),
+            ("perplexity-api", "https://api.perplexity.ai"),
+            ("xai-api", "https://api.x.ai/v1"),
+            ("tokenharbor-api", "https://tokenharbor.ai/v1"),
+        ] {
+            assert_eq!(models_url_for_provider(id, base), format!("{base}/models"), "{id}");
+        }
+    }
+
+    #[test]
+    fn http_model_errors_are_actionable_and_secret_free() {
+        let unauthorized = models_http_error_message("Groq", reqwest::StatusCode::UNAUTHORIZED);
+        assert!(unauthorized.contains("Groq"));
+        assert!(unauthorized.contains("401"));
+        assert!(unauthorized.contains("Check the key"));
+        let not_found = models_http_error_message("Perplexity AI", reqwest::StatusCode::NOT_FOUND);
+        assert!(not_found.contains("Perplexity AI"));
+        assert!(not_found.contains("does not expose a /models endpoint"));
+        assert!(not_found.contains("Enter a model ID manually"));
+        let rate = models_http_error_message("Chutes AI", reqwest::StatusCode::TOO_MANY_REQUESTS);
+        assert!(rate.contains("rate-limited"));
+        let secret = "sk-super-secret-value";
+        for msg in [unauthorized, not_found, rate] {
+            assert!(!msg.contains(secret));
+        }
+    }
+
+    #[test]
+    fn provider_cap_marks_catalog_truncated_and_total_cap_is_incomplete() {
+        let mut big = Vec::new();
+        for i in 0..(MAX_MODELS_PER_PROVIDER + 5) {
+            big.push(format!(r#"{{"id":"vendor/model-{i:04}"}}"#));
+        }
+        let body = format!(r#"{{"data":[{}]}}"#, big.join(","));
+        let (models, _, truncated) =
+            parse_models_response_with_pricing("groq-api", "Groq", &body).unwrap();
+        assert_eq!(models.len(), MAX_MODELS_PER_PROVIDER);
+        assert!(truncated);
+
+        let result = ModelCatalogResult {
+            models: vec![],
+            statuses: vec![
+                ProviderCatalogStatus {
+                    provider_id: "groq-api".into(),
+                    provider_label: "Groq".into(),
+                    ok: true,
+                    model_count: MAX_MODELS_PER_PROVIDER,
+                    error: None,
+                    truncated: true,
+                },
+                ProviderCatalogStatus {
+                    provider_id: "xai-api".into(),
+                    provider_label: "xAI (Grok)".into(),
+                    ok: false,
+                    model_count: 0,
+                    error: Some("HTTP model list failed (401 Unauthorized)".into()),
+                    truncated: false,
+                },
+            ],
+            incomplete: true,
+        };
+        let json = serde_json::to_value(&result).unwrap();
+        assert_eq!(json["incomplete"], true);
+        assert_eq!(json["statuses"][0]["providerId"], "groq-api");
+        assert_eq!(json["statuses"][0]["modelCount"], MAX_MODELS_PER_PROVIDER);
+        assert_eq!(json["statuses"][0]["truncated"], true);
+        assert_eq!(json["statuses"][1]["ok"], false);
+        assert_eq!(
+            json["statuses"][1]["error"],
+            "HTTP model list failed (401 Unauthorized)"
+        );
+        assert_eq!(MAX_MODELS_TOTAL / MAX_MODELS_PER_PROVIDER, 4);
     }
 }
