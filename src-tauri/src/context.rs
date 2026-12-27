@@ -1857,6 +1857,7 @@ pub fn ox_expand_refs(text: String, repo_cwd: Option<String>) -> Result<Vec<Expa
 }
 
 #[cfg(test)]
+#[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
 
