@@ -2512,4 +2512,11 @@ rl.on("line", (line) => {
         close_warm_mcp_session("mock_warm");
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn mcp_pool_status_and_evict_handle_empty_pool_cleanly() {
+        assert!(extensions_mcp_pool_status().is_ok());
+        let res = extensions_mcp_pool_evict(Some("__nonexistent_server__".into())).unwrap();
+        assert_eq!(res["evicted"], 0);
+    }
 }

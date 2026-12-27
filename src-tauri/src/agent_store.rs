@@ -394,7 +394,7 @@ pub fn rename_session(
     if clean.is_empty() {
         return Err("Session title cannot be empty".into());
     }
-    let now = now_epoch_ms();
+    let now = now_epoch_ms() as i64;
     let changed = conn
         .execute(
             "UPDATE agent_sessions SET title = ?1, updated_at_ms = ?2 WHERE id = ?3",
@@ -831,6 +831,110 @@ pub fn delete_memory(conn: &Connection, workspace_id: &str, id: &str) -> Result<
     Ok(changed > 0)
 }
 
+pub fn update_memory(
+    conn: &Connection,
+    workspace_id: &str,
+    id: &str,
+    title: Option<&str>,
+    content: Option<&str>,
+    scope_tag: Option<&str>,
+    salience: Option<f64>,
+) -> Result<MemoryEntry, String> {
+    let ws = validate_ws(workspace_id)?;
+    let existing: MemoryEntry = conn
+        .query_row(
+            "SELECT id, workspace_id, scope_tag, title, content, salience, access_count, created_at_ms, updated_at_ms
+             FROM agent_memories WHERE id = ?1 AND workspace_id = ?2",
+            params![id, ws],
+            |r| {
+                Ok(MemoryEntry {
+                    id: r.get(0)?,
+                    workspace_id: r.get(1)?,
+                    scope_tag: r.get(2)?,
+                    title: r.get(3)?,
+                    content: r.get(4)?,
+                    salience: r.get(5)?,
+                    access_count: r.get(6)?,
+                    created_at_ms: r.get(7)?,
+                    updated_at_ms: r.get(8)?,
+                })
+            },
+        )
+        .map_err(|_| "Memory not found".to_string())?;
+
+    let new_title = match title {
+        Some(t) => {
+            let trimmed = t.trim();
+            if trimmed.is_empty() {
+                return Err("Memory title cannot be empty".into());
+            }
+            trimmed.to_string()
+        }
+        None => existing.title,
+    };
+    let new_content = match content {
+        Some(c) => {
+            let trimmed = c.trim();
+            if trimmed.is_empty() {
+                return Err("Memory content cannot be empty".into());
+            }
+            trimmed.to_string()
+        }
+        None => existing.content,
+    };
+    let new_tag = match scope_tag {
+        Some(s) if !s.trim().is_empty() => s.trim().to_string(),
+        _ => existing.scope_tag,
+    };
+    let new_salience = salience.unwrap_or(existing.salience).clamp(0.0, 1.0);
+    let now = now_epoch_ms() as i64;
+
+    conn.execute(
+        "UPDATE agent_memories
+         SET title = ?1, content = ?2, scope_tag = ?3, salience = ?4, updated_at_ms = ?5
+         WHERE id = ?6 AND workspace_id = ?7",
+        params![new_title, new_content, new_tag, new_salience, now, id, ws],
+    )
+    .map_err(|e| format!("Failed updating memory: {e}"))?;
+
+    let _ = conn.execute(
+        "DELETE FROM agent_memories_fts WHERE id = ?1 AND workspace_id = ?2",
+        params![id, ws],
+    );
+    let _ = conn.execute(
+        "INSERT INTO agent_memories_fts (id, workspace_id, scope_tag, title, content)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, ws, new_tag, new_title, new_content],
+    );
+
+    Ok(MemoryEntry {
+        id: existing.id,
+        workspace_id: existing.workspace_id,
+        scope_tag: new_tag,
+        title: new_title,
+        content: new_content,
+        salience: new_salience,
+        access_count: existing.access_count,
+        created_at_ms: existing.created_at_ms,
+        updated_at_ms: now,
+    })
+}
+
+pub fn clear_memories(conn: &Connection, workspace_id: &str) -> Result<usize, String> {
+    let ws = validate_ws(workspace_id)?;
+    let deleted = conn
+        .execute(
+            "DELETE FROM agent_memories WHERE workspace_id = ?1",
+            params![ws],
+        )
+        .map_err(|e| format!("Failed clearing memories: {e}"))?;
+    let _ = conn.execute(
+        "DELETE FROM agent_memories_fts WHERE workspace_id = ?1",
+        params![ws],
+    );
+    Ok(deleted)
+}
+
 /// Level-0 progressive disclosure recall formatted for system prompt injection.
 pub fn recall_memories_context(
     conn: &Connection,
@@ -1053,6 +1157,38 @@ pub fn engine_memory_delete(
     Ok(DeleteResult { removed })
 }
 
+#[tauri::command]
+pub fn engine_memory_update(
+    store: State<'_, AgentStoreState>,
+    workspace_id: String,
+    id: String,
+    title: Option<String>,
+    content: Option<String>,
+    scope_tag: Option<String>,
+    salience: Option<f64>,
+) -> Result<MemoryEntry, String> {
+    let conn = store.0.lock().map_err(|_| "agent store lock poisoned")?;
+    update_memory(
+        &conn,
+        &workspace_id,
+        &id,
+        title.as_deref(),
+        content.as_deref(),
+        scope_tag.as_deref(),
+        salience,
+    )
+}
+
+#[tauri::command]
+pub fn engine_memory_clear(
+    store: State<'_, AgentStoreState>,
+    workspace_id: String,
+) -> Result<serde_json::Value, String> {
+    let conn = store.0.lock().map_err(|_| "agent store lock poisoned")?;
+    let cleared = clear_memories(&conn, &workspace_id)?;
+    Ok(serde_json::json!({ "cleared": cleared }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1176,5 +1312,37 @@ mod tests {
         let ctx = recall_memories_context(&conn, "company", "JWT issuer", 3, 512).unwrap();
         assert!(ctx.contains("Auth middleware rule"));
         assert!(!ctx.contains("Personal oauth"));
+    }
+
+    #[test]
+    fn memory_update_and_clear_work_and_refresh_fts() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let conn = store.0.lock().unwrap();
+        let m1 = save_memory(&conn, "company", "Old title", "alpha legacy content", None, None).unwrap();
+        let _m2 = save_memory(&conn, "company", "Second note", "beta keep note", None, None).unwrap();
+
+        let updated = update_memory(
+            &conn,
+            "company",
+            &m1.id,
+            Some("New title"),
+            Some("gamma refreshed content"),
+            Some("updated"),
+            Some(0.85),
+        )
+        .unwrap();
+        assert_eq!(updated.title, "New title");
+        assert_eq!(updated.content, "gamma refreshed content");
+        assert_eq!(updated.scope_tag, "updated");
+
+        let new_hits = search_memories(&conn, "company", "gamma", 10).unwrap();
+        assert_eq!(new_hits.len(), 1);
+        assert_eq!(new_hits[0].id, m1.id);
+        let old_hits = search_memories(&conn, "company", "legacy", 10).unwrap();
+        assert!(old_hits.is_empty());
+
+        let cleared = clear_memories(&conn, "company").unwrap();
+        assert_eq!(cleared, 2);
+        assert!(list_memories(&conn, "company", 10).unwrap().is_empty());
     }
 }

@@ -9299,6 +9299,38 @@ pub fn engine_runtime_health(engine_state: State<'_, AgentEngineState>) -> Resul
 }
 
 #[tauri::command]
+pub fn engine_active_runs_list(engine_state: State<'_, AgentEngineState>) -> Result<Vec<Value>, String> {
+    let runs = engine_state
+        .0
+        .lock()
+        .map_err(|_| "engine state lock poisoned".to_string())?;
+    let mut out = Vec::with_capacity(runs.len());
+    for entry in runs.values() {
+        if let Ok(s) = entry.snap.lock() {
+            out.push(json!({
+                "runId": s.run_id,
+                "sessionId": s.session_id,
+                "status": s.status,
+                "turns": s.turns,
+                "maxTurns": s.max_turns,
+                "done": s.done,
+                "permissionMode": s.permission_mode,
+                "hasPendingApproval": s.pending_approval.is_some(),
+                "hasPendingQuestion": s.pending_question.is_some(),
+            }));
+        }
+    }
+    out.sort_by_key(|v| v.get("done").and_then(Value::as_bool).unwrap_or(true));
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn engine_cancel_all(engine_state: State<'_, AgentEngineState>) -> Result<Value, String> {
+    engine_state.cancel_all();
+    Ok(json!({ "ok": true }))
+}
+
+#[tauri::command]
 pub fn engine_repo_overview(repo_cwd: String) -> Result<Value, String> {
     let clean = repo_cwd.trim();
     if clean.is_empty() {
@@ -12206,10 +12238,82 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("a.txt");
         fs::write(&file, "hello").unwrap();
-        let h1 = file_bytes_sha256(&file).unwrap();
-        fs::write(&file, "hello modified externally").unwrap();
-        let h2 = file_bytes_sha256(&file).unwrap();
-        assert_ne!(h1, h2);
+
+        let cancelled = AtomicBool::new(false);
+        let active_child = Arc::new(Mutex::new(None));
+        let mut turn = 0usize;
+        let snap = run_agent_loop_with_options(
+            ApiProtocol::OpenAiCompat,
+            &dir,
+            "company",
+            "stale-read-sess",
+            None,
+            &[],
+            &[],
+            "update a.txt",
+            5,
+            &cancelled,
+            false,
+            PermissionMode::Bypass,
+            LoopOptions {
+                active_child: &active_child,
+                max_total_tokens: MAX_RUN_TOTAL_TOKENS,
+                enforce_persisted_budget: false,
+                saw_untrusted_flag: None,
+                skip_initial_user_prompt_event: true,
+                fallback_from: None,
+                last_event_seq: None,
+                on_tool_chunk: None,
+                steer_queue: None,
+                ask_user: None,
+            },
+            |_, _| ApprovalDecision::Approve,
+            |_| {
+                turn += 1;
+                if turn == 1 {
+                    Ok(plain_turn_response(
+                        String::new(),
+                        vec![ToolCall {
+                            id: "t1".into(),
+                            name: "read_file".into(),
+                            args: json!({ "path": "a.txt" }),
+                        }],
+                        5,
+                        5,
+                    ))
+                } else if turn == 2 {
+                    fs::write(&file, "modified externally").unwrap();
+                    Ok(plain_turn_response(
+                        String::new(),
+                        vec![ToolCall {
+                            id: "t2".into(),
+                            name: "edit_file".into(),
+                            args: json!({
+                                "path": "a.txt",
+                                "target": "hello",
+                                "replacement": "updated"
+                            }),
+                        }],
+                        5,
+                        5,
+                    ))
+                } else {
+                    Ok(plain_turn_response("done".into(), vec![], 5, 5))
+                }
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+
+        assert_eq!(snap.tool_calls.len(), 2);
+        assert!(snap.tool_calls[0].ok);
+        assert!(!snap.tool_calls[1].ok);
+        assert!(
+            snap.tool_calls[1].output.contains("modified externally"),
+            "unexpected output: {}",
+            snap.tool_calls[1].output
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "modified externally");
         let _ = fs::remove_dir_all(&dir);
     }
 

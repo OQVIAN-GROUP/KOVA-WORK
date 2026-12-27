@@ -1104,4 +1104,24 @@ mod tests {
         assert!(res.is_err(), "checkpoint_save outside git repo must fail");
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn checkpoint_prune_keeps_newest_and_removes_older_refs() {
+        let dir = init_temp_repo("prune");
+        let dir_str = dir.to_string_lossy().to_string();
+        fs::write(dir.join("note.txt"), "initial\n").expect("write");
+        let _ = git_stdout(&dir, &["add", "note.txt"]).expect("git add");
+        let _ = git_stdout(&dir, &["commit", "-m", "init"]).expect("git commit");
+        for i in 1..=3 {
+            fs::write(dir.join("note.txt"), format!("version {i}\n")).expect("write");
+            checkpoint_save_blocking(Some(format!("cp-{i}")), Some(dir_str.clone()))
+                .expect("save checkpoint");
+        }
+        let res = checkpoint_prune_blocking(1, Some(dir_str.clone())).expect("prune");
+        assert_eq!(res["pruned"], 2);
+        assert_eq!(res["kept"], 1);
+        let remaining = checkpoint_list_blocking(Some(dir_str)).expect("list");
+        assert_eq!(remaining.len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
