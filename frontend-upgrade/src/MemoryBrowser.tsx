@@ -85,8 +85,8 @@ export default function MemoryBrowser({
       return;
     }
     const salience = Number(editSalience);
-    if (!editSalience.trim() || !Number.isFinite(salience) || salience < 0 || salience > 1) {
-      setError('The update API accepts salience from 0 to 1. Choose a value explicitly before saving.');
+    if (!editSalience.trim() || !Number.isFinite(salience) || salience < 0.1 || salience > 10) {
+      setError('Salience must be between 0.1 and 10.');
       return;
     }
     setBusyId(id);
@@ -274,11 +274,11 @@ export default function MemoryBrowser({
                         />
                       </label>
                       <label>
-                        Salience (0–1 for updates)
+                        Salience (0.1–10)
                         <input
                           type="number"
-                          min={0}
-                          max={1}
+                          min={0.1}
+                          max={10}
                           step={0.1}
                           value={editSalience}
                           onChange={event => setEditSalience(event.target.value)}

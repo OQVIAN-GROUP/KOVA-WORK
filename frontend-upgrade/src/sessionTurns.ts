@@ -147,6 +147,24 @@ export function loadSessionTurns(scope: string, chatSessionId: string | null | u
   }
 }
 
+/** Resolves the linked SQLite engine session ID for a local chat session row. */
+export function resolveEngineSessionId(
+  scope: string,
+  chatSessionId: string | null | undefined,
+  hint?: string | null,
+): string | null {
+  if (!chatSessionId) return null;
+  const saved = loadSessionTurns(scope, chatSessionId);
+  if (saved.engineSessionId) return saved.engineSessionId;
+  const hinted = typeof hint === 'string' ? hint.trim() : '';
+  if (hinted) return hinted;
+  for (let i = saved.turns.length - 1; i >= 0; i -= 1) {
+    const sid = typeof saved.turns[i]?.sessionId === 'string' ? saved.turns[i].sessionId!.trim() : '';
+    if (sid) return sid;
+  }
+  return null;
+}
+
 export function saveSessionTurns(
   scope: string,
   chatSessionId: string | null | undefined,

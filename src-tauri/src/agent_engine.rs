@@ -798,6 +798,16 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
                 "options": { "type": "array", "items": { "type": "string" }, "description": "Optional short choices (up to 5)" }
             }}
         }}),
+        json!({ "type": "function", "function": {
+            "name": "spawn_subagent",
+            "description": "Create an isolated git worktree (optional) and return a scoped subagent context packet for delegating a subtask.",
+            "parameters": { "type": "object", "required": ["task"], "properties": {
+                "task": { "type": "string", "description": "Focused subtask description" },
+                "taskId": { "type": "string", "description": "Optional short identifier for the worktree branch" },
+                "worktree": { "type": "boolean", "description": "Create an isolated git worktree for this subtask" },
+                "files": { "type": "array", "items": { "type": "string" }, "description": "Optional repo paths to outline into the packet (up to 6)" }
+            }}
+        }}),
     ];
 
     for mcp in dynamic_mcp.iter().take(MAX_DYNAMIC_MCP_TOOLS) {
@@ -3572,15 +3582,21 @@ pub(crate) fn execute_tool_with_runtime(
                 .read_to_string(&mut text)
                 .map_err(|e| format!("read failed: {e}"))?;
             let count = text.matches(target_str).count();
-            if count == 0 {
+            let mut matched_fuzzy = false;
+            let updated = if count == 0 && !replace_all {
+                if let Some((start, end)) = find_unique_trimmed_line_span(&text, target_str) {
+                    matched_fuzzy = true;
+                    format!("{}{}{}", &text[..start], replacement, &text[end..])
+                } else {
+                    return Err(format!("Target text not found in {rel}. Tip: call read_file with startLine/endLine to verify exact text and whitespace before retrying."));
+                }
+            } else if count == 0 {
                 return Err(format!("Target text not found in {rel}. Tip: call read_file with startLine/endLine to verify exact text and whitespace before retrying."));
-            }
-            if count > 1 && !replace_all {
+            } else if count > 1 && !replace_all {
                 return Err(format!(
                     "Target text matches {count} locations in {rel}; provide more context or set replaceAll: true"
                 ));
-            }
-            let updated = if replace_all {
+            } else if replace_all {
                 text.replace(target_str, replacement)
             } else {
                 text.replacen(target_str, replacement, 1)
@@ -3602,7 +3618,11 @@ pub(crate) fn execute_tool_with_runtime(
                 ));
             }
             fs::write(&path, updated.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
-            let mut msg = format!("Replaced {count} occurrence(s) in {rel}");
+            let mut msg = if matched_fuzzy {
+                format!("Replaced 1 occurrence(s) in {rel} (matched with trailing-whitespace tolerance)")
+            } else {
+                format!("Replaced {count} occurrence(s) in {rel}")
+            };
             if let Some(note) = post_edit_diagnostics_note(repo_root, rel) {
                 msg.push_str(&note);
             }
@@ -3714,6 +3734,22 @@ pub(crate) fn execute_tool_with_runtime(
                 }
             }
 
+            if call
+                .args
+                .get("dryRun")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                let preview_rels: Vec<String> = order
+                    .iter()
+                    .map(|abs| staged.get(abs).expect("staged").0.clone())
+                    .collect();
+                return Ok(format!(
+                    "[dryRun] Validated {total_hunks} hunk(s) across {} file(s): {}",
+                    preview_rels.len(),
+                    preview_rels.join(", ")
+                ));
+            }
             let mut rels = Vec::with_capacity(order.len());
             for abs in &order {
                 let (rel, updated) = staged.get(abs).expect("staged");
@@ -4088,6 +4124,28 @@ pub(crate) fn execute_tool_with_runtime(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
+            let ranked_mode = call
+                .args
+                .get("ranked")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+                || call
+                    .args
+                    .get("mode")
+                    .and_then(Value::as_str)
+                    .map(|m| m.eq_ignore_ascii_case("semantic") || m.eq_ignore_ascii_case("ranked"))
+                    .unwrap_or(false);
+            if ranked_mode {
+                let hits = crate::context::search_codebase_bm25(&start, query, max)?;
+                if hits.is_empty() {
+                    return Ok("(no ranked matches)".into());
+                }
+                let lines: Vec<String> = hits
+                    .iter()
+                    .map(|h| format!("{}:{} (score={:.2}) {}", h.file, h.line, h.score, h.snippet))
+                    .collect();
+                return Ok(format!("[{} ranked hit(s)]\n{}", hits.len(), lines.join("\n")));
+            }
             let symbols_only = call
                 .args
                 .get("symbolsOnly")
@@ -4138,11 +4196,48 @@ pub(crate) fn execute_tool_with_runtime(
                 .and_then(Value::as_str)
                 .map(|s| s.trim().to_ascii_lowercase())
                 .unwrap_or_else(|| "status_diff".into());
-            if matches!(mode.as_str(), "log" | "staged" | "branch") {
+            let path_filter = call
+                .args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(p) = path_filter {
+                if p.starts_with('-') || p.contains("..") {
+                    return Err("Invalid git_status_diff 'path' filter".into());
+                }
+            }
+            let rev = call
+                .args
+                .get("rev")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("HEAD");
+            if rev.starts_with('-') || rev.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err("Invalid git_status_diff 'rev' value".into());
+            }
+            if matches!(mode.as_str(), "log" | "staged" | "branch" | "show") {
                 let mut cmd = no_window(Command::new("git"));
                 match mode.as_str() {
-                    "log" => { cmd.args(["log", "-n", "20", "--oneline", "--decorate"]); }
-                    "staged" => { cmd.args(["diff", "--cached", "--no-color"]); }
+                    "log" => {
+                        cmd.args(["log", "-n", "20", "--oneline", "--decorate"]);
+                        if let Some(p) = path_filter {
+                            cmd.args(["--", p]);
+                        }
+                    }
+                    "staged" => {
+                        cmd.args(["diff", "--cached", "--no-color"]);
+                        if let Some(p) = path_filter {
+                            cmd.args(["--", p]);
+                        }
+                    }
+                    "show" => {
+                        cmd.args(["show", "--stat", "--no-color", rev]);
+                        if let Some(p) = path_filter {
+                            cmd.args(["--", p]);
+                        }
+                    }
                     _ => { cmd.args(["branch", "-vv"]); }
                 }
                 cmd.current_dir(repo_root);
@@ -4194,7 +4289,11 @@ pub(crate) fn execute_tool_with_runtime(
                 return Err(cap_utf8(&err, MAX_TOOL_OUTPUT_BYTES));
             }
             let mut diff_cmd = no_window(Command::new("git"));
-            diff_cmd.args(["diff", "--no-color"]).current_dir(repo_root);
+            diff_cmd.args(["diff", "--no-color"]);
+            if let Some(p) = path_filter {
+                diff_cmd.args(["--", p]);
+            }
+            diff_cmd.current_dir(repo_root);
             let diff = run_command_captured_with_timeout(
                 &mut diff_cmd,
                 GIT_TIMEOUT,
@@ -4705,6 +4804,53 @@ pub(crate) fn execute_tool_with_runtime(
                 Err(formatted)
             }
         })(),
+        "spawn_subagent" => (|| -> Result<String, String> {
+            let task = call
+                .args
+                .get("task")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if task.is_empty() {
+                return Err("spawn_subagent requires a non-empty 'task' string".into());
+            }
+            let raw_id = call
+                .args
+                .get("taskId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| format!("sub-{}", crate::util::now_epoch_ms()));
+            let want_worktree = call
+                .args
+                .get("worktree")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut packet = json!({
+                "taskId": raw_id,
+                "task": task,
+            });
+            if want_worktree {
+                let wt = crate::harness::harness_worktree_create_blocking(
+                    raw_id.clone(),
+                    Some(repo_root.to_string_lossy().to_string()),
+                )?;
+                packet["worktreePath"] = json!(wt.path);
+                packet["branch"] = json!(wt.branch);
+            }
+            let mut outlines = Vec::new();
+            if let Some(files) = call.args.get("files").and_then(Value::as_array) {
+                for f in files.iter().filter_map(Value::as_str).take(6) {
+                    if let Ok(syms) = crate::context::index_repo_symbols(repo_root, None, Some(f), 30) {
+                        outlines.push(json!({ "file": f, "symbols": syms }));
+                    }
+                }
+            }
+            packet["outlines"] = json!(outlines);
+            serde_json::to_string_pretty(&packet)
+                .map_err(|e| format!("Failed serializing subagent packet: {e}"))
+        })(),
         other => {
             if let Some(mounted) = dynamic_mcp.iter().find(|m| m.fn_name == other) {
                 let args = if call.args.is_object() {
@@ -4775,7 +4921,62 @@ fn parse_tool_args_json(raw: &str) -> Result<Value, String> {
         _ => unfenced,
     };
     let repaired = strip_trailing_json_commas(candidate);
-    serde_json::from_str::<Value>(&repaired).map_err(|_| first_err)
+    if let Ok(v) = serde_json::from_str::<Value>(&repaired) {
+        return Ok(v);
+    }
+    if repaired.starts_with('{') {
+        let open = repaired.chars().filter(|&c| c == '{').count();
+        let close = repaired.chars().filter(|&c| c == '}').count();
+        if open == close + 1 {
+            let patched = format!("{repaired}}}");
+            if let Ok(v) = serde_json::from_str::<Value>(&patched) {
+                return Ok(v);
+            }
+        }
+    }
+    Err(first_err)
+}
+
+fn find_unique_trimmed_line_span(text: &str, target: &str) -> Option<(usize, usize)> {
+    let target_lines: Vec<&str> = target.lines().map(str::trim_end).collect();
+    if target_lines.is_empty() {
+        return None;
+    }
+    let mut offsets: Vec<(usize, usize, &str)> = Vec::new();
+    let mut pos = 0usize;
+    for chunk in text.split_inclusive('\n') {
+        let len = chunk.len();
+        let line = chunk.strip_suffix('\n').unwrap_or(chunk);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        offsets.push((pos, pos + len, line.trim_end()));
+        pos += len;
+    }
+    if pos < text.len() {
+        offsets.push((pos, text.len(), text[pos..].trim_end()));
+    }
+    let tlen = target_lines.len();
+    if offsets.len() < tlen {
+        return None;
+    }
+    let mut found: Option<(usize, usize)> = None;
+    for i in 0..=(offsets.len() - tlen) {
+        let matches = (0..tlen).all(|j| offsets[i + j].2 == target_lines[j]);
+        if matches {
+            if found.is_some() {
+                return None;
+            }
+            let start = offsets[i].0;
+            let end = offsets[i + tlen - 1].1;
+            let end_trimmed = if target.ends_with('\n') {
+                end
+            } else {
+                let raw = &text[start..end];
+                start + raw.trim_end_matches(&['\r', '\n'][..]).len()
+            };
+            found = Some((start, end_trimmed));
+        }
+    }
+    found
 }
 
 fn strip_trailing_json_commas(input: &str) -> String {
@@ -4936,7 +5137,7 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                             let id = format!("gem_{}", i + 1);
                             let args = match fc.get("args") {
                                 None => json!({}),
-                                Some(Value::String(s)) => match serde_json::from_str::<Value>(s) {
+                                Some(Value::String(s)) => match parse_tool_args_json(s) {
                                     Ok(parsed) => parsed,
                                     Err(e) => {
                                         tool_args_errors.push((
@@ -5011,7 +5212,7 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                                 let args = match b.get("input") {
                                     None => json!({}),
                                     Some(Value::String(s)) => {
-                                        match serde_json::from_str::<Value>(s) {
+                                        match parse_tool_args_json(s) {
                                             Ok(parsed) => parsed,
                                             Err(e) => {
                                                 tool_args_errors.push((
@@ -9350,6 +9551,80 @@ pub fn engine_runtime_health(engine_state: State<'_, AgentEngineState>) -> Resul
     }))
 }
 
+pub(crate) fn probe_cli_on_path(bin: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    for dir in std::env::split_paths(&path_var) {
+        if dir.join(bin).is_file() {
+            return true;
+        }
+        #[cfg(target_os = "windows")]
+        if dir.join(format!("{bin}.exe")).is_file() {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn engine_doctor_report_inner(active_runs: usize, repo_cwd: Option<&Path>) -> Value {
+    let bg_count = bg_procs()
+        .lock()
+        .map(|mut map| {
+            prune_expired_bg_procs(&mut map);
+            map.len()
+        })
+        .unwrap_or(0);
+    let mut tools = serde_json::Map::new();
+    for bin in ["git", "rg", "node", "cargo", "python3"] {
+        tools.insert(bin.to_string(), json!(probe_cli_on_path(bin)));
+    }
+    let repo = match repo_cwd.filter(|p| p.is_dir()) {
+        Some(p) => json!({
+            "exists": true,
+            "isGitRepo": p.join(".git").exists(),
+            "stack": detect_project_stack(p).unwrap_or_default(),
+        }),
+        None => json!({
+            "exists": false,
+            "isGitRepo": false,
+            "stack": "",
+        }),
+    };
+    json!({
+        "platform": std::env::consts::OS,
+        "activeRuns": active_runs,
+        "backgroundProcs": bg_count,
+        "warmMcpSessions": crate::extensions::warm_mcp_pool_count(),
+        "openBreakers": open_breaker_ids(),
+        "sandbox": crate::governor::sandbox_status_info(),
+        "tools": tools,
+        "repo": repo,
+    })
+}
+
+#[tauri::command]
+pub fn engine_doctor_report(
+    engine_state: State<'_, AgentEngineState>,
+    repo_cwd: Option<String>,
+) -> Result<Value, String> {
+    let active_runs = engine_state
+        .0
+        .lock()
+        .map(|runs| {
+            runs.values()
+                .filter(|r| r.snap.lock().map(|s| !s.done).unwrap_or(false))
+                .count()
+        })
+        .unwrap_or(0);
+    let repo_path = repo_cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Path::new);
+    Ok(engine_doctor_report_inner(active_runs, repo_path))
+}
+
 #[tauri::command]
 pub fn engine_active_runs_list(engine_state: State<'_, AgentEngineState>) -> Result<Vec<Value>, String> {
     let runs = engine_state
@@ -9626,6 +9901,43 @@ pub async fn engine_subagent_worktree_batch(
     Ok(json!({ "started": started, "errors": errors }))
 }
 
+pub(crate) fn worktree_dirty_count(wt_path: &Path) -> usize {
+    let Ok(out) = crate::util::no_window(Command::new("git"))
+        .args(["status", "--porcelain"])
+        .current_dir(wt_path)
+        .output()
+    else {
+        return 0;
+    };
+    if !out.status.success() {
+        return 0;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .count()
+}
+
+#[tauri::command]
+pub async fn engine_subagent_worktree_list(repo_cwd: String) -> Result<Vec<Value>, String> {
+    crate::util::run_blocking(move || {
+        let list = crate::harness::harness_worktree_list(Some(repo_cwd))?;
+        Ok(list
+            .into_iter()
+            .map(|wt| {
+                let dirty = worktree_dirty_count(Path::new(&wt.path));
+                json!({
+                    "taskId": wt.task_id,
+                    "branch": wt.branch,
+                    "path": wt.path,
+                    "dirtyFiles": dirty,
+                })
+            })
+            .collect())
+    })
+    .await
+}
+
 #[tauri::command]
 pub fn engine_code_symbols(
     repo_cwd: String,
@@ -9638,6 +9950,19 @@ pub fn engine_code_symbols(
         query.as_deref(),
         file_filter.as_deref(),
         limit.unwrap_or(50),
+    )
+}
+
+#[tauri::command]
+pub fn engine_code_search_ranked(
+    repo_cwd: String,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<crate::context::RankedCodeHit>, String> {
+    crate::context::search_codebase_bm25(
+        Path::new(repo_cwd.trim()),
+        &query,
+        limit.unwrap_or(20),
     )
 }
 
@@ -10260,8 +10585,8 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 27);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 28);
+        assert_eq!(base_tools.as_array().unwrap().len(), 28);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 29);
         for required in [
             "edit_file",
             "create_dir",
@@ -11309,7 +11634,7 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 5);
-        assert_eq!(full_tools.as_array().unwrap().len(), 27);
+        assert_eq!(full_tools.as_array().unwrap().len(), 28);
         assert!(is_read_only_tool("load_skill") && is_untrusted_external_tool("load_skill"));
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(
@@ -13121,5 +13446,167 @@ mod tests {
             SubagentBatchSlice { task_id: "t-2".into(), prompt: "b".into() },
         ];
         assert!(validate_subagent_batch_slices(&ok).is_ok());
+    }
+
+    #[test]
+    fn apply_patch_dry_run_validates_all_files_without_writing() {
+        let dir = temp_repo("patch_dry_run");
+        fs::write(dir.join("a.txt"), "alpha\n").unwrap();
+        fs::write(dir.join("b.txt"), "beta\n").unwrap();
+        let out = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "pdr1".into(),
+                name: "apply_patch".into(),
+                args: json!({
+                    "dryRun": true,
+                    "files": [
+                        { "path": "a.txt", "hunks": [{ "target": "alpha", "replacement": "ALPHA" }] },
+                        { "path": "b.txt", "hunks": [{ "target": "beta", "replacement": "BETA" }] }
+                    ]
+                }),
+            },
+        );
+        assert!(out.ok, "{}", out.output);
+        assert!(out.output.contains("[dryRun]"), "{}", out.output);
+        assert_eq!(fs::read_to_string(dir.join("a.txt")).unwrap(), "alpha\n");
+        assert_eq!(fs::read_to_string(dir.join("b.txt")).unwrap(), "beta\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_doctor_report_inner_returns_structured_checks() {
+        let dir = temp_repo("doctor");
+        let report = engine_doctor_report_inner(0, Some(&dir));
+        assert!(report.get("platform").is_some());
+        assert!(report.get("sandbox").is_some());
+        assert!(report["tools"].get("git").is_some());
+        assert_eq!(report["repo"]["exists"], true);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn git_status_diff_supports_path_filter_and_show_mode() {
+        let dir = temp_repo("git_show_path");
+        let git = |args: &[&str]| {
+            let out = crate::util::no_window(Command::new("git"))
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {:?} failed", args);
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        fs::write(dir.join("a.txt"), "a1\n").unwrap();
+        fs::write(dir.join("b.txt"), "b1\n").unwrap();
+        git(&["add", "a.txt", "b.txt"]);
+        git(&["commit", "-m", "init commit"]);
+        fs::write(dir.join("a.txt"), "a2\n").unwrap();
+        fs::write(dir.join("b.txt"), "b2\n").unwrap();
+
+        let show = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "gs1".into(),
+                name: "git_status_diff".into(),
+                args: json!({ "mode": "show" }),
+            },
+        );
+        assert!(show.ok, "{}", show.output);
+        assert!(show.output.contains("init commit"), "{}", show.output);
+
+        let scoped = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "gs2".into(),
+                name: "git_status_diff".into(),
+                args: json!({ "mode": "status_diff", "path": "a.txt" }),
+            },
+        );
+        assert!(scoped.ok, "{}", scoped.output);
+        assert!(scoped.output.contains("+a2"), "{}", scoped.output);
+        assert!(!scoped.output.contains("+b2"), "{}", scoped.output);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spawn_subagent_tool_returns_context_packet() {
+        let dir = temp_repo("subagent_pkt");
+        fs::write(dir.join("lib.rs"), "pub fn helper() {}\n").unwrap();
+        let out = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "sa1".into(),
+                name: "spawn_subagent".into(),
+                args: json!({
+                    "task": "add unit tests for helper",
+                    "taskId": "tests-1",
+                    "files": ["lib.rs"]
+                }),
+            },
+        );
+        assert!(out.ok, "{}", out.output);
+        let v: Value = serde_json::from_str(&out.output).unwrap();
+        assert_eq!(v["taskId"], "tests-1");
+        assert_eq!(v["outlines"].as_array().unwrap().len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_file_fuzzy_trailing_whitespace_matches_uniquely() {
+        let dir = temp_repo("edit_fuzzy_ws");
+        let file = dir.join("f.rs");
+        fs::write(&file, "fn demo() {   \n    let x = 1;  \n}\n").unwrap();
+        let out = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "fz1".into(),
+                name: "edit_file".into(),
+                args: json!({
+                    "path": "f.rs",
+                    "target": "fn demo() {\n    let x = 1;\n}",
+                    "replacement": "fn demo() {\n    let x = 2;\n}"
+                }),
+            },
+        );
+        assert!(out.ok, "{}", out.output);
+        assert!(out.output.contains("trailing-whitespace"), "{}", out.output);
+        assert!(fs::read_to_string(&file).unwrap().contains("let x = 2;"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_tool_args_json_repairs_fences_commas_and_missing_brace() {
+        let fenced = "```json\n{\"path\": \"a.rs\",}\n```";
+        assert_eq!(parse_tool_args_json(fenced).unwrap()["path"], "a.rs");
+        let missing_brace = "{\"path\": \"b.rs\"";
+        assert_eq!(parse_tool_args_json(missing_brace).unwrap()["path"], "b.rs");
+    }
+
+    #[test]
+    fn worktree_dirty_count_counts_untracked_and_modified_files() {
+        let dir = temp_repo("wt_dirty");
+        let _ = crate::util::no_window(Command::new("git"))
+            .args(["init"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(worktree_dirty_count(&dir), 0);
+        fs::write(dir.join("new1.txt"), "1").unwrap();
+        fs::write(dir.join("new2.txt"), "2").unwrap();
+        assert_eq!(worktree_dirty_count(&dir), 2);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

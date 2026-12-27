@@ -8,6 +8,32 @@ export interface RuntimeHealth {
   platform: string;
 }
 
+export interface EngineDoctorReport extends RuntimeHealth {
+  sandbox: SandboxStatus;
+  tools: Record<string, boolean>;
+  repo: {
+    exists: boolean;
+    isGitRepo: boolean;
+    stack: string;
+  };
+}
+
+export interface CheckpointRestorePreview {
+  id: string;
+  commit: string;
+  identical: boolean;
+  fileCount: number;
+  insertions: number;
+  deletions: number;
+  truncated: boolean;
+  files: Array<{
+    path: string;
+    status: string;
+    added: number;
+    removed: number;
+  }>;
+}
+
 export interface SandboxStatus {
   platform: string;
   backend: 'bwrap' | 'seatbelt' | 'none' | string;
@@ -30,10 +56,9 @@ export interface ActiveRunSummary {
 
 export interface BgProcSummary {
   id: string;
-  pid: number;
-  command: string;
-  running: boolean;
-  uptimeSecs?: number;
+  status: string;
+  uptimeSecs: number;
+  lastLine: string;
 }
 
 export interface McpPoolSession {
@@ -49,6 +74,14 @@ export interface CodeSymbol {
   kind: string;
   name: string;
   signature: string;
+}
+
+export interface RankedCodeHit {
+  file: string;
+  score: number;
+  line: number;
+  snippet: string;
+  matchedTerms: string[];
 }
 
 export interface ModelHarnessProfile {
@@ -69,6 +102,25 @@ export interface MemoryEntrySummary {
   accessCount: number;
   createdAtMs: number;
   updatedAtMs: number;
+}
+
+export interface SessionSummary {
+  id: string;
+  workspaceId: string;
+  title: string;
+  repoCwd: string;
+  providerId: string;
+  model: string;
+  headSeq: number;
+  forkedFromSessionId: string | null;
+  forkedFromSeq: number | null;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface SessionDeleteResult {
+  deleted: boolean;
+  sessionId: string;
 }
 
 export interface SessionStatsSummary {
@@ -104,12 +156,37 @@ export interface WorktreeDiffSummary {
   diff: string;
 }
 
+export interface WorktreeSubagentStatus {
+  taskId: string;
+  branch: string;
+  path: string;
+  dirtyFiles: number;
+}
+
 export function getRuntimeHealth(): Promise<RuntimeHealth> {
   return invoke<RuntimeHealth>('engine_runtime_health');
 }
 
+export function getEngineDoctorReport(repoCwd?: string): Promise<EngineDoctorReport> {
+  return invoke<EngineDoctorReport>('engine_doctor_report', {
+    repoCwd: repoCwd ?? null,
+  });
+}
+
 export function getSandboxStatus(): Promise<SandboxStatus> {
   return invoke<SandboxStatus>('harness_sandbox_status');
+}
+
+export function previewSandboxCommand(
+  bin: string,
+  args: string[],
+  cwd: string,
+): Promise<Record<string, unknown>> {
+  return invoke<Record<string, unknown>>('harness_sandbox_preview', {
+    bin,
+    args,
+    cwd,
+  });
 }
 
 export function listActiveRuns(): Promise<ActiveRunSummary[]> {
@@ -152,20 +229,34 @@ export function pruneCheckpoints(
   });
 }
 
-export function renameSession(sessionId: string, title: string): Promise<unknown> {
-  return invoke('engine_session_rename', { sessionId, title });
+export function previewCheckpointRestore(
+  id: string,
+  repoCwd?: string,
+): Promise<CheckpointRestorePreview> {
+  return invoke<CheckpointRestorePreview>('checkpoint_restore_preview', {
+    id,
+    repoCwd: repoCwd ?? null,
+  });
 }
 
-export function deleteSession(sessionId: string): Promise<unknown> {
-  return invoke('engine_session_delete', { sessionId });
+export function renameSession(sessionId: string, title: string): Promise<SessionSummary> {
+  return invoke<SessionSummary>('engine_session_rename', { sessionId, title });
+}
+
+export function deleteSession(sessionId: string): Promise<SessionDeleteResult> {
+  return invoke<SessionDeleteResult>('engine_session_delete', { sessionId });
 }
 
 export function searchSessions(
   workspaceId: string,
   query: string,
   limit?: number,
-): Promise<unknown[]> {
-  return invoke<unknown[]>('engine_session_search', { workspaceId, query, limit });
+): Promise<SessionSummary[]> {
+  return invoke<SessionSummary[]>('engine_session_search', {
+    workspaceId,
+    query,
+    limit: limit ?? null,
+  });
 }
 
 export function exportSessionMd(sessionId: string): Promise<string> {
@@ -224,6 +315,18 @@ export function queryCodeSymbols(
   });
 }
 
+export function searchCodebaseRanked(
+  repoCwd: string,
+  query: string,
+  limit?: number,
+): Promise<RankedCodeHit[]> {
+  return invoke<RankedCodeHit[]>('engine_code_search_ranked', {
+    repoCwd,
+    query,
+    limit,
+  });
+}
+
 export function getModelProfile(
   provider: string,
   model: string,
@@ -256,6 +359,14 @@ export function cleanupWorktreeSubagent(
     'engine_subagent_worktree_cleanup',
     { taskId, repoCwd, force },
   );
+}
+
+export function listWorktreeSubagents(
+  repoCwd: string,
+): Promise<WorktreeSubagentStatus[]> {
+  return invoke<WorktreeSubagentStatus[]>('engine_subagent_worktree_list', {
+    repoCwd,
+  });
 }
 
 export function getWorktreeSubagentDiff(

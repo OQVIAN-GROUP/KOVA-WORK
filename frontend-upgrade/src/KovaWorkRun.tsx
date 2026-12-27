@@ -9,6 +9,8 @@ import { PREVIEW_PROVIDERS } from './providersCatalog';
 import { TRUSTED_REPOS_CHANGED_EVENT, emitTrustedReposChanged, loadLastFolder, pickAndTrustFolder, pickFolderOnly } from './pickFolder';
 import { classifyKitKind, extractKitsFromOutput, kitKindLabel, type KitItem } from './kits';
 import { emitToast } from './toastLogic';
+import { exportSessionMd } from './engineRuntimeIpc';
+import { errorText, pickExportSessionId } from './sessionIpc';
 import { MarkdownOutput } from './components/MarkdownOutput';
 import { KovaThinking } from './components/KovaThinking';
 import { extractThinkingAndText, searchActivity, suggestFollowUps } from './components/outputLogic';
@@ -267,7 +269,7 @@ export default function KovaWorkRun({
   runMode?: 'engine' | 'cli';
   permissionMode?: PermissionMode;
   onPermissionModeChange?: (mode: PermissionMode) => void;
-  onOpenChanges?: () => void;
+  onOpenChanges?: (filePath?: string) => void;
   onUsageChange?: (used: number, max: number) => void;
   exportSignal?: number;
   undoSignal?: number;
@@ -1245,14 +1247,48 @@ export default function KovaWorkRun({
   }, [turns, onUsageChange]);
 
   useEffect(() => {
-    if (!exportSignal || turns.length === 0) return;
-    const md = formatConversationMarkdown(chatSessionTitle || 'KOVA Session', turns);
-    void navigator.clipboard?.writeText(md).catch(() => {});
-    emitToast({
-      category: 'question_permission',
-      title: 'Copied conversation',
-      body: `${turns.length} turn(s) copied as Markdown`,
-    });
+    if (!exportSignal) return;
+    let cancelled = false;
+    const copyLocalTurns = () => {
+      if (turns.length === 0) return;
+      const md = formatConversationMarkdown(chatSessionTitle || 'KOVA Session', turns);
+      void navigator.clipboard?.writeText(md).catch(() => {});
+      emitToast({
+        category: 'question_permission',
+        title: 'Copied conversation',
+        body: `${turns.length} turn(s) copied as Markdown`,
+      });
+    };
+    const sqliteSessionId = pickExportSessionId(sessionIdRef.current, turns);
+    if (!available || !sqliteSessionId) {
+      copyLocalTurns();
+      return;
+    }
+    void exportSessionMd(sqliteSessionId).then(
+      md => {
+        if (cancelled) return;
+        if (typeof md === 'string' && md.trim()) {
+          void navigator.clipboard?.writeText(md).catch(() => {});
+          emitToast({
+            category: 'question_permission',
+            title: 'Copied conversation',
+            body: 'Saved session copied as Markdown',
+          });
+        } else {
+          copyLocalTurns();
+        }
+      },
+      reason => {
+        if (cancelled) return;
+        if (turns.length > 0) copyLocalTurns();
+        else emitToast({
+          category: 'question_permission',
+          title: 'Export failed',
+          body: errorText(reason, 'Could not export this session as Markdown.'),
+        });
+      },
+    );
+    return () => { cancelled = true; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [exportSignal]);
 
@@ -1309,7 +1345,7 @@ export default function KovaWorkRun({
             Allow <span className="sp-mono">{pendingApproval.toolName}</span>?
           </strong>
           <p className="kova-trust-desc">{pendingApproval.summary}</p>
-          <pre className="kova-run-log" style={{ maxHeight: 110, margin: 0 }}>{pendingApproval.argsPreview}</pre>
+          <pre className="kova-run-log kova-trust-preview">{pendingApproval.argsPreview}</pre>
           <div className="kova-trust-actions">
             <button type="button" className="kova-trust-btn-primary" onClick={() => void respondApproval('approve')}>
               Approve (Y)
@@ -1327,10 +1363,10 @@ export default function KovaWorkRun({
   ) : null;
 
   const questionCard = !pendingApproval && pendingQuestion ? (
-        <div className="kova-trust-card" role="dialog" aria-label="Agent question">
+        <div className="kova-trust-card kova-question-card" role="dialog" aria-label="Agent question">
           <strong className="kova-trust-title">{pendingQuestion.question}</strong>
           {pendingQuestion.options.length > 0 && (
-            <div className="kova-trust-actions" style={{ flexWrap: 'wrap' }}>
+            <div className="kova-trust-actions kova-trust-actions--wrap">
               {pendingQuestion.options.map((opt, oi) => (
                 <button
                   key={opt}
@@ -1343,7 +1379,7 @@ export default function KovaWorkRun({
               ))}
             </div>
           )}
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div className="kova-trust-row">
             <input
               type="text"
               className="kova-trust-input"
@@ -1402,11 +1438,10 @@ export default function KovaWorkRun({
           <p className="kova-trust-desc">
             Choose a trusted project folder so KOVA can read/edit files and run allowlisted commands.
           </p>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div className="kova-trust-row">
             <input
               type="text"
-              className="kova-trust-input"
-              style={{ flex: 1 }}
+              className="kova-trust-input kova-trust-input--grow"
               aria-label="Folder path to trust"
               placeholder="/path/to/your/project"
               value={trustCandidate}
@@ -1738,7 +1773,7 @@ export default function KovaWorkRun({
                           );
                         })()}
                         {turn.status === 'done' && !running && turn.permissionMode === 'plan' && turn.id === turns[turns.length - 1]?.id && (
-                          <div className="kova-trust-card" style={{ marginTop: 10 }} role="region" aria-label="Approve plan">
+                          <div className="kova-trust-card kova-plan-approval" role="region" aria-label="Approve plan">
                             <strong className="kova-trust-title">Plan ready</strong>
                             <div className="kova-trust-actions">
                               <button
@@ -1797,7 +1832,20 @@ export default function KovaWorkRun({
                             </summary>
                             {turn.toolCalls?.filter(tc => tc.change).map(tc => (
                               <details key={tc.call_id} className="kova-activity-item">
-                                <summary>{tc.change!.path} <b className="change-added">+{tc.change!.added}</b> <b className="change-removed">-{tc.change!.removed}</b></summary>
+                                <summary>
+                                  {onOpenChanges ? (
+                                    <button
+                                      type="button"
+                                      className="kova-run-link"
+                                      style={{ fontWeight: 600 }}
+                                      title={`Open ${tc.change!.path} in Changes`}
+                                      onClick={e => { e.preventDefault(); e.stopPropagation(); onOpenChanges(tc.change!.path); }}
+                                    >
+                                      {tc.change!.path}
+                                    </button>
+                                  ) : tc.change!.path}{' '}
+                                  <b className="change-added">+{tc.change!.added}</b> <b className="change-removed">-{tc.change!.removed}</b>
+                                </summary>
                                 <pre>{tc.change!.diff}</pre>
                               </details>
                             ))}
