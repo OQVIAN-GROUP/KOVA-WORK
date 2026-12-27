@@ -166,6 +166,9 @@ export default function KovaWorkbench({
   const [diffData, setDiffData] = useState<GitDiffSummary | null>(null);
   const [diffErr, setDiffErr] = useState('');
   const [diffLoading, setDiffLoading] = useState(false);
+  const diffRequestRef = useRef(0);
+  const repoCwdRef = useRef('');
+  repoCwdRef.current = repoCwd;
   const [diffViewMode, setDiffViewMode] = useState<'unified' | 'split'>(() => {
     try {
       return localStorage.getItem('kova-diff-view-mode') === 'split' ? 'split' : 'unified';
@@ -633,14 +636,19 @@ export default function KovaWorkbench({
 
   const refreshDiff = useCallback(async () => {
     if (!available || !repoCwd) return;
+    const requestId = ++diffRequestRef.current;
+    const requestedCwd = repoCwd;
     setDiffLoading(true);
     setDiffErr('');
     try {
-      const res = await invoke<GitDiffSummary>('git_diff_summary', { cwd: repoCwd });
+      const res = await invoke<GitDiffSummary>('git_diff_summary', { cwd: requestedCwd });
+      if (requestId !== diffRequestRef.current || repoCwdRef.current !== requestedCwd) return;
       setDiffData(res);
     } catch (err) {
+      if (requestId !== diffRequestRef.current || repoCwdRef.current !== requestedCwd) return;
       setDiffErr(String(err));
     } finally {
+      if (requestId !== diffRequestRef.current || repoCwdRef.current !== requestedCwd) return;
       setDiffLoading(false);
     }
   }, [available, repoCwd]);
