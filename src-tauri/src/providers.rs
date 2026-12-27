@@ -36,7 +36,12 @@ pub(crate) fn is_opencode_cli_free_model(id: &str) -> bool {
         && crate::agent_exec::validate_cli_model(id).is_ok()
 }
 
-fn opencode_cli_free_models() -> Vec<RemoteModelItem> {
+fn is_opencode_catalog_model(id: &str) -> bool {
+    (id.starts_with("opencode/") || id.starts_with("opencode-go/"))
+        && crate::agent_exec::validate_cli_model(id).is_ok()
+}
+
+fn opencode_cli_models() -> Vec<RemoteModelItem> {
     let Ok(mut child) = no_window(Command::new("opencode"))
         .arg("models").stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { return vec![] };
     let stdout = child.stdout.take().unwrap();
@@ -55,10 +60,12 @@ fn opencode_cli_free_models() -> Vec<RemoteModelItem> {
             Ok(None) => { let _ = child.kill(); let _ = child.wait(); return vec![]; }
         }
     }
-    reader.join().unwrap_or_default().lines().filter(|id| is_opencode_cli_free_model(id))
-        .take(MAX_MODELS_PER_PROVIDER).map(|id| RemoteModelItem {
-            provider_id: "opencode-sub".into(), provider_label: "OpenCode CLI (free chat)".into(),
-            id: id.into(), name: id.trim_start_matches("opencode/").into(), free: true,
+    reader.join().unwrap_or_default().lines()
+        .filter(|id| is_opencode_catalog_model(id))
+        .take(MAX_MODELS_PER_PROVIDER + 1).map(|id| RemoteModelItem {
+            provider_id: "opencode-sub".into(), provider_label: "OpenCode CLI".into(),
+            id: id.into(), name: id.trim_start_matches("opencode/").into(),
+            free: is_opencode_cli_free_model(id),
         }).collect()
 }
 
@@ -1488,6 +1495,7 @@ fn entry_supports_generation(entry: &Value) -> bool {
         .any(|m| m.as_str().map(|s| s == "generateContent").unwrap_or(false))
 }
 
+#[cfg(test)]
 fn parse_models_response(
     provider_id: &str,
     provider_label: &str,
@@ -1497,6 +1505,8 @@ fn parse_models_response(
         .map(|(items, _, _)| items)
 }
 
+type ParsedModelCatalog = (Vec<RemoteModelItem>, BTreeMap<String, ModelPricing>, bool);
+
 /// Parse a provider `/models` response into items plus any catalog pricing.
 /// Returns `(models, pricing, truncated)` where `truncated` is true when the
 /// provider's cap dropped entries.
@@ -1504,7 +1514,7 @@ fn parse_models_response_with_pricing(
     provider_id: &str,
     provider_label: &str,
     raw_json: &str,
-) -> Result<(Vec<RemoteModelItem>, BTreeMap<String, ModelPricing>, bool), String> {
+) -> Result<ParsedModelCatalog, String> {
     let val: Value =
         serde_json::from_str(raw_json).map_err(|e| format!("Invalid models JSON: {e}"))?;
     let mut items = Vec::new();
@@ -1661,7 +1671,7 @@ fn models_http_error_message(provider_label: &str, status: reqwest::StatusCode) 
 fn fetch_models_for_provider(
     cfg: &ProviderConfig,
     secret: Option<&str>,
-) -> Result<(Vec<RemoteModelItem>, BTreeMap<String, ModelPricing>, bool), String> {
+) -> Result<ParsedModelCatalog, String> {
     let base = validate_base_url(cfg.base_url.as_deref().unwrap_or(""))?;
     let is_loopback_http = base.starts_with("http://");
     let url = models_url_for_provider(&cfg.id, &base);
@@ -1692,6 +1702,115 @@ fn fetch_models_for_provider(
         .text()
         .map_err(|e| format!("Failed reading models body: {e}"))?;
     parse_models_response_with_pricing(&cfg.id, &cfg.label, &body)
+}
+
+fn run_subscription_cli_models(cfg: &ProviderConfig) -> Result<Vec<RemoteModelItem>, String> {
+    let bin = cfg.cli_bin.as_deref().ok_or_else(|| "CLI binary is unavailable".to_string())?;
+    if !cli_on_path(bin) {
+        return Err("CLI not found on PATH".into());
+    }
+    if !auth_file_exists(Some(bin)) && !cfg.env_var.as_deref().is_some_and(|key| {
+        std::env::var_os(key).is_some_and(|value| !value.is_empty())
+    }) {
+        return Err("Signed-in session or provider environment authentication is unavailable".into());
+    }
+    let args: &[&str] = match cfg.id.as_str() {
+        "gemini-sub" => &["--list-models", "--output-format", "json"],
+        "codex-sub" => &["debug", "models"],
+        _ => return Err("This provider does not expose a supported non-interactive model catalog".into()),
+    };
+    let mut child = no_window(Command::new(bin))
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to start {bin}: {e}"))?;
+    let stdout = child.stdout.take().ok_or_else(|| "CLI model output unavailable".to_string())?;
+    let reader = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut output = String::new();
+        let _ = stdout.take(1024 * 1024).read_to_string(&mut output);
+        output
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(MODELS_FETCH_TIMEOUT_SECS);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(status)) => return Err(format!("CLI model discovery failed ({status})")),
+            Err(e) => return Err(format!("Failed to wait for CLI model discovery: {e}")),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("CLI model discovery timed out".into());
+            }
+        }
+    }
+    parse_subscription_cli_models(&cfg.id, &cfg.label, &reader.join().unwrap_or_default())
+}
+
+fn parse_subscription_cli_models(
+    provider_id: &str,
+    provider_label: &str,
+    raw: &str,
+) -> Result<Vec<RemoteModelItem>, String> {
+    let val: Value = serde_json::from_str(raw.trim())
+        .map_err(|_| "CLI returned no supported JSON model catalog".to_string())?;
+    let entries = if let Some(arr) = val.as_array() {
+        arr.as_slice()
+    } else if let Some(arr) = val.get("models").and_then(Value::as_array) {
+        arr.as_slice()
+    } else if let Some(arr) = val.get("data").and_then(Value::as_array) {
+        arr.as_slice()
+    } else {
+        return Err("CLI returned no supported model catalog entries".into());
+    };
+    let mut items = Vec::new();
+    let mut seen = HashSet::new();
+    for entry in entries {
+        if provider_id == "codex-sub" && entry.get("visibility").and_then(Value::as_str) == Some("hide") {
+            continue;
+        }
+        let raw_id = entry.get("modelId")
+            .or_else(|| entry.get("model_id"))
+            .or_else(|| entry.get("slug"))
+            .or_else(|| entry.get("id"))
+            .or_else(|| entry.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty());
+        let Some(id) = raw_id else { continue };
+        if crate::agent_exec::validate_cli_model(id).is_err() {
+            continue;
+        }
+        if !seen.insert(id.to_string()) {
+            continue;
+        }
+        let name = entry.get("displayName")
+            .or_else(|| entry.get("display_name"))
+            .or_else(|| entry.get("title"))
+            .or_else(|| entry.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(id)
+            .to_string();
+        items.push(RemoteModelItem {
+            provider_id: provider_id.to_string(),
+            provider_label: provider_label.to_string(),
+            id: id.to_string(),
+            name,
+            free: false,
+        });
+    }
+    items.sort_by_key(|item| item.name.to_ascii_lowercase());
+    items.truncate(MAX_MODELS_PER_PROVIDER + 1);
+    if items.is_empty() {
+        return Err("CLI returned an empty model catalog".into());
+    }
+    Ok(items)
 }
 
 #[tauri::command]
@@ -1726,8 +1845,10 @@ fn providers_fetch_catalog_blocking(
     let targets: Vec<(ProviderConfig, Option<String>)> = {
         let _guard = lock.0.lock().map_err(|_| "providers lock poisoned")?;
         let store = load_store();
-        let configs = if let Some(ref pid) = provider_id {
-            vec![find_provider(&store, pid)?]
+        let configs: Vec<ProviderConfig> = if let Some(ref pid) = provider_id {
+            vec![find_provider(&store, pid)?].into_iter()
+                .filter(|p| matches!(p.auth_method, AuthMethod::ApiKey | AuthMethod::Local))
+                .collect()
         } else {
             merged_configs(&store)
                 .into_iter()
@@ -1761,16 +1882,46 @@ fn providers_fetch_catalog_blocking(
     let mut fresh_pricing: BTreeMap<String, ModelPricing> = BTreeMap::new();
 
     if provider_id.as_deref().is_none_or(|id| id == "opencode-sub") {
-        let cli_models = opencode_cli_free_models();
+        let mut cli_models = opencode_cli_models();
+        let truncated = cli_models.len() > MAX_MODELS_PER_PROVIDER;
+        cli_models.truncate(MAX_MODELS_PER_PROVIDER);
         statuses.push(ProviderCatalogStatus {
             provider_id: "opencode-sub".into(),
-            provider_label: "OpenCode CLI (free chat)".into(),
-            ok: true,
+            provider_label: "OpenCode CLI".into(),
+            ok: !cli_models.is_empty(),
             model_count: cli_models.len(),
-            error: None,
-            truncated: false,
+            error: cli_models.is_empty().then(|| "OpenCode CLI catalog unavailable".into()),
+            truncated,
         });
         all_models.extend(cli_models);
+    }
+
+    let subscriptions: Vec<ProviderConfig> = {
+        let _guard = lock.0.lock().map_err(|_| "providers lock poisoned")?;
+        let store = load_store();
+        merged_configs(&store).into_iter().filter(|cfg| {
+            cfg.enabled && cfg.id != "opencode-sub"
+                && matches!(cfg.auth_method, AuthMethod::Subscription | AuthMethod::Oauth)
+                && provider_id.as_ref().is_none_or(|id| id == &cfg.id)
+        }).collect()
+    };
+    for cfg in subscriptions {
+        match run_subscription_cli_models(&cfg) {
+            Ok(mut models) => {
+                let truncated = models.len() > MAX_MODELS_PER_PROVIDER;
+                models.truncate(MAX_MODELS_PER_PROVIDER);
+                let count = models.len();
+                all_models.append(&mut models);
+                statuses.push(ProviderCatalogStatus {
+                    provider_id: cfg.id, provider_label: cfg.label, ok: true,
+                    model_count: count, error: None, truncated,
+                });
+            }
+            Err(error) => statuses.push(ProviderCatalogStatus {
+                provider_id: cfg.id, provider_label: cfg.label, ok: false,
+                model_count: 0, error: Some(error), truncated: false,
+            }),
+        }
     }
 
     std::thread::scope(|s| {
@@ -1840,6 +1991,44 @@ fn providers_fetch_catalog_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscription_cli_catalog_parses_gemini_and_codex_json() {
+        let gemini = r#"[{"modelId":"gemini-2.5-pro","displayName":"Gemini 2.5 Pro"},{"modelId":"gemini-2.5-flash","displayName":"Gemini 2.5 Flash"}]"#;
+        let models = parse_subscription_cli_models("gemini-sub", "Gemini", gemini).unwrap();
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "gemini-2.5-flash");
+
+        let codex = r#"{"models":[{"slug":"gpt-5","display_name":"GPT-5"},{"slug":"gpt-5-mini","display_name":"GPT-5 mini"}]}"#;
+        let models = parse_subscription_cli_models("codex-sub", "Codex", codex).unwrap();
+        assert_eq!(models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), vec!["gpt-5", "gpt-5-mini"]);
+    }
+
+    #[test]
+    fn subscription_catalog_retains_one_extra_item_to_report_truncation() {
+        let models: Vec<_> = (0..MAX_MODELS_PER_PROVIDER + 2)
+            .map(|i| json!({ "slug": format!("model-{i}") }))
+            .collect();
+        let parsed = parse_subscription_cli_models("codex-sub", "Codex", &json!({ "models": models }).to_string()).unwrap();
+        assert_eq!(parsed.len(), MAX_MODELS_PER_PROVIDER + 1);
+    }
+
+    #[test]
+    fn subscription_catalog_excludes_hidden_and_unrelated_models() {
+        let raw = r#"{"models":[{"slug":"visible","visibility":"list"},{"slug":"hidden","visibility":"hide"},{"slug":"--bad"}]}"#;
+        let models = parse_subscription_cli_models("codex-sub", "Codex", raw).unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "visible");
+        assert!(is_opencode_catalog_model("opencode/big-pickle"));
+        assert!(is_opencode_catalog_model("opencode-go/kimi-k3"));
+        assert!(!is_opencode_catalog_model("openrouter/other-model"));
+    }
+
+    #[test]
+    fn subscription_cli_catalog_rejects_empty_or_non_json_output() {
+        assert!(parse_subscription_cli_models("codex-sub", "Codex", "Signed out").is_err());
+        assert!(parse_subscription_cli_models("gemini-sub", "Gemini", r#"{"models":[]}"#).is_err());
+    }
 
     #[test]
     fn opencode_catalog_and_session_use_current_endpoints() {

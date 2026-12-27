@@ -1316,11 +1316,22 @@ pub(crate) fn build_seatbelt_profile(cwd: &Path, allow_network: bool) -> String 
     profile
 }
 
+pub(crate) fn windows_job_object_policy(allow_network: bool) -> Value {
+    json!({
+        "killOnJobClose": true,
+        "maxActiveProcesses": 32,
+        "memoryLimitMb": 2048,
+        "allowNetwork": allow_network,
+    })
+}
+
 pub fn sandbox_status_info() -> Value {
     let backend = if cfg!(target_os = "linux") {
         if cli_available("bwrap") { "bwrap" } else { "none" }
     } else if cfg!(target_os = "macos") {
         if cli_available("sandbox-exec") { "seatbelt" } else { "none" }
+    } else if cfg!(target_os = "windows") {
+        "windows-job-object"
     } else {
         "none"
     };
@@ -1329,19 +1340,91 @@ pub fn sandbox_status_info() -> Value {
         .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
         .unwrap_or(false);
     let policy = load_intent_policy_internal();
-    json!({
+    let mut info = json!({
         "platform": std::env::consts::OS,
         "backend": backend,
         "available": backend != "none",
         "policyEnabled": policy.sandbox_enabled,
         "allowNetwork": policy.allow_network,
         "envOverride": env_override,
-    })
+    });
+    if cfg!(target_os = "windows") {
+        if let Some(obj) = info.as_object_mut() {
+            obj.insert(
+                "windowsPolicy".into(),
+                windows_job_object_policy(policy.allow_network),
+            );
+        }
+    }
+    info
 }
 
 #[tauri::command]
 pub fn harness_sandbox_status() -> Result<Value, String> {
     Ok(sandbox_status_info())
+}
+
+pub fn sandbox_preview_command(bin: &str, args: &[String], cwd: &Path) -> Value {
+    let policy = load_intent_policy_internal();
+    #[cfg(target_os = "linux")]
+    {
+        json!({
+            "backend": "bwrap",
+            "program": "bwrap",
+            "args": build_bwrap_args_with_net(bin, args, cwd, policy.allow_network),
+            "allowNetwork": policy.allow_network,
+            "policyEnabled": policy.sandbox_enabled,
+        })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        json!({
+            "backend": "seatbelt",
+            "program": "sandbox-exec",
+            "profile": build_seatbelt_profile(cwd, policy.allow_network),
+            "args": args,
+            "allowNetwork": policy.allow_network,
+            "policyEnabled": policy.sandbox_enabled,
+        })
+    }
+    #[cfg(target_os = "windows")]
+    {
+        json!({
+            "backend": "windows-job-object",
+            "program": bin,
+            "args": args,
+            "windowsPolicy": windows_job_object_policy(policy.allow_network),
+            "allowNetwork": policy.allow_network,
+            "policyEnabled": policy.sandbox_enabled,
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        json!({
+            "backend": "none",
+            "program": bin,
+            "args": args,
+            "allowNetwork": policy.allow_network,
+            "policyEnabled": policy.sandbox_enabled,
+        })
+    }
+}
+
+#[tauri::command]
+pub fn harness_sandbox_preview(
+    bin: String,
+    args: Vec<String>,
+    cwd: String,
+) -> Result<Value, String> {
+    let clean_bin = bin.trim();
+    if clean_bin.is_empty() {
+        return Err("Command binary cannot be empty".into());
+    }
+    Ok(sandbox_preview_command(
+        clean_bin,
+        &args,
+        Path::new(cwd.trim()),
+    ))
 }
 
 pub(crate) fn wrap_command_in_sandbox(bin: &str, args: &[String], cwd: &Path, enabled: bool) -> Command {
@@ -2074,5 +2157,23 @@ mod spam_tests {
         assert!(isolated.contains(&"--unshare-net".to_string()));
         let networked = build_bwrap_args_with_net("ls", &[], Path::new("/work/repo"), true);
         assert!(!networked.contains(&"--unshare-net".to_string()));
+    }
+
+    #[test]
+    fn windows_job_object_policy_enforces_limits_and_network_flag() {
+        let locked = windows_job_object_policy(false);
+        assert_eq!(locked["killOnJobClose"], true);
+        assert_eq!(locked["maxActiveProcesses"], 32);
+        assert_eq!(locked["allowNetwork"], false);
+        let open = windows_job_object_policy(true);
+        assert_eq!(open["allowNetwork"], true);
+    }
+
+    #[test]
+    fn sandbox_preview_command_returns_backend_and_args() {
+        let preview = sandbox_preview_command("cargo", &["test".into()], Path::new("/work/repo"));
+        assert!(preview.get("backend").is_some());
+        assert!(preview.get("program").is_some());
+        assert!(preview.get("allowNetwork").is_some());
     }
 }

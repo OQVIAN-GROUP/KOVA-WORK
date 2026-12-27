@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { Icon } from './screens/work-icons';
@@ -6,6 +6,7 @@ import { TRUSTED_REPOS_CHANGED_EVENT, pickAndTrustFolder } from './pickFolder';
 import KitsPane from './KitsPane';
 import type { KitItem, KitKind } from './kits';
 import type { CapabilitiesState } from './capabilities';
+import { parseDiffFiles, resolveDiffFile, splitDiffLines, type ParsedDiffFile } from './diffLogic';
 import {
   LOCAL_DEV_BOOKMARKS,
   WORKBENCH_LAUNCHER_ITEMS,
@@ -98,6 +99,7 @@ export default function KovaWorkbench({
   capabilities,
   onResizeWidth,
   suppressBrowser = false,
+  focusFile = null,
 }: {
   open: boolean;
   widthMode: WorkbenchWidthMode;
@@ -115,6 +117,7 @@ export default function KovaWorkbench({
   capabilities?: CapabilitiesState;
   onResizeWidth?: (px: number) => void;
   suppressBrowser?: boolean;
+  focusFile?: { path: string; token: number } | null;
 }) {
   const activeTab: WorkbenchTab | null = activeView === 'launcher' || activeView === 'diff' ? null : activeView;
   const available = isTauri();
@@ -163,6 +166,20 @@ export default function KovaWorkbench({
   const [diffData, setDiffData] = useState<GitDiffSummary | null>(null);
   const [diffErr, setDiffErr] = useState('');
   const [diffLoading, setDiffLoading] = useState(false);
+  const [diffViewMode, setDiffViewMode] = useState<'unified' | 'split'>(() => {
+    try {
+      return localStorage.getItem('kova-diff-view-mode') === 'split' ? 'split' : 'unified';
+    } catch {
+      return 'unified';
+    }
+  });
+  const [selectedDiffFile, setSelectedDiffFile] = useState<string | null>(null);
+  const [deepLinkPending, setDeepLinkPending] = useState<{ path: string; token: number } | null>(null);
+  const [deepLinkMissing, setDeepLinkMissing] = useState<string | null>(null);
+  const [scrollNonce, setScrollNonce] = useState(0);
+  const handledFocusTokenRef = useRef<number | null>(null);
+  const pendingScrollFileRef = useRef<string | null>(null);
+  const diffFileRefs = useRef<Record<string, HTMLElement | null>>({});
 
   useEffect(() => {
     if (!available) return;
@@ -634,25 +651,133 @@ export default function KovaWorkbench({
     }
   }, [open, activeTab, activeView, available, repoCwd, refreshDiff]);
 
-  const parsedDiffFiles = (() => {
-    const raw = diffData?.diff ?? '';
-    if (!raw.trim()) return [];
-    const chunks = raw.split(/^diff --git /m).filter(Boolean);
-    return chunks.map(chunk => {
-      const lines = chunk.split('\n');
-      const header = lines[0] ?? '';
-      const match = header.match(/b\/(.+)$/);
-      const file = match ? match[1] : header.slice(0, 80);
-      let adds = 0;
-      let dels = 0;
-      const body = lines.slice(1).filter(l => !l.startsWith('index ') && !l.startsWith('--- ') && !l.startsWith('+++ '));
-      for (const l of body) {
-        if (l.startsWith('+')) adds += 1;
-        else if (l.startsWith('-')) dels += 1;
-      }
-      return { file, adds, dels, lines: body };
+  const parsedDiffFiles = useMemo(() => parseDiffFiles(diffData?.diff ?? ''), [diffData?.diff]);
+
+  // Accept a deep-link target from the chat "Edited N files" list.
+  useEffect(() => {
+    if (!focusFile || handledFocusTokenRef.current === focusFile.token) return;
+    handledFocusTokenRef.current = focusFile.token;
+    setDeepLinkMissing(null);
+    setDeepLinkPending(focusFile);
+  }, [focusFile]);
+
+  // Ensure the diff is fresh when a deep-link arrives while already on Changes.
+  useEffect(() => {
+    if (!focusFile || !open || activeTab !== 'changes' || !available || !repoCwd) return;
+    void refreshDiff();
+  }, [focusFile?.token, open, activeTab, available, repoCwd, refreshDiff]);
+
+  // Resolve the pending target against the loaded diff files.
+  useEffect(() => {
+    if (!deepLinkPending || !open || activeTab !== 'changes') return;
+    if (!available) {
+      setDeepLinkMissing(deepLinkPending.path);
+      setDeepLinkPending(null);
+      return;
+    }
+    if (!repoCwd || diffLoading) return;
+    if (diffData === null && !diffErr) return;
+    const match = resolveDiffFile(deepLinkPending.path, parsedDiffFiles.map(item => item.file));
+    if (match) {
+      setSelectedDiffFile(match);
+      setDeepLinkMissing(null);
+      pendingScrollFileRef.current = match;
+      setScrollNonce(n => n + 1);
+    } else {
+      setDeepLinkMissing(deepLinkPending.path);
+    }
+    setDeepLinkPending(null);
+  }, [deepLinkPending, open, activeTab, available, repoCwd, diffLoading, diffData, diffErr, parsedDiffFiles]);
+
+  // Scroll the selected diff card into view once it has rendered.
+  useEffect(() => {
+    if (!selectedDiffFile) return;
+    const file = pendingScrollFileRef.current;
+    if (!file) return;
+    pendingScrollFileRef.current = null;
+    const element = diffFileRefs.current[file];
+    if (!element || typeof element.scrollIntoView !== 'function') return;
+    const frame = requestAnimationFrame(() => {
+      element.scrollIntoView({ block: 'center', behavior: 'smooth' });
     });
-  })();
+    return () => cancelAnimationFrame(frame);
+  }, [selectedDiffFile, scrollNonce, parsedDiffFiles]);
+
+  const chooseDiffViewMode = (mode: 'unified' | 'split') => {
+    setDiffViewMode(mode);
+    try {
+      localStorage.setItem('kova-diff-view-mode', mode);
+    } catch {
+      // Persistence is best-effort.
+    }
+  };
+
+  const renderDiffCard = (item: ParsedDiffFile, interactive: boolean) => {
+    const selected = selectedDiffFile === item.file;
+    const split = diffViewMode === 'split';
+    const splitRows = split ? splitDiffLines(item.lines) : [];
+    return (
+      <article
+        key={item.file}
+        ref={el => { diffFileRefs.current[item.file] = el; }}
+        className={`kwb-diff-file${selected ? ' kwb-diff-file--selected' : ''}`}
+      >
+        <header className="kwb-diff-head">
+          {interactive ? (
+            <button
+              type="button"
+              className="kwb-diff-path kwb-diff-path-btn"
+              title={item.file}
+              aria-pressed={selected}
+              onClick={() => setSelectedDiffFile(item.file)}
+            >
+              {item.file}
+            </button>
+          ) : (
+            <span className="kwb-diff-path" title={item.file}>{item.file}</span>
+          )}
+          <span className="kwb-diff-stats">
+            <span className="kwb-diff-add">+{item.adds}</span>
+            <span className="kwb-diff-del">-{item.dels}</span>
+          </span>
+        </header>
+        {split ? (
+          <div className="kwb-diff-split-wrap">
+            <div className="kwb-diff-split" role="group" aria-label={`Split diff for ${item.file}`}>
+              {splitRows.map((row, i) => {
+                if (row.type === 'hunk') return <div key={i} className="kwb-diff-split-hunk">{row.text}</div>;
+                if (row.type === 'meta') return <div key={i} className="kwb-diff-split-meta">{row.text}</div>;
+                return (
+                  <div key={i} className="kwb-diff-split-row">
+                    {[row.left, row.right].map((cell, cellIdx) => (
+                      <div
+                        key={cellIdx}
+                        className={`kwb-diff-split-cell${cell ? ` kwb-diff-line--${cell.kind}` : ' kwb-diff-line--empty'}`}
+                      >
+                        <span className="kwb-diff-ln">{cell?.lineNo ?? ''}</span>
+                        <span className="kwb-diff-text">{cell ? (cell.text || ' ') : ''}</span>
+                      </div>
+                    ))}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ) : (
+          <pre className="kwb-diff-code">
+            {item.lines.map((line, i) => (
+              <div
+                key={i}
+                className={line.startsWith('+') ? 'kwb-diff-line kwb-diff-add' : line.startsWith('-') ? 'kwb-diff-line kwb-diff-del' : line.startsWith('@@') ? 'kwb-diff-line kwb-diff-hunk' : 'kwb-diff-line'}
+              >
+                {line || ' '}
+              </div>
+            ))}
+          </pre>
+        )}
+      </article>
+    );
+  };
 
   const tabAllowed = (id: WorkbenchTab | 'diff'): boolean => {
     if (!capabilities) return true;
@@ -1096,27 +1221,7 @@ export default function KovaWorkbench({
               </div>
             ) : (
               <div className="kwb-scroll kwb-diff-list">
-                {parsedDiffFiles.map(item => (
-                  <article key={item.file} className="kwb-diff-file">
-                    <header className="kwb-diff-head">
-                      <span className="kwb-diff-path" title={item.file}>{item.file}</span>
-                      <span className="kwb-diff-stats">
-                        <span className="kwb-diff-add">+{item.adds}</span>
-                        <span className="kwb-diff-del">-{item.dels}</span>
-                      </span>
-                    </header>
-                    <pre className="kwb-diff-code">
-                      {item.lines.map((line, i) => (
-                        <div
-                          key={i}
-                          className={line.startsWith('+') ? 'kwb-diff-line kwb-diff-add' : line.startsWith('-') ? 'kwb-diff-line kwb-diff-del' : line.startsWith('@@') ? 'kwb-diff-line kwb-diff-hunk' : 'kwb-diff-line'}
-                        >
-                          {line || ' '}
-                        </div>
-                      ))}
-                    </pre>
-                  </article>
-                ))}
+                {parsedDiffFiles.map(item => renderDiffCard(item, false))}
                 {diffData?.truncated && <span className="kwb-note">Diff truncated at 512 KB.</span>}
               </div>
             )}
@@ -1129,6 +1234,24 @@ export default function KovaWorkbench({
               {repoPicker}
               {available && repoCwd && (
                 <>
+                  <div className="kwb-view-toggle" role="group" aria-label="Diff view mode">
+                    <button
+                      type="button"
+                      className="kwb-view-toggle-btn"
+                      aria-pressed={diffViewMode === 'unified'}
+                      onClick={() => chooseDiffViewMode('unified')}
+                    >
+                      Unified
+                    </button>
+                    <button
+                      type="button"
+                      className="kwb-view-toggle-btn"
+                      aria-pressed={diffViewMode === 'split'}
+                      onClick={() => chooseDiffViewMode('split')}
+                    >
+                      Split
+                    </button>
+                  </div>
                   <button type="button" className="kwb-btn" onClick={() => onSelectView('diff')}>Open diff</button>
                   <button type="button" className="kwb-btn" disabled={diffLoading} onClick={() => void refreshDiff()}>
                     {diffLoading ? 'Loading…' : 'Refresh'}
@@ -1157,8 +1280,20 @@ export default function KovaWorkbench({
               </div>
             ) : (
               <div className="kwb-scroll">
+                {deepLinkMissing && (
+                  <div className="kwb-deeplink-missing" role="status">
+                    <span>Not in the current diff: <code>{deepLinkMissing}</code></span>
+                    <button type="button" className="kwb-btn" onClick={() => setDeepLinkMissing(null)}>Dismiss</button>
+                  </div>
+                )}
                 {diffData?.status && (
                   <pre className="kwb-card kwb-diff">{diffData.status}</pre>
+                )}
+                {parsedDiffFiles.length > 0 && (
+                  <div className="kwb-diff-list kwb-diff-list--nested">
+                    {parsedDiffFiles.map(item => renderDiffCard(item, true))}
+                    {diffData?.truncated && <span className="kwb-note">Diff truncated at 512 KB.</span>}
+                  </div>
                 )}
               </div>
             )}

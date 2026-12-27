@@ -9,12 +9,18 @@ import { RELAY_MAX_BODY } from './relayChat';
 import type { ReportTask } from './reportTasks';
 import {
   cancelAllRuns,
+  clearMemories,
   evictMcpPool,
+  getEngineDoctorReport,
   getRuntimeHealth,
   getSandboxStatus,
+  listBgProcs,
+  listMemories,
   pruneCheckpoints,
   resetAllBreakers,
   stopAllBgProcs,
+  type BgProcSummary,
+  type MemoryEntrySummary,
   type RuntimeHealth,
   type SandboxStatus,
 } from './engineRuntimeIpc';
@@ -124,6 +130,7 @@ export default function KovaStatusPanel({
     extensions: true,
     progress: true,
     runtime: true,
+    memories: false,
     folder: true,
   });
   const [cache, setCache] = useState<CacheStats | null>(null);
@@ -134,6 +141,8 @@ export default function KovaStatusPanel({
   const [bundleCounts, setBundleCounts] = useState<{ plugins: number; skills: number } | null>(null);
   const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealth | null>(null);
   const [sandboxStatus, setSandboxStatus] = useState<SandboxStatus | null>(null);
+  const [bgProcs, setBgProcs] = useState<BgProcSummary[]>([]);
+  const [memories, setMemories] = useState<MemoryEntrySummary[]>([]);
   const [runtimeNotice, setRuntimeNotice] = useState('');
   const [trustedRoot, setTrustedRoot] = useState('');
   const [statusErr, setStatusErr] = useState('');
@@ -147,7 +156,7 @@ export default function KovaStatusPanel({
 
   const loadLiveStatus = useCallback(async (): Promise<boolean> => {
     if (!available) return true;
-    const [cacheRes, relayRes, streamRes, skillsRes, mcpRes, bundlesRes, reposRes, healthRes, sandboxRes] = await Promise.allSettled([
+    const [cacheRes, relayRes, streamRes, skillsRes, mcpRes, bundlesRes, reposRes, healthRes, sandboxRes, bgRes, memRes] = await Promise.allSettled([
       invoke<CacheStats>('ox_cache_stats'),
       invoke<RelayStatus>('relay_status'),
       invoke<EventStreamStatus>('event_stream_status'),
@@ -157,6 +166,8 @@ export default function KovaStatusPanel({
       invoke<string[]>('harness_trusted_repos_list'),
       getRuntimeHealth(),
       getSandboxStatus(),
+      listBgProcs(),
+      listMemories(workspace, 20),
     ]);
     if (!mountedRef.current) return true;
     let failures = 0;
@@ -184,6 +195,8 @@ export default function KovaStatusPanel({
     } else failures += 1;
     if (healthRes.status === 'fulfilled') setRuntimeHealth(healthRes.value);
     if (sandboxRes.status === 'fulfilled') setSandboxStatus(sandboxRes.value);
+    if (bgRes.status === 'fulfilled' && Array.isArray(bgRes.value)) setBgProcs(bgRes.value);
+    if (memRes.status === 'fulfilled' && Array.isArray(memRes.value)) setMemories(memRes.value);
     setStatusErr(failures > 0 ? `${failures} status check${failures === 1 ? '' : 's'} unavailable` : '');
     setLoading(false);
     return failures < 7;
@@ -225,7 +238,7 @@ export default function KovaStatusPanel({
       ? 'Checking'
       : `${(bundleCounts?.skills ?? 0) > 0 ? `${bundleCounts!.skills} active · ` : ''}${skillDraftCount ?? 0} draft${(skillDraftCount ?? 0) === 1 ? '' : 's'}`;
 
-  function toggleSection(key: 'context' | 'extensions' | 'progress' | 'runtime' | 'folder') {
+  function toggleSection(key: 'context' | 'extensions' | 'progress' | 'runtime' | 'memories' | 'folder') {
     setSectionsOpen(prev => ({ ...prev, [key]: !prev[key] }));
   }
 
@@ -540,6 +553,15 @@ export default function KovaStatusPanel({
                   <span className="ksp-row-key"><span>Bg processes</span></span>
                   <span className="ksp-row-val">{runtimeHealth ? runtimeHealth.backgroundProcs : '—'}</span>
                 </div>
+                {bgProcs.length > 0 && (
+                  <div className="ksp-mcp-note">
+                    {bgProcs.slice(0, 4).map(p => (
+                      <div key={p.id}>
+                        {p.status}: {p.lastLine.slice(0, 40) || p.id.slice(0, 40)}
+                      </div>
+                    ))}
+                  </div>
+                )}
                 <div className="ksp-row">
                   <span className="ksp-row-key"><span>Warm MCP</span></span>
                   <span className="ksp-row-val">{runtimeHealth ? runtimeHealth.warmMcpSessions : '—'}</span>
@@ -617,10 +639,71 @@ export default function KovaStatusPanel({
                   >
                     Stop all
                   </button>
+                  <button
+                    type="button"
+                    disabled={!available}
+                    onClick={async () => {
+                      try {
+                        const doc = await getEngineDoctorReport(trustedRoot || undefined);
+                        const found = Object.entries(doc.tools)
+                          .filter(([, ok]) => ok)
+                          .map(([name]) => name)
+                          .join(', ');
+                        const stack = doc.repo.stack || 'none';
+                        setRuntimeNotice(`Tools: ${found || 'none'} · stack: ${stack}`);
+                      } catch (e) { setRuntimeNotice(String(e)); }
+                    }}
+                  >
+                    Doctor
+                  </button>
                 </div>
                 {runtimeNotice && (
                   <p className="ksp-mcp-note">{runtimeNotice}</p>
                 )}
+              </div>
+            )}
+          </div>
+
+          {/* Memories section */}
+          <div className="ksp-group" data-open={sectionsOpen.memories ? 'true' : 'false'}>
+            <button
+              type="button"
+              className="ksp-group-head"
+              aria-expanded={sectionsOpen.memories}
+              onClick={() => toggleSection('memories')}
+            >
+              <Icon name="database" size={11} strokeWidth={1.7} />
+              <span>Memories</span>
+              <span className="ksp-group-meta">{!available ? 'Preview' : memories.length}</span>
+              <Icon name="chevron-down" size={10} strokeWidth={2} className="ksp-chevron" />
+            </button>
+            {sectionsOpen.memories && (
+              <div className="ksp-group-body">
+                {memories.length === 0 ? (
+                  <p className="ksp-mcp-note">{available ? 'No memories stored yet.' : 'Desktop only'}</p>
+                ) : (
+                  memories.slice(0, 6).map(m => (
+                    <div key={m.id} className="ksp-row">
+                      <span className="ksp-row-key" title={m.content}><span>{m.title}</span></span>
+                      <span className="ksp-row-val">{m.scopeTag}</span>
+                    </div>
+                  ))
+                )}
+                <div className="ksp-row">
+                  <button
+                    type="button"
+                    disabled={!available || memories.length === 0}
+                    onClick={async () => {
+                      try {
+                        const r = await clearMemories(workspace);
+                        setRuntimeNotice(`Cleared ${r.cleared} memor(ies)`);
+                        await loadLiveStatus();
+                      } catch (e) { setRuntimeNotice(String(e)); }
+                    }}
+                  >
+                    Clear memories
+                  </button>
+                </div>
               </div>
             )}
           </div>
