@@ -1686,4 +1686,11 @@ src/other.ts:9:2 - error TS2304: Cannot find name 'bar'.";
         assert_eq!(detached.branch, "HEAD (detached)");
         assert!(detached.clean);
     }
+
+    #[test]
+    fn parse_compiler_errors_strips_ansi_sequences() {
+        let raw = "\x1b[31merror[E0425]\x1b[0m: cannot find value `x`\n  \x1b[34m-->\x1b[0m src/lib.rs:42:9\n\x1b[31msrc/app.ts(12,4): error TS2339: missing prop\x1b[0m\n";
+        let errs = parse_compiler_errors(raw);
+        assert!(errs.iter().any(|e| e.file == "src/app.ts" && e.line == Some(12)));
+    }
 }

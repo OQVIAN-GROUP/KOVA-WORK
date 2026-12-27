@@ -1350,4 +1350,12 @@ mod tests {
         assert_eq!(agent.source, "config_flag_only");
         assert_eq!(agent.observed_at_ms, None);
     }
+
+    #[test]
+    fn migrate_workspace_columns_is_idempotent() {
+        let conn = Connection::open_in_memory().expect("in-memory db");
+        conn.execute_batch(SCHEMA_SQL).expect("schema");
+        migrate_workspace_columns(&conn).expect("first migrate");
+        migrate_workspace_columns(&conn).expect("second migrate");
+    }
 }
