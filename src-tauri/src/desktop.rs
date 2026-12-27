@@ -23,8 +23,8 @@ pub struct DesktopToolStatus {
     /// servers (`extensions::discover_enabled_mcp_tools`). This is global
     /// discovery state, NOT proof that the selected run mounted those tools.
     pub mcp_discovered: bool,
-    /// True only when installed + healthy diagnostic + MCP tools actually
-    /// available in the active run.
+    /// Installed, healthy and discovered within the run's MCP tool limit.
+    /// The selected run must still mount the tools before they can be used.
     pub usable: bool,
     pub install_hint: String,
 }
@@ -94,13 +94,17 @@ fn parse_deskdive_doctor(raw: &str) -> (Option<String>, Vec<String>) {
                         .and_then(|v| v.as_bool())
                         .unwrap_or(true);
                     if !ok {
-                        let msg = item
+                        let mut msg = item
                             .get("message")
                             .or_else(|| item.get("detail"))
                             .or_else(|| item.get("name"))
                             .and_then(|v| v.as_str())
                             .unwrap_or("diagnostic check failed")
                             .to_string();
+                        if let Some(fix) = item.get("fix").and_then(|v| v.as_str()) {
+                            msg.push_str(": ");
+                            msg.push_str(fix);
+                        }
                         issues.push(msg);
                     }
                 }
@@ -116,6 +120,9 @@ fn parse_deskdive_doctor(raw: &str) -> (Option<String>, Vec<String>) {
                     }
                 }
             }
+        }
+        if let Some(steps) = o.get("next_steps").and_then(|v| v.as_array()) {
+            issues.extend(steps.iter().filter_map(|v| v.as_str().map(str::to_string)));
         }
         if let Some(msg) = o.get("message").and_then(|v| v.as_str()) {
             if status.as_deref() != Some("ok")
@@ -229,7 +236,9 @@ fn desktop_control_status_blocking(id: String) -> Result<DesktopToolStatus, Stri
     // doctor's self-report. This is global discovery state and does not prove
     // the selected KOVA run mounted those tools.
     let mcp_discovered = if id == "deskdive" && found.is_some() {
-        let mounted = crate::extensions::discover_enabled_mcp_tools(1000);
+        let mounted = crate::extensions::discover_enabled_mcp_tools(
+            crate::agent_engine::MAX_DYNAMIC_MCP_TOOLS,
+        );
         deskdive_mcp_discovered(&mounted)
     } else {
         found.is_some()
@@ -320,6 +329,19 @@ mod tests {
             r#"{"status":"issues","issues":["X11 image check reported a black frame"]}"#,
         );
         assert_eq!(issues, vec!["X11 image check reported a black frame".to_string()]);
+        assert!(!deskdive_healthy(true, status.as_deref(), &issues));
+    }
+
+    #[test]
+    fn failed_doctor_checks_surface_session_guidance() {
+        let (status, issues) = parse_deskdive_doctor(
+            r#"{"status":"issues","checks":[{"name":"X11 image","detail":"black frame","fix":"use --session wayland","ok":false}],"next_steps":["use --session wayland"]}"#,
+        );
+        assert_eq!(status.as_deref(), Some("issues"));
+        assert_eq!(
+            issues,
+            vec!["black frame: use --session wayland", "use --session wayland"]
+        );
         assert!(!deskdive_healthy(true, status.as_deref(), &issues));
     }
 

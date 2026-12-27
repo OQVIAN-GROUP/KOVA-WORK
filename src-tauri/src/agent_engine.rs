@@ -57,7 +57,7 @@ const MAX_TOOL_OUTPUT_BYTES: usize = 24 * 1024;
 const MAX_WRITE_BYTES: usize = 256 * 1024;
 const MAX_SEARCH_MATCHES: usize = 50;
 const MAX_STORED_ENGINE_RUNS: usize = 16;
-const MAX_DYNAMIC_MCP_TOOLS: usize = 24;
+pub(crate) const MAX_DYNAMIC_MCP_TOOLS: usize = 24;
 /// Total cap for one streaming HTTP turn. Long enough that any realistic
 /// provider generation finishes; the real guard is the 20s low-speed idle
 /// timeout, so a stalled stream still fails fast while an active stream can
@@ -6182,6 +6182,7 @@ fn is_local_endpoint(url: &str) -> bool {
 fn should_trip_circuit_breaker(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
     !(lower.contains("missing vault api key")
+        || lower.contains("opencode free-tier models require opencode cli")
         || lower.contains("authentication failed")
         || lower.contains("http 400")
         || lower.contains("http 401")
@@ -11706,6 +11707,9 @@ mod tests {
     fn circuit_breaker_skips_config_and_auth_errors() {
         assert!(!should_trip_circuit_breaker(
             "Missing Vault API key 'opencode_api_key' for 'opencode-zen'."
+        ));
+        assert!(!should_trip_circuit_breaker(
+            "OpenCode free-tier models require OpenCode CLI. Select a model under OpenCode CLI (free chat), or use Zen/Go for paid API runs."
         ));
         assert!(!should_trip_circuit_breaker(
             "Request rejected by provider (HTTP 400). Check the model ID."
