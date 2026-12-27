@@ -2966,6 +2966,52 @@ pub(crate) fn execute_tool_with_mcp(
 
 type ToolChunkCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
+fn diag_lang_for_path(rel: &str) -> Option<&'static str> {
+    let ext = Path::new(rel).extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "rs" => Some("rust"),
+        "ts" | "tsx" | "mts" | "cts" => Some("ts"),
+        "py" => Some("py"),
+        _ => None,
+    }
+}
+
+fn format_post_edit_diagnostics(
+    rel: &str,
+    diags: &[crate::lsp_diag::LspDiagnostic],
+) -> Option<String> {
+    if diags.is_empty() {
+        return None;
+    }
+    let total = diags.len();
+    let shown = total.min(10);
+    let mut out = format!("\n\n[Auto-diagnostics: {total} error(s) in {rel} — fix before finishing]");
+    for d in &diags[..shown] {
+        out.push_str(&format!(
+            "\n- {}:{}:{} [{}] {}",
+            d.file, d.line, d.column, d.source, d.message
+        ));
+    }
+    if total > shown {
+        out.push_str(&format!("\n... (+{} more)", total - shown));
+    }
+    Some(out)
+}
+
+fn post_edit_diagnostics_note(repo_root: &Path, rel: &str) -> Option<String> {
+    let lang = diag_lang_for_path(rel)?;
+    let repo_str = repo_root.to_string_lossy().to_string();
+    let report = run_lsp_diagnostics_with_trusted(
+        Some(repo_str.clone()),
+        Some(lang.to_string()),
+        Some(rel.to_string()),
+        Some("error".to_string()),
+        &[repo_str],
+    )
+    .ok()?;
+    format_post_edit_diagnostics(rel, &report.diagnostics)
+}
+
 fn is_parallel_read_only_tool(name: &str) -> bool {
     matches!(
         name,
@@ -3044,7 +3090,11 @@ pub(crate) fn execute_tool_with_runtime(
                     fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
                 }
                 fs::write(&target, content.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
-                Ok(format!("Wrote {} bytes to {}", content.len(), rel))
+                let mut msg = format!("Wrote {} bytes to {}", content.len(), rel);
+                if let Some(note) = post_edit_diagnostics_note(repo_root, rel) {
+                    msg.push_str(&note);
+                }
+                Ok(msg)
             })()
         }
         "edit_file" => (|| -> Result<String, String> {
@@ -3113,7 +3163,11 @@ pub(crate) fn execute_tool_with_runtime(
                 return Err(format!("Edited file exceeds {MAX_WRITE_BYTES} byte limit"));
             }
             fs::write(&path, updated.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
-            Ok(format!("Replaced {count} occurrence(s) in {rel}"))
+            let mut msg = format!("Replaced {count} occurrence(s) in {rel}");
+            if let Some(note) = post_edit_diagnostics_note(repo_root, rel) {
+                msg.push_str(&note);
+            }
+            Ok(msg)
         })(),
         "create_dir" => (|| -> Result<String, String> {
             let rel = call.args.get("path").and_then(Value::as_str).unwrap_or("");
@@ -8353,6 +8407,33 @@ mod tests {
         assert!(friendly_http_error(28, "Connection timed out").contains("connecting"));
         assert!(friendly_http_error(28, "Operation too slow").contains("stalled"));
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn post_edit_diagnostics_maps_extensions_and_formats_capped_errors() {
+        assert_eq!(diag_lang_for_path("src/main.rs"), Some("rust"));
+        assert_eq!(diag_lang_for_path("src/App.tsx"), Some("ts"));
+        assert_eq!(diag_lang_for_path("src/util.ts"), Some("ts"));
+        assert_eq!(diag_lang_for_path("scripts/run.py"), Some("py"));
+        assert_eq!(diag_lang_for_path("README.md"), None);
+        assert_eq!(diag_lang_for_path("style.css"), None);
+        assert_eq!(diag_lang_for_path("package.json"), None);
+        assert_eq!(format_post_edit_diagnostics("src/main.rs", &[]), None);
+
+        let diags: Vec<crate::lsp_diag::LspDiagnostic> = (1..=12)
+            .map(|i| crate::lsp_diag::LspDiagnostic {
+                file: "src/main.rs".into(),
+                line: i,
+                column: 1,
+                severity: "error".into(),
+                message: format!("err {i}"),
+                source: "rustc".into(),
+            })
+            .collect();
+        let formatted = format_post_edit_diagnostics("src/main.rs", &diags).unwrap();
+        assert!(formatted.contains("12 error(s) in src/main.rs"));
+        assert!(formatted.contains("src/main.rs:1:1 [rustc] err 1"));
+        assert!(formatted.contains("(+2 more)"));
     }
 
     #[test]
