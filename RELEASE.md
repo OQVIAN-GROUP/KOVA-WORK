@@ -1,7 +1,14 @@
-# KOVA AGENT v0.9.3
+# KOVA AGENT v0.9.4
 
-Current release: **`v0.9.3`**
+Current release: **`v0.9.4`**
 Repository: https://github.com/OQVIAN-GROUP/KOVA-WORK
+
+## What Improved in v0.9.4 (Linux & Windows)
+
+- **Codex-style Interactive Chat & Plan Mode:** mid-run steering (`engine_run_steer`), interactive `ask_user` Q&A cards (`engine_run_answer`), read-only `Plan` permission mode, and `/plan`, `/bypass`, `/ask`, `/diff` slash commands.
+- **Pure-Rust `start_preview` & Live SSE Reasoning:** zero-Python in-process static preview server that auto-opens the user's browser, live SSE reasoning/tool-stream progress in `Plan and activity`, and loose Markdown ordered-list fix.
+- **Provider & Session Reliability:** stopped free models (`:free`, `/free`, `kilo-auto/free`) from silently falling back to paid providers, updated Gemini default to `gemini-3.5-flash-lite`, prevented `HTTP 402` from tripping circuit breakers, allowed all Kilo Gateway free models anonymously, and stopped new chats from hijacking older sessions with the same title.
+- **Release CI Speedup:** added npm cache, shared `rust-cache` key, and prebuilt `cargo-tauri` via `taiki-e/install-action@v2`.
 
 ## What Improved in v0.9.3 (Linux & Windows)
 
