@@ -5087,7 +5087,8 @@ pub(crate) fn extract_fenced_json_tool_calls(text: &str) -> (String, Vec<ToolCal
                     .map(str::trim)
                     .unwrap_or("");
                 let raw_args = val.get("arguments").or_else(|| val.get("args"));
-                if is_known_builtin_tool_name(name) {
+                let canonical = normalize_tool_name_alias(name);
+                if is_known_builtin_tool_name(canonical) {
                     let parsed_args = match raw_args {
                         Some(Value::Object(_)) => raw_args.cloned(),
                         Some(Value::String(s)) => {
@@ -5099,7 +5100,7 @@ pub(crate) fn extract_fenced_json_tool_calls(text: &str) -> (String, Vec<ToolCal
                         idx += 1;
                         calls.push(ToolCall {
                             id: format!("fenced_{idx}"),
-                            name: name.to_string(),
+                            name: canonical.to_string(),
                             args,
                         });
                         cleaned.push_str(&rest[..open_pos]);
@@ -6725,6 +6726,20 @@ fn sleep_cancellable(duration: Duration, cancelled: &AtomicBool) -> bool {
     !cancelled.load(Ordering::Relaxed)
 }
 
+pub(crate) fn normalize_tool_name_alias(name: &str) -> &str {
+    match name {
+        "read" | "cat" | "view_file" | "open_file" => "read_file",
+        "write" | "create_file" | "save_file" => "write_file",
+        "edit" | "str_replace" | "replace_in_file" | "patch_file" => "edit_file",
+        "grep" | "ripgrep" | "search" | "search_files" | "find_in_files" => "search_text",
+        "ls" | "list_files" | "dir" => "list_dir",
+        "glob" | "find_files" => "glob_files",
+        "bash" | "shell" | "exec" | "terminal" | "execute_command" => "run_command",
+        "git_diff" | "git_status" => "git_status_diff",
+        other => other,
+    }
+}
+
 fn normalize_tool_call_args(tool_name: &str, args: &mut Value) {
     let Some(map) = args.as_object_mut() else {
         return;
@@ -6747,9 +6762,13 @@ fn normalize_tool_call_args(tool_name: &str, args: &mut Value) {
             if tool_name == "write_file" {
                 alias("content", &["text", "contents"]);
             }
+            if tool_name == "edit_file" {
+                alias("target", &["old_string", "old_str", "oldText", "old_text", "search"]);
+                alias("replacement", &["new_string", "new_str", "newText", "new_text", "replace"]);
+            }
         }
-        "run_command" => alias("command", &["cmd"]),
-        "bg_start" => alias("command", &["cmd"]),
+        "run_command" => alias("command", &["cmd", "script"]),
+        "bg_start" => alias("command", &["cmd", "script"]),
         "glob_files" => {
             alias("pattern", &["glob"]);
             alias("path", &["dir", "directory"]);
@@ -7679,6 +7698,10 @@ where
             }
         };
         for tc in resp.tool_calls.iter_mut() {
+            let canonical = normalize_tool_name_alias(&tc.name);
+            if canonical != tc.name {
+                tc.name = canonical.to_string();
+            }
             normalize_tool_call_args(&tc.name, &mut tc.args);
         }
         completed_turns = turn;
@@ -14348,5 +14371,28 @@ mod tests {
         assert_eq!(calls[0].name, "read_file");
         assert_eq!(calls[0].args["path"], "src/main.rs");
         assert!(!clean.contains("```json"));
+    }
+
+    #[test]
+    fn tool_name_and_edit_arg_aliases_normalize_common_model_hallucinations() {
+        assert_eq!(normalize_tool_name_alias("bash"), "run_command");
+        assert_eq!(normalize_tool_name_alias("str_replace"), "edit_file");
+        assert_eq!(normalize_tool_name_alias("grep"), "search_text");
+        assert_eq!(normalize_tool_name_alias("view_file"), "read_file");
+        assert_eq!(normalize_tool_name_alias("unknown_custom"), "unknown_custom");
+
+        let mut edit_args = json!({
+            "file_path": "src/lib.rs",
+            "old_string": "foo",
+            "new_string": "bar"
+        });
+        normalize_tool_call_args("edit_file", &mut edit_args);
+        assert_eq!(edit_args["path"], "src/lib.rs");
+        assert_eq!(edit_args["target"], "foo");
+        assert_eq!(edit_args["replacement"], "bar");
+
+        let mut cmd_args = json!({ "script": "cargo test" });
+        normalize_tool_call_args("run_command", &mut cmd_args);
+        assert_eq!(cmd_args["command"], "cargo test");
     }
 }
