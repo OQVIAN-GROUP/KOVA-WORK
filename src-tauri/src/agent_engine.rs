@@ -8580,6 +8580,72 @@ pub(crate) fn answer_engine_run_inner(
     Ok(json!({ "ok": true, "runId": run_id, "callId": call_id, "answer": clean }))
 }
 
+pub(crate) fn list_workspace_files_inner(
+    repo_root: &Path,
+    limit: usize,
+) -> Result<Vec<String>, String> {
+    if !repo_root.is_dir() {
+        return Err("Working directory does not exist".into());
+    }
+    let canon_root = fs::canonicalize(repo_root)
+        .map_err(|e| format!("Could not resolve working directory: {e}"))?;
+    let rules = load_gitignore_rules(&canon_root);
+    let max_files = limit.clamp(1, 400);
+    let mut files = Vec::new();
+    let mut stack = vec![canon_root.clone()];
+    while let Some(dir) = stack.pop() {
+        if files.len() >= max_files {
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if files.len() >= max_files {
+                break;
+            }
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            let is_dir = path.is_dir();
+            if is_dir
+                && matches!(
+                    name.as_str(),
+                    ".git" | "node_modules" | "target" | "dist" | ".next" | "__pycache__"
+                )
+            {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(&canon_root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            if is_ignored_by_rules(&rel, &name, is_dir, &rules) {
+                continue;
+            }
+            if is_dir {
+                stack.push(path);
+            } else {
+                files.push(rel);
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+#[tauri::command]
+pub fn engine_workspace_files(
+    repo_cwd: String,
+    limit: Option<usize>,
+) -> Result<Vec<String>, String> {
+    let clean = repo_cwd.trim();
+    if clean.is_empty() {
+        return Ok(Vec::new());
+    }
+    list_workspace_files_inner(Path::new(clean), limit.unwrap_or(200))
+}
+
 #[tauri::command]
 pub fn engine_run_steer(
     engine_state: State<'_, AgentEngineState>,
@@ -11288,6 +11354,28 @@ mod tests {
             "{}",
             snap.tool_calls[0].output
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workspace_files_list_respects_gitignore_and_skips_git_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova_ws_files_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join(".git")).unwrap();
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join(".gitignore"), "*.log\n").unwrap();
+        fs::write(dir.join(".git/config"), "secret").unwrap();
+        fs::write(dir.join("debug.log"), "ignored").unwrap();
+        fs::write(dir.join("src/main.rs"), "fn main() {}").unwrap();
+        let files = list_workspace_files_inner(&dir, 50).unwrap();
+        assert!(files.contains(&"src/main.rs".to_string()), "{files:?}");
+        assert!(!files.iter().any(|f| f.starts_with(".git/")), "{files:?}");
+        assert!(!files.contains(&"debug.log".to_string()), "{files:?}");
         let _ = fs::remove_dir_all(&dir);
 
         // Returns None when all candidates are excluded or missing keys.

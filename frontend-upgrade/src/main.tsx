@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { extractReleaseUpdate } from './engineRouting';
 import CommandPalette from './CommandPalette';
 import FirstRunWizard, { resetWizardCompletion } from './FirstRunWizard';
 import ToastCenter from './ToastCenter';
@@ -184,6 +185,23 @@ function App() {
     ['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(savedModel.modelKey) ? 'cli' : 'engine'
   ));
   const [homePermissionMode,setHomePermissionMode] = useState<'plan'|'manual'|'ask'|'accept_edits'|'bypass'>('ask');
+  const [availableUpdate,setAvailableUpdate] = useState<{ version: string; url: string } | null>(null);
+  const [updateDismissed,setUpdateDismissed] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void fetch('https://api.github.com/repos/OQVIAN-GROUP/KOVA-WORK/releases/latest', {
+      headers: { Accept: 'application/vnd.github+json' },
+    })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (!alive || !data) return;
+        const next = extractReleaseUpdate(data, '0.9.4');
+        if (next) setAvailableUpdate(next);
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
   const [workbenchOpen,setWorkbenchOpen] = useState(false);
   const [workbenchView,setWorkbenchView] = useState<WorkbenchView>('launcher');
   const [workbenchWidth,setWorkbenchWidth] = useState<WorkbenchWidthMode>('dock');
@@ -809,6 +827,33 @@ function App() {
         capabilities={capabilities}
       />}
       <div className="chat-home-inner" data-has-turns={homeHasTurns ? 'true' : undefined}>
+        {availableUpdate && !updateDismissed && (
+          <div
+            role="status"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              padding: '6px 14px',
+              margin: '0 0 8px',
+              fontSize: 12,
+              borderRadius: 8,
+              border: '1px solid var(--border, rgba(255,255,255,0.12))',
+              background: 'var(--surface-2, rgba(255,255,255,0.04))',
+            }}
+          >
+            <span>KOVA AGENT v{availableUpdate.version} is available</span>
+            <span style={{ display: 'inline-flex', gap: 10 }}>
+              <a href={availableUpdate.url} target="_blank" rel="noreferrer" className="kova-run-link">
+                Download
+              </a>
+              <button type="button" className="kova-run-link" onClick={() => setUpdateDismissed(true)}>
+                Dismiss
+              </button>
+            </span>
+          </div>
+        )}
         <KovaWorkRun
           workspaceId={workspaceId ?? workspace}
           chatSessionId={activeSessionId}
@@ -816,6 +861,7 @@ function App() {
           providerId={homeProviderId}
           runMode={homeRunMode}
           permissionMode={homePermissionMode}
+          onPermissionModeChange={setHomePermissionMode}
           engineProviderId={homeEngineProviderId}
           engineModel={homeEngineModel}
           engineEffort={homeEffort}

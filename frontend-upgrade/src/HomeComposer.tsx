@@ -262,6 +262,7 @@ export default function HomeComposer({
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [dynamicSources, setDynamicSources] = useState<PromptBarSource[]>([]);
+  const [workspaceFileSources, setWorkspaceFileSources] = useState<PromptBarSource[]>([]);
   const [liveModels, setLiveModels] = useState<PromptBarModel[]>([]);
   const [modelsStatus, setModelsStatus] = useState('');
   const [permOpen, setPermOpen] = useState(false);
@@ -454,8 +455,33 @@ export default function HomeComposer({
       if (s.key === 'computer') return capabilities.computer;
       return true;
     });
-    return [...filteredBase, ...dynamicSources];
-  }, [dynamicSources, capabilities]);
+    return [...filteredBase, ...dynamicSources, ...workspaceFileSources];
+  }, [dynamicSources, workspaceFileSources, capabilities]);
+
+  useEffect(() => {
+    const clean = activeFolder.trim();
+    if (!available || !clean) {
+      setWorkspaceFileSources([]);
+      return;
+    }
+    let alive = true;
+    void invoke<string[]>('engine_workspace_files', { repoCwd: clean, limit: 200 })
+      .then(files => {
+        if (!alive || !Array.isArray(files)) return;
+        setWorkspaceFileSources(
+          files.map(rel => ({
+            key: `file:${rel}`,
+            name: rel,
+            description: 'Workspace file',
+            attach: true,
+          })),
+        );
+      })
+      .catch(() => {
+        if (alive) setWorkspaceFileSources([]);
+      });
+    return () => { alive = false; };
+  }, [available, activeFolder]);
 
   const visibleCommands = useMemo(
     () => promptCommands.filter(c => !(capabilities && !capabilities.kits && c.name === '/kits')),

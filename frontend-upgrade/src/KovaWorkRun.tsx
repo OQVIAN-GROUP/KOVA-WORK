@@ -107,6 +107,7 @@ type MessageTurn = {
   toolCalls?: EngineToolOutcome[];
   plan?: string;
   usage?: EngineUsage;
+  permissionMode?: PermissionMode;
   steeredMessages?: string[];
   chainStatus?: 'ok' | 'broken' | 'error';
   startedAt?: number;
@@ -235,6 +236,7 @@ export default function KovaWorkRun({
   providerId,
   runMode = 'engine',
   permissionMode = 'ask',
+  onPermissionModeChange,
   engineProviderId: controlledProviderId,
   engineModel: controlledModel,
   engineEffort,
@@ -259,6 +261,7 @@ export default function KovaWorkRun({
   providerId: string;
   runMode?: 'engine' | 'cli';
   permissionMode?: PermissionMode;
+  onPermissionModeChange?: (mode: PermissionMode) => void;
   engineProviderId?: string;
   engineModel?: string;
   engineEffort?: string;
@@ -293,6 +296,8 @@ export default function KovaWorkRun({
   const [internalModel] = useState('anthropic/claude-sonnet-4');
   const engineProviderId = controlledProviderId ?? internalProviderId;
   const engineModel = controlledModel ?? internalModel;
+  const [undoTurnId, setUndoTurnId] = useState<string | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
   const [queuedPrompts, setQueuedPrompts] = useState<string[]>([]);
   const [activeRun, setActiveRun] = useState<ActiveRun | null>(null);
   const activeRunRef = useRef<ActiveRun | null>(null);
@@ -918,6 +923,7 @@ export default function KovaWorkRun({
               fallbackFrom: typeof res.fallbackFrom === 'string' && res.fallbackFrom.trim()
                 ? res.fallbackFrom.trim()
                 : t.fallbackFrom,
+              permissionMode: res.permissionMode ?? t.permissionMode,
               maxTokensBudget: typeof res.maxTokensBudget === 'number' && Number.isFinite(res.maxTokensBudget) && res.maxTokensBudget > 0
                 ? res.maxTokensBudget
                 : t.maxTokensBudget,
@@ -1087,6 +1093,31 @@ export default function KovaWorkRun({
   }
 
   const hasContent = running || turns.length > 0 || Boolean(trustPrompt);
+
+  async function undoLatestCheckpoint() {
+    if (!available || undoBusy || !repoCwd.trim()) return;
+    setUndoBusy(true);
+    try {
+      const list = await invoke<Array<{ id: string }>>('checkpoint_list', { repoCwd: repoCwd.trim() });
+      const latest = Array.isArray(list) ? list[0] : null;
+      if (!latest?.id) {
+        emitToast({ category: 'question_permission', title: 'No checkpoint found', body: 'No git checkpoint available to restore.' });
+        return;
+      }
+      await invoke('checkpoint_restore', { id: latest.id, repoCwd: repoCwd.trim() });
+      setUndoTurnId(null);
+      emitToast({ category: 'question_permission', title: 'Reverted edits', body: `Restored checkpoint ${latest.id}` });
+    } catch (reason) {
+      emitToast({ category: 'question_permission', title: 'Undo failed', body: String(reason) });
+    } finally {
+      setUndoBusy(false);
+    }
+  }
+
+  function approvePlanAndRun(nextMode: 'accept_edits' | 'bypass') {
+    onPermissionModeChange?.(nextMode);
+    sendInteractivePrompt('Execute the approved plan above step by step and verify the result.');
+  }
 
   function sendInteractivePrompt(prompt: string) {
     const clean = prompt.trim();
@@ -1560,11 +1591,53 @@ export default function KovaWorkRun({
                             </div>
                           );
                         })()}
+                        {turn.status === 'done' && !running && turn.permissionMode === 'plan' && turn.id === turns[turns.length - 1]?.id && (
+                          <div className="kova-trust-card" style={{ marginTop: 10 }} role="region" aria-label="Approve plan">
+                            <strong className="kova-trust-title">Plan ready</strong>
+                            <div className="kova-trust-actions">
+                              <button
+                                type="button"
+                                className="kova-trust-btn-primary"
+                                onClick={() => approvePlanAndRun('accept_edits')}
+                              >
+                                Approve &amp; execute
+                              </button>
+                              <button
+                                type="button"
+                                className="kova-trust-btn"
+                                onClick={() => approvePlanAndRun('bypass')}
+                              >
+                                Approve &amp; run (Bypass)
+                              </button>
+                            </div>
+                          </div>
+                        )}
                         {turn.status !== 'running' && Boolean(turn.toolCalls?.some(tc => tc.change)) && (
                           <details className="kova-file-changes">
                             <summary>
                               Edited {[...new Set(turn.toolCalls?.flatMap(tc => tc.change ? [tc.change.path] : []))].length} files
                               <span>View changes</span>
+                              {available && !running && (
+                                undoTurnId === turn.id ? (
+                                  <span style={{ marginLeft: 10, display: 'inline-flex', gap: 6 }} onClick={e => e.preventDefault()}>
+                                    <button type="button" className="kova-run-link" disabled={undoBusy} onClick={() => void undoLatestCheckpoint()}>
+                                      {undoBusy ? 'Reverting…' : 'Confirm undo'}
+                                    </button>
+                                    <button type="button" className="kova-run-link" disabled={undoBusy} onClick={() => setUndoTurnId(null)}>
+                                      Cancel
+                                    </button>
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="kova-run-link"
+                                    style={{ marginLeft: 10 }}
+                                    onClick={e => { e.preventDefault(); setUndoTurnId(turn.id); }}
+                                  >
+                                    Undo edits
+                                  </button>
+                                )
+                              )}
                             </summary>
                             {turn.toolCalls?.filter(tc => tc.change).map(tc => (
                               <details key={tc.call_id} className="kova-activity-item">

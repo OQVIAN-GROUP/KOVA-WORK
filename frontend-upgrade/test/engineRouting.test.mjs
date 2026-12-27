@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildResumePrompt, detectRunTarget, engineSnapshotKey, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession } from '../src/engineRouting.ts';
+import { buildResumePrompt, detectRunTarget, engineSnapshotKey, extractReleaseUpdate, isNewerSemver, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession } from '../src/engineRouting.ts';
 
 test('parseDiffLines classifies diff prefixes and enforces maxLines', () => {
   const sample = ['--- a/x.ts', '+++ b/x.ts', '@@ -1,2 +1,2 @@', ' keep', '-old', '+new', '+extra'].join('\n');
@@ -87,4 +87,26 @@ test('selectRecoverableEngineSession only matches exact id and never hijacks a n
   assert.equal(selectRecoverableEngineSession(list, 'sess-new', true), null);
   assert.equal(selectRecoverableEngineSession(list, 'sess-brand-new', false), null);
   assert.deepEqual(selectRecoverableEngineSession(list, 'sess-new', false), { id: 'sess-new', title: 'other' });
+});
+
+test('isNewerSemver and extractReleaseUpdate validate version and repo URL', () => {
+  assert.equal(isNewerSemver('v0.9.5', '0.9.4'), true);
+  assert.equal(isNewerSemver('0.9.4', '0.9.4'), false);
+  assert.equal(isNewerSemver('0.9.3', '0.9.4'), false);
+  assert.equal(isNewerSemver('bad', '0.9.4'), false);
+  assert.deepEqual(
+    extractReleaseUpdate(
+      { tag_name: 'v0.9.5', html_url: 'https://github.com/OQVIAN-GROUP/KOVA-WORK/releases/tag/v0.9.5' },
+      '0.9.4',
+    ),
+    { version: '0.9.5', url: 'https://github.com/OQVIAN-GROUP/KOVA-WORK/releases/tag/v0.9.5' },
+  );
+  assert.equal(
+    extractReleaseUpdate({ tag_name: 'v0.9.5', html_url: 'https://evil.example/releases/tag/v0.9.5' }, '0.9.4'),
+    null,
+  );
+  assert.equal(
+    extractReleaseUpdate({ tag_name: 'v0.9.4', html_url: 'https://github.com/OQVIAN-GROUP/KOVA-WORK/releases/tag/v0.9.4' }, '0.9.4'),
+    null,
+  );
 });

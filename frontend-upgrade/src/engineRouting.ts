@@ -116,3 +116,32 @@ export function detectRunTarget(prompt: string): AutoRunTarget {
   }
   return { mode: 'cli' };
 }
+
+function parseSemver(raw: string): [number, number, number] | null {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(raw.trim());
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+export function isNewerSemver(latest: string, current: string): boolean {
+  const a = parseSemver(latest);
+  const b = parseSemver(current);
+  if (!a || !b) return false;
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return false;
+}
+
+export function extractReleaseUpdate(
+  payload: unknown,
+  currentVersion: string,
+): { version: string; url: string } | null {
+  if (!payload || typeof payload !== 'object') return null;
+  const obj = payload as { tag_name?: unknown; html_url?: unknown };
+  const tag = typeof obj.tag_name === 'string' ? obj.tag_name.trim() : '';
+  const url = typeof obj.html_url === 'string' ? obj.html_url.trim() : '';
+  if (!tag || !isNewerSemver(tag, currentVersion)) return null;
+  if (!url.startsWith('https://github.com/OQVIAN-GROUP/KOVA-WORK/releases/')) return null;
+  return { version: tag.replace(/^v/, ''), url };
+}
