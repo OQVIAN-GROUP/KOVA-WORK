@@ -10664,6 +10664,8 @@ pub(crate) fn classify_provider_error_hint(raw_err: &str) -> Option<&'static str
         Some("Provider rate limit reached; wait briefly or switch to another provider.")
     } else if e.contains("529") || e.contains("overloaded") || e.contains("503") {
         Some("Provider is temporarily overloaded; retry shortly or switch models.")
+    } else if e.contains("502") || e.contains("504") || e.contains("bad gateway") || e.contains("gateway timeout") {
+        Some("Upstream gateway error; retry shortly or switch to another provider.")
     } else {
         None
     }
@@ -14338,6 +14340,8 @@ mod tests {
         assert!(classify_provider_error_hint("HTTP 404 model_not_found").unwrap().contains("deprecated"));
         assert!(classify_provider_error_hint("HTTP 429 rate limit exceeded").unwrap().contains("rate limit"));
         assert!(classify_provider_error_hint("HTTP 529 overloaded").unwrap().contains("overloaded"));
+        assert!(classify_provider_error_hint("HTTP 502 bad gateway").unwrap().contains("gateway"));
+        assert!(classify_provider_error_hint("HTTP 504 gateway timeout").unwrap().contains("gateway"));
         assert!(classify_provider_error_hint("some unrelated error").is_none());
     }
 
@@ -14782,5 +14786,77 @@ mod tests {
         assert_eq!(resp.text, "hi");
         assert_eq!(resp.cache_read_tokens, 300);
         assert_eq!(resp.cache_creation_tokens, 80);
+    }
+
+    #[test]
+    fn run_agent_loop_accumulates_prompt_cache_tokens() {
+        let repo = temp_repo("cache-accum");
+        let cancelled = AtomicBool::new(false);
+        let active_child = Arc::new(Mutex::new(None));
+        let mut turn = 0usize;
+        let snap = run_agent_loop_with_options(
+            ApiProtocol::Anthropic,
+            &repo,
+            "company",
+            "sess-cache",
+            None,
+            &[],
+            &[],
+            "check files",
+            4,
+            &cancelled,
+            false,
+            PermissionMode::Bypass,
+            LoopOptions {
+                active_child: &active_child,
+                max_total_tokens: MAX_RUN_TOTAL_TOKENS,
+                enforce_persisted_budget: false,
+                saw_untrusted_flag: None,
+                skip_initial_user_prompt_event: false,
+                fallback_from: None,
+                last_event_seq: None,
+                on_tool_chunk: None,
+                steer_queue: None,
+                ask_user: None,
+                pricing: None,
+            },
+            |_, _| ApprovalDecision::Approve,
+            |_| {
+                turn += 1;
+                if turn == 1 {
+                    Ok(TurnResponse {
+                        text: String::new(),
+                        tool_calls: vec![ToolCall {
+                            id: "t1".into(),
+                            name: "list_dir".into(),
+                            args: json!({ "path": "." }),
+                        }],
+                        input_tokens: 10,
+                        output_tokens: 5,
+                        cache_read_tokens: 100,
+                        cache_creation_tokens: 40,
+                        tool_args_errors: Vec::new(),
+                        incomplete: None,
+                    })
+                } else {
+                    Ok(TurnResponse {
+                        text: "done".into(),
+                        tool_calls: Vec::new(),
+                        input_tokens: 20,
+                        output_tokens: 8,
+                        cache_read_tokens: 250,
+                        cache_creation_tokens: 10,
+                        tool_args_errors: Vec::new(),
+                        incomplete: None,
+                    })
+                }
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(snap.status, EngineRunStatus::Completed);
+        assert_eq!(snap.usage.cache_read_tokens, 350);
+        assert_eq!(snap.usage.cache_creation_tokens, 50);
+        let _ = fs::remove_dir_all(&repo);
     }
 }
