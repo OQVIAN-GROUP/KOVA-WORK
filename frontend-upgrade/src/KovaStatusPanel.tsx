@@ -557,7 +557,7 @@ export default function KovaStatusPanel({
                   <div className="ksp-mcp-note">
                     {bgProcs.slice(0, 4).map(p => (
                       <div key={p.id}>
-                        {p.status}: {p.lastLine.slice(0, 40) || p.id.slice(0, 40)}
+                        {p.id.slice(0, 8)} · {p.status}{p.lastLine ? ` · ${p.lastLine.slice(0, 40)}` : ''}
                       </div>
                     ))}
                   </div>
