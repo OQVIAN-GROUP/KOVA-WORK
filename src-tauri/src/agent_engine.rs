@@ -9,7 +9,7 @@
 //!   escape checks, allowlisted binaries, redacted outputs)
 //! - Governor circuit breakers, budget checks, and in-process Vault keys.
 
-use crate::agent_exec::{build_curl_config, parse_sse_data_line, ApiProtocol, HttpRequestPlan};
+use crate::agent_exec::{parse_sse_data_line, ApiProtocol};
 use crate::agent_store::{
     append_event, create_session, get_session, list_events, recall_memories_context, save_memory,
     search_memories, AgentStoreState,
@@ -4764,65 +4764,44 @@ fn dispatch_turn_http(
         }
     };
 
-    let plan = HttpRequestPlan {
-        protocol,
-        url,
-        is_loopback_http,
-        headers,
-        body,
-    };
-    let mut cfg =
-        build_curl_config(&plan, HTTP_STREAM_MAX_SECS).map_err(|e| redact_secret(&e, secret))?;
-    cfg.push_str(&format!(
-        "connect-timeout = 10\nspeed-limit = 1\nspeed-time = {HTTP_STREAM_IDLE_SECS}\n"
-    ));
-    let body_file =
-        PrivateTempBody::write(plan.body.as_bytes()).map_err(|e| redact_secret(&e, secret))?;
-    let body_arg = body_file.curl_arg();
-    let mut child = no_window(Command::new("curl"))
-        .args(["--config", "-", "--data-binary", &body_arg])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| redact_secret(&format!("Failed spawning curl: {e}"), secret))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        if let Err(e) = stdin.write_all(cfg.as_bytes()) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(redact_secret(
-                &format!("Failed writing curl config: {e}"),
-                secret,
-            ));
-        }
-    }
-
-    let stderr_rx = child.stderr.take().map(|mut err| {
-        let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
-            let mut buf = Vec::new();
-            let _ = err.by_ref().take(64 * 1024).read_to_end(&mut buf);
-            let _ = tx.send(String::from_utf8_lossy(&buf).to_string());
-        });
-        rx
-    });
-
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return Err("Failed capturing curl stdout".to_string());
-    };
-    {
-        let mut slot = active_child.lock().unwrap_or_else(|e| e.into_inner());
-        *slot = Some(child);
-    }
-    let _child_guard = ActiveChildGuard(active_child);
+    let _ = active_child;
     if cancelled.load(Ordering::Relaxed) {
-        kill_active_child(active_child);
         return Err("Run cancelled".into());
     }
+    let client = llm_http_client(is_loopback_http).map_err(|e| redact_secret(&e, secret))?;
+    let mut req = client
+        .post(&url)
+        .header("Accept", "text/event-stream, application/json")
+        .header("Content-Type", "application/json");
+    for (k, v) in &headers {
+        if v.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+            return Err("Invalid HTTP header value".into());
+        }
+        req = req.header(k.as_str(), v.as_str());
+    }
+    let resp = req.body(body).send().map_err(|e| {
+        let msg = if e.is_timeout() {
+            format!("HTTP request timed out: {e}")
+        } else if e.is_connect() {
+            format!("HTTP connection failed: {e}")
+        } else {
+            format!("HTTP request failed: {e}")
+        };
+        redact_secret(&msg, secret)
+    })?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        let mut buf = Vec::new();
+        let _ = resp.take(64 * 1024).read_to_end(&mut buf);
+        let err_body = String::from_utf8_lossy(&buf);
+        let json_err = extract_json_error_message(&err_body).map(|m| redact_secret(&m, secret));
+        return Err(redact_secret(
+            &format_http_status_error(status, json_err.as_deref()),
+            secret,
+        ));
+    }
 
-    let mut reader = BufReader::new(stdout);
+    let mut reader = BufReader::new(resp);
     let mut line = String::new();
     let mut raw_fallback = String::new();
     let mut acc = SseTurnAccumulator::default();
@@ -4832,7 +4811,6 @@ fn dispatch_turn_http(
 
     loop {
         if cancelled.load(Ordering::Relaxed) {
-            kill_active_child(active_child);
             return Err("Run cancelled".into());
         }
         line.clear();
@@ -4863,7 +4841,6 @@ fn dispatch_turn_http(
                 }
             }
             Err(e) => {
-                kill_active_child(active_child);
                 return Err(redact_secret(
                     &format!("HTTP stream read failed: {e}"),
                     secret,
@@ -4874,67 +4851,6 @@ fn dispatch_turn_http(
 
     if saw_sse && acc.text.len() > last_emitted_len {
         on_delta_chunk(&acc.text[last_emitted_len..]);
-    }
-
-    // EOF can arrive just before curl exits. Give it time to report its real status.
-    let status_res = {
-        let deadline = Instant::now() + Duration::from_secs(2);
-        loop {
-            let mut slot = active_child.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(child) = slot.as_mut() else {
-                return Err("Run cancelled".into());
-            };
-            if cancelled.load(Ordering::Relaxed) || Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                slot.take();
-                if cancelled.load(Ordering::Relaxed) {
-                    return Err("Run cancelled".into());
-                }
-                return Err(
-                    "HTTP client did not exit after closing its response. Retry the request."
-                        .into(),
-                );
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    slot.take();
-                    break Ok(status);
-                }
-                Err(error) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    slot.take();
-                    break Err(error);
-                }
-                Ok(None) => {}
-            }
-            drop(slot);
-            thread::sleep(Duration::from_millis(10));
-        }
-    };
-    let stderr_text = stderr_rx
-        .and_then(|rx| rx.recv_timeout(Duration::from_millis(1000)).ok())
-        .unwrap_or_default();
-    let status =
-        status_res.map_err(|e| redact_secret(&format!("HTTP turn wait failed: {e}"), secret))?;
-    drop(body_file);
-    if !status.success() {
-        let code = status.code().unwrap_or(-1);
-        let scrubbed_stderr = redact_secret(stderr_text.trim(), secret);
-        if let Some(json_err) = extract_json_error_message(&raw_fallback) {
-            let scrubbed_json = redact_secret(&json_err, secret);
-            if code == 22 {
-                if let Some(http_code) = extract_http_status_from_curl_stderr(&scrubbed_stderr) {
-                    return Err(format!("HTTP {http_code}: {scrubbed_json}"));
-                }
-            }
-            return Err(scrubbed_json);
-        }
-        return Err(redact_secret(
-            &friendly_http_error(code, &scrubbed_stderr),
-            secret,
-        ));
     }
     if saw_sse {
         acc.finish(protocol).map_err(|e| redact_secret(&e, secret))
@@ -5183,6 +5099,53 @@ fn record_event_seq(slot: Option<&AtomicI64>, seq: i64) {
     }
 }
 
+fn llm_http_client(is_loopback_http: bool) -> Result<&'static reqwest::blocking::Client, String> {
+    static HTTP_CLIENT_REMOTE: std::sync::OnceLock<reqwest::blocking::Client> =
+        std::sync::OnceLock::new();
+    static HTTP_CLIENT_LOOPBACK: std::sync::OnceLock<reqwest::blocking::Client> =
+        std::sync::OnceLock::new();
+    let slot = if is_loopback_http {
+        &HTTP_CLIENT_LOOPBACK
+    } else {
+        &HTTP_CLIENT_REMOTE
+    };
+    if let Some(c) = slot.get() {
+        return Ok(c);
+    }
+    let mut builder = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(HTTP_STREAM_MAX_SECS))
+        .redirect(reqwest::redirect::Policy::none())
+        .pool_max_idle_per_host(8)
+        .pool_idle_timeout(Duration::from_secs(90));
+    if is_loopback_http {
+        builder = builder.no_proxy();
+    }
+    let client = builder
+        .build()
+        .map_err(|e| format!("Failed initializing HTTP client: {e}"))?;
+    let _ = slot.set(client);
+    Ok(slot.get().expect("client initialized"))
+}
+
+fn format_http_status_error(status: u16, json_err: Option<&str>) -> String {
+    match status {
+        401 | 403 => match json_err {
+            Some(m) => format!("Authentication failed (HTTP {status}): {m}"),
+            None => format!("Authentication failed (HTTP {status})"),
+        },
+        429 => match json_err {
+            Some(m) => format!("Rate limited (HTTP 429): {m}"),
+            None => "Rate limited (HTTP 429)".to_string(),
+        },
+        other => match json_err {
+            Some(m) => format!("HTTP {other}: {m}"),
+            None => format!("Provider returned HTTP {other}"),
+        },
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn friendly_http_error(code: i32, stderr: &str) -> String {
     if code == 28 {
         let lower = stderr.to_ascii_lowercase();
@@ -8453,6 +8416,82 @@ mod tests {
         assert_eq!(snap.tool_calls[2].call_id, "r3");
         assert!(snap.tool_calls[2].output.contains("gamma"));
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn persistent_reqwest_client_streams_sse_over_loopback_and_surfaces_http_errors() {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for i in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut req_buf = [0u8; 4096];
+                let _ = stream.read(&mut req_buf);
+                if i == 0 {
+                    let body = "data: {\"choices\":[{\"delta\":{\"content\":\"hello \"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"world\"}}]}\n\ndata: [DONE]\n\n";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                } else {
+                    let body = r#"{"error":{"message":"invalid api key"}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+            }
+        });
+        let base_url = format!("http://{addr}/v1");
+        let cancelled = AtomicBool::new(false);
+        let active_child = Arc::new(Mutex::new(None));
+        let mut streamed = String::new();
+        let ok = dispatch_turn_http(
+            ApiProtocol::OpenAiCompat,
+            &base_url,
+            "local-model",
+            "sys",
+            &[json!({ "role": "user", "content": "hi" })],
+            &[],
+            ToolTier::None,
+            None,
+            "k",
+            "local",
+            None,
+            "s-http",
+            &cancelled,
+            &active_child,
+            |d| streamed.push_str(d),
+        )
+        .unwrap();
+        assert_eq!(ok.text, "hello world");
+        assert_eq!(streamed, "hello world");
+
+        let err = dispatch_turn_http(
+            ApiProtocol::OpenAiCompat,
+            &base_url,
+            "local-model",
+            "sys",
+            &[json!({ "role": "user", "content": "hi" })],
+            &[],
+            ToolTier::None,
+            None,
+            "k",
+            "local",
+            None,
+            "s-http",
+            &cancelled,
+            &active_child,
+            |_| {},
+        )
+        .unwrap_err();
+        assert!(err.contains("Authentication failed"), "got: {err}");
+        assert!(err.contains("401"), "got: {err}");
+        assert!(err.contains("invalid api key"), "got: {err}");
+        let _ = server.join();
     }
 
     #[test]
