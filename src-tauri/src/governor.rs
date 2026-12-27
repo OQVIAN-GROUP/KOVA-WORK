@@ -1286,12 +1286,65 @@ pub(crate) fn build_bwrap_args(bin: &str, args: &[String], cwd: &Path) -> Vec<St
     v
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn build_seatbelt_profile(cwd: &Path, allow_network: bool) -> String {
+    let escaped = cwd
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    let mut profile = format!(
+        "(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write* (subpath \"{escaped}\") (subpath \"/tmp\") (subpath \"/private/tmp\") (literal \"/dev/null\"))\n"
+    );
+    if !allow_network {
+        profile.push_str("(deny network*)\n");
+    }
+    profile
+}
+
+pub fn sandbox_status_info() -> Value {
+    let backend = if cfg!(target_os = "linux") {
+        if cli_available("bwrap") { "bwrap" } else { "none" }
+    } else if cfg!(target_os = "macos") {
+        if cli_available("sandbox-exec") { "seatbelt" } else { "none" }
+    } else {
+        "none"
+    };
+    let env_override = std::env::var("KOVA_SANDBOX")
+        .ok()
+        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+        .unwrap_or(false);
+    json!({
+        "platform": std::env::consts::OS,
+        "backend": backend,
+        "available": backend != "none",
+        "policyEnabled": load_intent_policy_internal().sandbox_enabled,
+        "envOverride": env_override,
+    })
+}
+
+#[tauri::command]
+pub fn harness_sandbox_status() -> Result<Value, String> {
+    Ok(sandbox_status_info())
+}
+
 pub(crate) fn wrap_command_in_sandbox(bin: &str, args: &[String], cwd: &Path, enabled: bool) -> Command {
     #[cfg(target_os = "linux")]
     {
         if enabled && cli_available("bwrap") {
             let mut c = crate::util::no_window(Command::new("bwrap"));
             c.args(build_bwrap_args(bin, args, cwd));
+            return c;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if enabled && cli_available("sandbox-exec") {
+            let mut c = crate::util::no_window(Command::new("sandbox-exec"));
+            c.arg("-p")
+                .arg(build_seatbelt_profile(cwd, true))
+                .arg(bin)
+                .args(args)
+                .current_dir(cwd);
             return c;
         }
     }
@@ -1975,5 +2028,23 @@ mod spam_tests {
 
         let _ = fs::remove_dir_all(&sandbox_dir);
         let _ = fs::remove_file(&outside_file);
+    }
+
+    #[test]
+    fn seatbelt_profile_and_sandbox_status_work() {
+        let no_net = build_seatbelt_profile(Path::new("/work/repo"), false);
+        assert!(no_net.contains("(deny file-write*)"));
+        assert!(no_net.contains("(subpath \"/work/repo\")"));
+        assert!(no_net.contains("(deny network*)"));
+
+        let with_net = build_seatbelt_profile(Path::new("/work/repo"), true);
+        assert!(with_net.contains("(deny file-write*)"));
+        assert!(!with_net.contains("(deny network*)"));
+
+        let status = sandbox_status_info();
+        assert!(status.get("platform").is_some());
+        assert!(status.get("backend").is_some());
+        assert!(status.get("available").is_some());
+        assert!(status.get("policyEnabled").is_some());
     }
 }

@@ -9330,6 +9330,151 @@ pub fn engine_cancel_all(engine_state: State<'_, AgentEngineState>) -> Result<Va
     Ok(json!({ "ok": true }))
 }
 
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn engine_subagent_worktree_start(
+    app: tauri::AppHandle,
+    workspace_id: String,
+    task_id: String,
+    provider: String,
+    model: String,
+    repo_cwd: String,
+    prompt: String,
+    secret_name: Option<String>,
+    max_turns: Option<usize>,
+    permission_mode: Option<PermissionMode>,
+    system_prompt: Option<String>,
+    effort: Option<String>,
+) -> Result<Value, String> {
+    let tid = task_id.clone();
+    let cwd = repo_cwd.clone();
+    let wt = crate::util::run_blocking(move || {
+        crate::harness::harness_worktree_create_blocking(tid, Some(cwd))
+    })
+    .await?;
+    let handle = engine_run_start(
+        app,
+        workspace_id,
+        provider,
+        model,
+        wt.path.clone(),
+        prompt,
+        None,
+        secret_name,
+        max_turns,
+        permission_mode,
+        system_prompt,
+        Some("full".into()),
+        None,
+        effort,
+    )
+    .await?;
+    Ok(json!({
+        "runId": handle.run_id,
+        "sessionId": handle.session_id,
+        "taskId": task_id,
+        "worktreePath": wt.path,
+        "branch": wt.branch,
+    }))
+}
+
+#[tauri::command]
+pub async fn engine_subagent_worktree_cleanup(
+    task_id: String,
+    repo_cwd: String,
+    force: Option<bool>,
+) -> Result<Value, String> {
+    let removed =
+        crate::harness::harness_worktree_remove(task_id.clone(), Some(repo_cwd), force).await?;
+    Ok(json!({ "removed": removed, "taskId": task_id }))
+}
+
+#[tauri::command]
+pub fn engine_code_symbols(
+    repo_cwd: String,
+    query: Option<String>,
+    file_filter: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<crate::context::CodeSymbol>, String> {
+    crate::context::index_repo_symbols(
+        Path::new(repo_cwd.trim()),
+        query.as_deref(),
+        file_filter.as_deref(),
+        limit.unwrap_or(50),
+    )
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelFamily {
+    Claude,
+    OpenAiCodex,
+    Gemini,
+    OpenWeight,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelHarnessProfile {
+    pub family: ModelFamily,
+    pub prefer_parallel_reads: bool,
+    pub max_tools_per_turn: usize,
+    pub supports_reasoning_effort: bool,
+    pub prompt_hint: &'static str,
+}
+
+pub fn resolve_model_harness_profile(provider: &str, model: &str) -> ModelHarnessProfile {
+    let p = provider.trim().to_ascii_lowercase();
+    let m = model.trim().to_ascii_lowercase();
+    if m.contains("claude") || p.contains("anthropic") {
+        ModelHarnessProfile {
+            family: ModelFamily::Claude,
+            prefer_parallel_reads: true,
+            max_tools_per_turn: 8,
+            supports_reasoning_effort: true,
+            prompt_hint: "Batch independent file reads in parallel; keep edits minimal and exact.",
+        }
+    } else if m.starts_with("gpt-")
+        || m.starts_with("o1")
+        || m.starts_with("o3")
+        || m.starts_with("o4")
+        || m.contains("codex")
+        || p.contains("openai")
+    {
+        ModelHarnessProfile {
+            family: ModelFamily::OpenAiCodex,
+            prefer_parallel_reads: true,
+            max_tools_per_turn: 8,
+            supports_reasoning_effort: true,
+            prompt_hint: "Inspect first, apply focused edits, and verify with the smallest test command.",
+        }
+    } else if m.contains("gemini") || p.contains("google") {
+        ModelHarnessProfile {
+            family: ModelFamily::Gemini,
+            prefer_parallel_reads: true,
+            max_tools_per_turn: 6,
+            supports_reasoning_effort: true,
+            prompt_hint: "Keep tool arguments strictly typed and confirm exact paths before editing.",
+        }
+    } else {
+        ModelHarnessProfile {
+            family: ModelFamily::OpenWeight,
+            prefer_parallel_reads: false,
+            max_tools_per_turn: 4,
+            supports_reasoning_effort: false,
+            prompt_hint: "Perform one focused tool call at a time and keep edits small.",
+        }
+    }
+}
+
+#[tauri::command]
+pub fn engine_model_profile(
+    provider: String,
+    model: String,
+) -> Result<ModelHarnessProfile, String> {
+    Ok(resolve_model_harness_profile(&provider, &model))
+}
+
 #[tauri::command]
 pub fn engine_repo_overview(repo_cwd: String) -> Result<Value, String> {
     let clean = repo_cwd.trim();
@@ -12550,5 +12695,25 @@ mod tests {
         assert_eq!(val["maxTokensBudget"], MAX_RUN_TOTAL_TOKENS);
         assert_eq!(val["lastEventSeq"], snap.last_event_seq.unwrap());
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn model_harness_profile_classifies_families_cleanly() {
+        assert_eq!(
+            resolve_model_harness_profile("anthropic-api", "claude-sonnet-4-5").family,
+            ModelFamily::Claude
+        );
+        assert_eq!(
+            resolve_model_harness_profile("openai-api", "gpt-5-codex").family,
+            ModelFamily::OpenAiCodex
+        );
+        assert_eq!(
+            resolve_model_harness_profile("google-api", "gemini-3.5-flash-lite").family,
+            ModelFamily::Gemini
+        );
+        let ow = resolve_model_harness_profile("kilocode-api", "qwen/qwen3-coder:free");
+        assert_eq!(ow.family, ModelFamily::OpenWeight);
+        assert!(!ow.prefer_parallel_reads);
+        assert_eq!(ow.max_tools_per_turn, 4);
     }
 }
