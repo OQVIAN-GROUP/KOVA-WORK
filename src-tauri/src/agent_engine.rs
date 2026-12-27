@@ -142,6 +142,7 @@ fn is_read_only_tool(name: &str) -> bool {
         name,
         "read_file"
             | "list_dir"
+            | "glob_files"
             | "search_text"
             | "git_status_diff"
             | "lsp_diagnostics"
@@ -251,6 +252,12 @@ fn summarize_tool_call(call: &ToolCall) -> String {
             .get("path")
             .and_then(Value::as_str)
             .unwrap_or("(path)")
+            .to_string(),
+        "glob_files" => call
+            .args
+            .get("pattern")
+            .and_then(Value::as_str)
+            .unwrap_or("(pattern)")
             .to_string(),
         "move_file" => format!(
             "{} -> {}",
@@ -557,6 +564,15 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
             "name": "list_dir",
             "description": "List files and directories inside a relative path in the trusted repository.",
             "parameters": { "type": "object", "properties": { "path": { "type": "string" } }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "glob_files",
+            "description": "Find files matching a glob pattern (e.g. 'src/**/*.rs', '*.tsx') inside the repo, respecting .gitignore.",
+            "parameters": { "type": "object", "required": ["pattern"], "properties": {
+                "pattern": { "type": "string" },
+                "path": { "type": "string" },
+                "maxResults": { "type": "integer" }
+            }}
         }}),
         json!({ "type": "function", "function": {
             "name": "search_text",
@@ -2886,10 +2902,175 @@ fn validate_shell_command(cmd_line: &str) -> Result<(), String> {
     Ok(())
 }
 
+struct IgnoreRule {
+    pattern: String,
+    negated: bool,
+    dir_only: bool,
+    anchored: bool,
+}
+
+fn glob_matches_chars(pat: &[char], txt: &[char]) -> bool {
+    let (mut pi, mut ti) = (0usize, 0usize);
+    while pi < pat.len() {
+        if pat[pi] == '*' {
+            if pi + 1 < pat.len() && pat[pi + 1] == '*' {
+                let mut next = pi + 2;
+                if next < pat.len() && pat[next] == '/' {
+                    next += 1;
+                }
+                for skip in ti..=txt.len() {
+                    if glob_matches_chars(&pat[next..], &txt[skip..]) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+            for skip in ti..=txt.len() {
+                if skip > ti && txt[skip - 1] == '/' {
+                    break;
+                }
+                if glob_matches_chars(&pat[pi + 1..], &txt[skip..]) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if ti >= txt.len() {
+            return false;
+        }
+        if pat[pi] == '?' {
+            if txt[ti] == '/' {
+                return false;
+            }
+        } else if pat[pi] != txt[ti] {
+            return false;
+        }
+        pi += 1;
+        ti += 1;
+    }
+    ti == txt.len()
+}
+
+fn glob_matches(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    glob_matches_chars(&p, &t)
+}
+
+fn load_gitignore_rules(repo_root: &Path) -> Vec<IgnoreRule> {
+    let path = repo_root.join(".gitignore");
+    let Ok(file) = File::open(&path) else {
+        return Vec::new();
+    };
+    let mut text = String::new();
+    if file.take(64 * 1024).read_to_string(&mut text).is_err() {
+        return Vec::new();
+    }
+    let mut rules = Vec::new();
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let (negated, rest) = if let Some(s) = trimmed.strip_prefix('!') {
+            (true, s)
+        } else {
+            (false, trimmed)
+        };
+        let (dir_only, rest) = if let Some(s) = rest.strip_suffix('/') {
+            (true, s)
+        } else {
+            (false, rest)
+        };
+        let anchored = rest.starts_with('/') || rest.contains('/');
+        let pattern = rest.trim_start_matches('/').to_string();
+        if !pattern.is_empty() {
+            rules.push(IgnoreRule {
+                pattern,
+                negated,
+                dir_only,
+                anchored,
+            });
+        }
+    }
+    rules
+}
+
+fn is_ignored_by_rules(rel_posix: &str, name: &str, is_dir: bool, rules: &[IgnoreRule]) -> bool {
+    if matches!(
+        name,
+        ".git" | "node_modules" | "target" | "dist" | ".next" | ".venv" | "__pycache__"
+    ) {
+        return true;
+    }
+    let mut ignored = false;
+    for rule in rules {
+        if rule.dir_only && !is_dir {
+            continue;
+        }
+        let matched = if rule.anchored {
+            glob_matches(&rule.pattern, rel_posix)
+                || (rule.dir_only && rel_posix.starts_with(&format!("{}/", rule.pattern)))
+        } else {
+            glob_matches(&rule.pattern, name) || glob_matches(&rule.pattern, rel_posix)
+        };
+        if matched {
+            ignored = !rule.negated;
+        }
+    }
+    ignored
+}
+
+fn glob_recursive(
+    root: &Path,
+    dir: &Path,
+    pattern: &str,
+    rules: &[IgnoreRule],
+    hits: &mut Vec<String>,
+    max_hits: usize,
+) {
+    if hits.len() >= max_hits {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let match_basename = !pattern.contains('/');
+    for entry in entries.flatten() {
+        if hits.len() >= max_hits {
+            return;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if is_ignored_by_rules(&rel, &name, meta.is_dir(), rules) {
+            continue;
+        }
+        if meta.is_dir() {
+            glob_recursive(root, &path, pattern, rules, hits, max_hits);
+        } else if meta.is_file()
+            && (glob_matches(pattern, &rel) || (match_basename && glob_matches(pattern, &name)))
+        {
+            hits.push(rel);
+        }
+    }
+}
+
 fn search_recursive(
     root: &Path,
     dir: &Path,
     needle: &str,
+    rules: &[IgnoreRule],
     matches: &mut Vec<String>,
     max_matches: usize,
 ) {
@@ -2905,22 +3086,26 @@ fn search_recursive(
         }
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        if matches!(name.as_str(), ".git" | "node_modules" | "target" | "dist") {
-            continue;
-        }
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
         if meta.file_type().is_symlink() {
             continue;
         }
+        let rel = path
+            .strip_prefix(root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if is_ignored_by_rules(&rel, &name, meta.is_dir(), rules) {
+            continue;
+        }
         if meta.is_dir() {
-            search_recursive(root, &path, needle, matches, max_matches);
+            search_recursive(root, &path, needle, rules, matches, max_matches);
         } else if meta.is_file() && meta.len() <= 256 * 1024 {
             let Ok(text) = fs::read_to_string(&path) else {
                 continue;
             };
-            let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
             for (idx, line) in text.lines().enumerate() {
                 if line.contains(needle) {
                     matches.push(format!("{}:{}: {}", rel, idx + 1, line.trim()));
@@ -3015,7 +3200,7 @@ fn post_edit_diagnostics_note(repo_root: &Path, rel: &str) -> Option<String> {
 fn is_parallel_read_only_tool(name: &str) -> bool {
     matches!(
         name,
-        "read_file" | "list_dir" | "search_text" | "git_status_diff" | "lsp_diagnostics" | "memory_recall"
+        "read_file" | "list_dir" | "glob_files" | "search_text" | "git_status_diff" | "lsp_diagnostics" | "memory_recall"
     )
 }
 
@@ -3260,6 +3445,36 @@ pub(crate) fn execute_tool_with_runtime(
             items.sort();
             Ok(items.join("\n"))
         })(),
+        "glob_files" => (|| -> Result<String, String> {
+            let pattern = call
+                .args
+                .get("pattern")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if pattern.is_empty() || pattern.len() > 256 {
+                return Err("glob_files requires a non-empty 'pattern' (<= 256 chars)".into());
+            }
+            let rel = call.args.get("path").and_then(Value::as_str).unwrap_or(".");
+            let start = resolve_contained_path(repo_root, rel, false)?;
+            let root = fs::canonicalize(repo_root).map_err(|e| format!("repo root error: {e}"))?;
+            let max = call
+                .args
+                .get("maxResults")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(80)
+                .clamp(1, 200);
+            let rules = load_gitignore_rules(&root);
+            let mut hits = Vec::new();
+            glob_recursive(&root, &start, pattern, &rules, &mut hits, max);
+            hits.sort();
+            Ok(if hits.is_empty() {
+                "(no matching files)".into()
+            } else {
+                hits.join("\n")
+            })
+        })(),
         "search_text" => (|| -> Result<String, String> {
             let query = call.args.get("query").and_then(Value::as_str).unwrap_or("");
             if query.is_empty() {
@@ -3275,8 +3490,9 @@ pub(crate) fn execute_tool_with_runtime(
                 .map(|n| n as usize)
                 .unwrap_or(MAX_SEARCH_MATCHES)
                 .clamp(1, MAX_SEARCH_MATCHES);
+            let rules = load_gitignore_rules(&root);
             let mut matches = Vec::new();
-            search_recursive(&root, &start, query, &mut matches, max);
+            search_recursive(&root, &start, query, &rules, &mut matches, max);
             Ok(if matches.is_empty() {
                 "No matches found.".into()
             } else {
@@ -5078,6 +5294,10 @@ fn normalize_tool_call_args(tool_name: &str, args: &mut Value) {
             }
         }
         "run_command" => alias("command", &["cmd"]),
+        "glob_files" => {
+            alias("pattern", &["glob"]);
+            alias("path", &["dir", "directory"]);
+        }
         "search_text" => alias("query", &["pattern", "regex", "text"]),
         _ => {}
     }
@@ -7843,8 +8063,8 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 21);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 22);
+        assert_eq!(base_tools.as_array().unwrap().len(), 22);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 23);
         for required in [
             "edit_file",
             "create_dir",
@@ -8410,6 +8630,67 @@ mod tests {
     }
 
     #[test]
+    fn gitignore_aware_search_and_glob_files_skip_ignored_paths() {
+        let repo = temp_repo("gitignore-glob");
+        fs::write(repo.join(".gitignore"), "*.log\nbuild/\n!keep.log\n").unwrap();
+        fs::create_dir_all(repo.join("src/nested")).unwrap();
+        fs::create_dir_all(repo.join("build")).unwrap();
+        fs::write(repo.join("src/app.tsx"), "NEEDLE app").unwrap();
+        fs::write(repo.join("src/nested/util.ts"), "NEEDLE util").unwrap();
+        fs::write(repo.join("build/out.ts"), "NEEDLE build").unwrap();
+        fs::write(repo.join("debug.log"), "NEEDLE debug").unwrap();
+        fs::write(repo.join("keep.log"), "NEEDLE keep").unwrap();
+
+        let search = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "s1".into(),
+                name: "search_text".into(),
+                args: json!({ "query": "NEEDLE" }),
+            },
+        );
+        assert!(search.ok, "{}", search.output);
+        assert!(search.output.contains("src/app.tsx"));
+        assert!(search.output.contains("src/nested/util.ts"));
+        assert!(search.output.contains("keep.log"));
+        assert!(!search.output.contains("build/out.ts"));
+        assert!(!search.output.contains("debug.log"));
+
+        let g1 = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "g1".into(),
+                name: "glob_files".into(),
+                args: json!({ "pattern": "src/**/*.ts*" }),
+            },
+        );
+        assert!(g1.ok, "{}", g1.output);
+        assert!(g1.output.contains("src/app.tsx"));
+        assert!(g1.output.contains("src/nested/util.ts"));
+        assert!(!g1.output.contains("build/out.ts"));
+
+        let g2 = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "g2".into(),
+                name: "glob_files".into(),
+                args: json!({ "pattern": "*.log" }),
+            },
+        );
+        assert!(g2.ok, "{}", g2.output);
+        assert!(g2.output.contains("keep.log"));
+        assert!(!g2.output.contains("debug.log"));
+
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
     fn post_edit_diagnostics_maps_extensions_and_formats_capped_errors() {
         assert_eq!(diag_lang_for_path("src/main.rs"), Some("rust"));
         assert_eq!(diag_lang_for_path("src/App.tsx"), Some("ts"));
@@ -8673,7 +8954,7 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 5);
-        assert_eq!(full_tools.as_array().unwrap().len(), 21);
+        assert_eq!(full_tools.as_array().unwrap().len(), 22);
         assert!(is_read_only_tool("load_skill") && is_untrusted_external_tool("load_skill"));
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(
