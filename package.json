@@ -1,6 +1,6 @@
 {
   "name": "kova-agent",
-  "version": "0.9.5",
+  "version": "0.9.6",
   "private": true,
   "desktopName": "KOVA WORK",
   "engines": {

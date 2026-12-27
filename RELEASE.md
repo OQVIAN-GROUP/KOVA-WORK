@@ -1,7 +1,14 @@
-# KOVA AGENT v0.9.5
+# KOVA AGENT v0.9.6
 
-Current release: **`v0.9.5`**
+Current release: **`v0.9.6`**
 Repository: https://github.com/OQVIAN-GROUP/KOVA-WORK
+
+## What Improved in v0.9.6 (Linux & Windows)
+
+- **Free & open-weight model supercharger:** live 48 KB compaction budget and hard per-turn tool-call caps (`4` tools/turn) for `OpenWeight`/free models, plus live transient `429`/`503`/`529` retry backoff (`1500` / `3500` / `6000` ms).
+- **Resilient tool-call parsing:** XML `<tool_call>{...}</tool_call>` fallback and known-tool fenced JSON fallback, leaked `<think>`/`<reasoning>` tag stripping, and hallucinated tool-name alias normalization (`bash` → `run_command`, `str_replace` → `edit_file`, `grep` → `search_text`, `view_file` → `read_file`).
+- **Smarter argument cleanup & editing:** snake_case boolean/integer aliases (`dry_run`, `start_line`, `end_line`, `replace_all`, `outline_only`, `symbols_only`, `max_depth`), backtick/`./` path cleanup, `$ ` command-prefix stripping, `null` → `{}` arg normalization, line-range `edit_file` (`startLine`/`endLine`), and nearest-line target-miss hints.
+- **Model profile readiness metadata:** exposed `recommendedContextBytes` and `freeModelOptimized` on `ModelHarnessProfile`.
 
 ## What Improved in v0.9.5 (Linux & Windows)
 
