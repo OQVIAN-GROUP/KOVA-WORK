@@ -5045,7 +5045,6 @@ pub(crate) fn extract_retry_after_from_error(err: &str) -> Option<u64> {
     Some(ms.clamp(1_000, 30_000))
 }
 
-#[allow(dead_code)]
 pub(crate) fn compute_transient_retry_delay_ms(attempt_idx: usize, is_open_weight: bool, err: &str) -> u64 {
     if let Some(ms) = extract_retry_after_from_error(err) {
         return ms;
@@ -10021,7 +10020,7 @@ pub(crate) fn engine_doctor_report_inner(active_runs: usize, repo_cwd: Option<&P
         })
         .unwrap_or(0);
     let mut tools = serde_json::Map::new();
-    for bin in ["git", "rg", "node", "cargo", "python3"] {
+    for bin in ["git", "rg", "node", "cargo", "python3", "bwrap", "sandbox-exec"] {
         tools.insert(bin.to_string(), json!(probe_cli_on_path(bin)));
     }
     let repo = match repo_cwd.filter(|p| p.is_dir()) {
@@ -14142,6 +14141,8 @@ mod tests {
         assert!(report.get("platform").is_some());
         assert!(report.get("sandbox").is_some());
         assert!(report["tools"].get("git").is_some());
+        assert!(report["tools"].get("bwrap").is_some());
+        assert!(report["tools"].get("sandbox-exec").is_some());
         assert_eq!(report["repo"]["exists"], true);
         let _ = fs::remove_dir_all(&dir);
     }
