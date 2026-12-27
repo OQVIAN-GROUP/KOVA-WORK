@@ -1336,7 +1336,7 @@ export default function KovaWorkRun({
             Allow <span className="sp-mono">{pendingApproval.toolName}</span>?
           </strong>
           <p className="kova-trust-desc">{pendingApproval.summary}</p>
-          <pre className="kova-run-log" style={{ maxHeight: 110, margin: 0 }}>{pendingApproval.argsPreview}</pre>
+          <pre className="kova-run-log kova-trust-preview">{pendingApproval.argsPreview}</pre>
           <div className="kova-trust-actions">
             <button type="button" className="kova-trust-btn-primary" onClick={() => void respondApproval('approve')}>
               Approve (Y)
@@ -1354,10 +1354,10 @@ export default function KovaWorkRun({
   ) : null;
 
   const questionCard = !pendingApproval && pendingQuestion ? (
-        <div className="kova-trust-card" role="dialog" aria-label="Agent question">
+        <div className="kova-trust-card kova-question-card" role="dialog" aria-label="Agent question">
           <strong className="kova-trust-title">{pendingQuestion.question}</strong>
           {pendingQuestion.options.length > 0 && (
-            <div className="kova-trust-actions" style={{ flexWrap: 'wrap' }}>
+            <div className="kova-trust-actions kova-trust-actions--wrap">
               {pendingQuestion.options.map((opt, oi) => (
                 <button
                   key={opt}
@@ -1370,7 +1370,7 @@ export default function KovaWorkRun({
               ))}
             </div>
           )}
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div className="kova-trust-row">
             <input
               type="text"
               className="kova-trust-input"
@@ -1429,11 +1429,10 @@ export default function KovaWorkRun({
           <p className="kova-trust-desc">
             Choose a trusted project folder so KOVA can read/edit files and run allowlisted commands.
           </p>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div className="kova-trust-row">
             <input
               type="text"
-              className="kova-trust-input"
-              style={{ flex: 1 }}
+              className="kova-trust-input kova-trust-input--grow"
               aria-label="Folder path to trust"
               placeholder="/path/to/your/project"
               value={trustCandidate}
@@ -1765,7 +1764,7 @@ export default function KovaWorkRun({
                           );
                         })()}
                         {turn.status === 'done' && !running && turn.permissionMode === 'plan' && turn.id === turns[turns.length - 1]?.id && (
-                          <div className="kova-trust-card" style={{ marginTop: 10 }} role="region" aria-label="Approve plan">
+                          <div className="kova-trust-card kova-plan-approval" role="region" aria-label="Approve plan">
                             <strong className="kova-trust-title">Plan ready</strong>
                             <div className="kova-trust-actions">
                               <button

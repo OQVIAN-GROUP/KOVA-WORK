@@ -1044,23 +1044,9 @@ function App() {
       />}
       <div className="chat-home-inner" data-has-turns={homeHasTurns ? 'true' : undefined}>
         {availableUpdate && !updateDismissed && (
-          <div
-            role="status"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              gap: 12,
-              padding: '6px 14px',
-              margin: '0 0 8px',
-              fontSize: 12,
-              borderRadius: 8,
-              border: '1px solid var(--border, rgba(255,255,255,0.12))',
-              background: 'var(--surface-2, rgba(255,255,255,0.04))',
-            }}
-          >
+          <div role="status" className="kova-update-banner">
             <span>KOVA AGENT v{availableUpdate.version} is available</span>
-            <span style={{ display: 'inline-flex', gap: 10 }}>
+            <span className="kova-update-banner__actions">
               <a href={availableUpdate.url} target="_blank" rel="noreferrer" className="kova-run-link">
                 Download
               </a>

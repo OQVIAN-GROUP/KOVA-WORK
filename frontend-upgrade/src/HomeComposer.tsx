@@ -923,7 +923,7 @@ export default function HomeComposer({
       morphDuration={180} squash={0.04} tilt={0} pressScale={0.96} />
     <div className="kova-composer-meta">
       <div className="kova-composer-meta-left">
-        <span className="kova-meta-chip" style={{ cursor: 'default' }}>
+        <span className="kova-meta-chip kova-meta-chip--static">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
             <rect x="3" y="4" width="18" height="12" rx="2" />
             <path d="M2 20h20" />
@@ -947,17 +947,7 @@ export default function HomeComposer({
         const meter = formatContextMeter(sessionUsage.used, sessionUsage.max);
         return (
           <span
-            className="kova-context-meter"
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              marginLeft: 'auto',
-              marginRight: 10,
-              fontSize: 11,
-              opacity: meter.warn ? 1 : 0.72,
-              color: meter.warn ? 'var(--warn, #f59e0b)' : undefined,
-            }}
+            className={`kova-context-meter${meter.warn ? ' kova-context-meter--warn' : ''}`}
             title="Session context usage"
           >
             <span>{meter.label}</span>
