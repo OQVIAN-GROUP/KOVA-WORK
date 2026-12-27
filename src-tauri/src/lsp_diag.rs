@@ -10,7 +10,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-const MAX_DIAGNOSTICS: usize = 60;
+const MAX_DIAGNOSTICS: usize = 500;
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

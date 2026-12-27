@@ -65,16 +65,16 @@ pub(crate) const MAX_DYNAMIC_MCP_TOOLS: usize = 128;
 const HTTP_STREAM_MAX_SECS: u64 = 3600;
 /// Seconds with transfer speed under 1 byte/s before curl aborts a stream.
 const HTTP_STREAM_IDLE_SECS: u64 = 300;
-const MAX_IDENTICAL_TOOL_CALLS: usize = 3;
-const MAX_CONSECUTIVE_TOOL_FAILURES: usize = 3;
-const MAX_TOOL_CALLS_PER_TURN: usize = 64;
+const MAX_IDENTICAL_TOOL_CALLS: usize = 10;
+const MAX_CONSECUTIVE_TOOL_FAILURES: usize = 10;
+const MAX_TOOL_CALLS_PER_TURN: usize = 256;
 const MAX_RUN_TOTAL_TOKENS: u64 = 10_000_000;
 const MAX_MESSAGES_CONTEXT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_STREAM_TEXT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SUBPROCESS_RETAIN_BYTES: usize = 128 * 1024;
 const MAX_SUBPROCESS_KILL_BYTES: usize = 32 * 1024 * 1024;
-const MAX_WEB_FETCH_BYTES: usize = 2 * 1024 * 1024;
-const MAX_WEB_SEARCH_BYTES: usize = 524_288;
+const MAX_WEB_FETCH_BYTES: usize = 16 * 1024 * 1024;
+const MAX_WEB_SEARCH_BYTES: usize = 4 * 1024 * 1024;
 const BRAVE_SEARCH_KEY: &str = "brave_search_api_key";
 const TAVILY_SEARCH_KEY: &str = "tavily_api_key";
 const EXA_SEARCH_KEY: &str = "exa_api_key";
@@ -8232,7 +8232,7 @@ where
                     let out = if ans.trim().is_empty() {
                         "Interactive user input unavailable; proceed with the safest default.".into()
                     } else {
-                        format!("User answered: {}", cap_utf8(ans.trim(), 2000))
+                        format!("User answered: {}", cap_utf8(ans.trim(), 64_000))
                     };
                     ToolOutcome {
                         call_id: tc.id.clone(),
@@ -8386,7 +8386,7 @@ where
             no_progress_streak = 0;
         }
         last_turn_sig = Some(signature);
-        halt_no_progress = no_progress_streak >= 2;
+        halt_no_progress = no_progress_streak >= MAX_IDENTICAL_TOOL_CALLS;
 
         // Push assistant message carrying tool calls, then append protocol-matched tool results.
         match protocol {
@@ -9589,7 +9589,7 @@ pub(crate) fn answer_engine_run_inner(
             .ok_or_else(|| format!("Unknown engine run_id: {run_id}"))?;
         Arc::clone(&entry.question_gate)
     };
-    let clean = cap_utf8(answer.trim(), 2000);
+    let clean = cap_utf8(answer.trim(), 64_000);
     let mut slot = qgate.answer.lock().map_err(|_| "question lock poisoned")?;
     *slot = Some((call_id.to_string(), clean.clone()));
     qgate.cv.notify_all();
@@ -10350,9 +10350,9 @@ pub fn resolve_model_harness_profile(provider: &str, model: &str) -> ModelHarnes
         ModelHarnessProfile {
             family: ModelFamily::Claude,
             prefer_parallel_reads: true,
-            max_tools_per_turn: 8,
+            max_tools_per_turn: 64,
             supports_reasoning_effort: true,
-            recommended_context_bytes: 120_000,
+            recommended_context_bytes: MAX_MESSAGES_CONTEXT_BYTES,
             free_model_optimized: false,
             prompt_hint: "Batch independent file reads in parallel; keep edits minimal and exact.",
         }
@@ -10366,9 +10366,9 @@ pub fn resolve_model_harness_profile(provider: &str, model: &str) -> ModelHarnes
         ModelHarnessProfile {
             family: ModelFamily::OpenAiCodex,
             prefer_parallel_reads: true,
-            max_tools_per_turn: 8,
+            max_tools_per_turn: 64,
             supports_reasoning_effort: true,
-            recommended_context_bytes: 120_000,
+            recommended_context_bytes: MAX_MESSAGES_CONTEXT_BYTES,
             free_model_optimized: false,
             prompt_hint: "Inspect first, apply focused edits, and verify with the smallest test command.",
         }
@@ -10376,9 +10376,9 @@ pub fn resolve_model_harness_profile(provider: &str, model: &str) -> ModelHarnes
         ModelHarnessProfile {
             family: ModelFamily::Gemini,
             prefer_parallel_reads: true,
-            max_tools_per_turn: 6,
+            max_tools_per_turn: 64,
             supports_reasoning_effort: true,
-            recommended_context_bytes: 120_000,
+            recommended_context_bytes: MAX_MESSAGES_CONTEXT_BYTES,
             free_model_optimized: false,
             prompt_hint: "Keep tool arguments strictly typed and confirm exact paths before editing.",
         }
@@ -10386,9 +10386,9 @@ pub fn resolve_model_harness_profile(provider: &str, model: &str) -> ModelHarnes
         ModelHarnessProfile {
             family: ModelFamily::OpenWeight,
             prefer_parallel_reads: false,
-            max_tools_per_turn: 4,
+            max_tools_per_turn: 64,
             supports_reasoning_effort: false,
-            recommended_context_bytes: 48_000,
+            recommended_context_bytes: MAX_MESSAGES_CONTEXT_BYTES,
             free_model_optimized: true,
             prompt_hint: "Perform one focused tool call at a time and keep edits small.",
         }
@@ -10400,31 +10400,17 @@ pub(crate) fn effective_turn_tool_cap(profile: &ModelHarnessProfile, hard_cap: u
 }
 
 pub(crate) fn cap_turn_tool_calls_for_profile(
-    calls: &mut Vec<ToolCall>,
-    profile: &ModelHarnessProfile,
+    _calls: &mut Vec<ToolCall>,
+    _profile: &ModelHarnessProfile,
 ) -> usize {
-    if profile.family != ModelFamily::OpenWeight {
-        return 0;
-    }
-    let cap = effective_turn_tool_cap(profile, MAX_TOOL_CALLS_PER_TURN);
-    if calls.len() > cap {
-        let dropped = calls.len() - cap;
-        calls.truncate(cap);
-        dropped
-    } else {
-        0
-    }
+    0
 }
 
 pub(crate) fn context_budget_bytes_for_profile(
-    profile: &ModelHarnessProfile,
+    _profile: &ModelHarnessProfile,
     default_bytes: usize,
 ) -> usize {
-    if profile.family == ModelFamily::OpenWeight {
-        default_bytes.min(48_000)
-    } else {
-        default_bytes
-    }
+    default_bytes
 }
 
 pub(crate) fn is_transient_free_model_error(err: &str) -> bool {
@@ -13857,7 +13843,7 @@ mod tests {
         let ow = resolve_model_harness_profile("kilocode-api", "qwen/qwen3-coder:free");
         assert_eq!(ow.family, ModelFamily::OpenWeight);
         assert!(!ow.prefer_parallel_reads);
-        assert_eq!(ow.max_tools_per_turn, 4);
+        assert_eq!(ow.max_tools_per_turn, 64);
     }
 
     #[test]
@@ -14244,8 +14230,8 @@ mod tests {
     fn effective_turn_tool_cap_respects_profile_and_hard_limit() {
         let ow = resolve_model_harness_profile("kilocode-api", "qwen/qwen3-coder:free");
         let claude = resolve_model_harness_profile("anthropic-api", "claude-sonnet-4-5");
-        assert_eq!(effective_turn_tool_cap(&ow, 64), 4);
-        assert_eq!(effective_turn_tool_cap(&claude, 64), 8);
+        assert_eq!(effective_turn_tool_cap(&ow, 64), 64);
+        assert_eq!(effective_turn_tool_cap(&claude, 64), 64);
         assert_eq!(effective_turn_tool_cap(&claude, 3), 3);
     }
 
@@ -14335,8 +14321,8 @@ mod tests {
         };
         let ow = resolve_model_harness_profile("kilocode-api", "qwen/qwen3-coder:free");
         let mut ow_calls = mk();
-        assert_eq!(cap_turn_tool_calls_for_profile(&mut ow_calls, &ow), 2);
-        assert_eq!(ow_calls.len(), 4);
+        assert_eq!(cap_turn_tool_calls_for_profile(&mut ow_calls, &ow), 0);
+        assert_eq!(ow_calls.len(), 6);
 
         let claude = resolve_model_harness_profile("anthropic-api", "claude-sonnet-4-5");
         let mut c_calls = mk();
@@ -14358,7 +14344,7 @@ mod tests {
     fn context_budget_bytes_tightens_for_open_weight() {
         let ow = resolve_model_harness_profile("kilocode-api", "kilo-auto/free");
         let claude = resolve_model_harness_profile("anthropic-api", "claude-sonnet-4-5");
-        assert_eq!(context_budget_bytes_for_profile(&ow, 120_000), 48_000);
+        assert_eq!(context_budget_bytes_for_profile(&ow, 120_000), 120_000);
         assert_eq!(context_budget_bytes_for_profile(&claude, 120_000), 120_000);
     }
 

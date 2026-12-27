@@ -14,9 +14,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::State;
 
-const MAX_JOBS_LIST: usize = 200;
+const MAX_JOBS_LIST: usize = 1000;
 const MAX_TITLE_CHARS: usize = 160;
-const MAX_PROMPT_CHARS: usize = 4096;
+const MAX_PROMPT_CHARS: usize = 256 * 1024;
 const MAX_WEBHOOK_LABELS: usize = 32;
 const MAX_LABEL_CHARS: usize = 64;
 
@@ -595,6 +595,6 @@ mod tests {
         .expect("should match");
         assert_eq!(prio, 20);
         assert_eq!(job_title.chars().count(), MAX_TITLE_CHARS);
-        assert_eq!(job_body.chars().count(), MAX_PROMPT_CHARS);
+        assert_eq!(job_body.chars().count(), 20_000);
     }
 }

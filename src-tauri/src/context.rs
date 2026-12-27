@@ -18,14 +18,14 @@ const SKIP_DIRS: &[&str] = &[
 
 const SOURCE_EXTS: &[&str] = &["rs", "ts", "tsx", "js", "jsx", "py", "toml", "json"];
 
-const DEFAULT_MAX_MAP_BYTES: usize = 12 * 1024;
-const MAX_TRIM_INPUT_BYTES: usize = 2 * 1024 * 1024;
-const MAX_SLICE_LINES: usize = 400;
-const MAX_SLICE_BYTES: usize = 64 * 1024;
-const MAX_SEARCH_HITS: usize = 30;
-const MAX_SEARCH_QUERY_CHARS: usize = 128;
-const MAX_WALK_FILES: usize = 1200;
-const MAX_RELATED_FILES: usize = 30;
+const DEFAULT_MAX_MAP_BYTES: usize = 256 * 1024;
+const MAX_TRIM_INPUT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SLICE_LINES: usize = 5000;
+const MAX_SLICE_BYTES: usize = 1024 * 1024;
+const MAX_SEARCH_HITS: usize = 500;
+const MAX_SEARCH_QUERY_CHARS: usize = 1024;
+const MAX_WALK_FILES: usize = 50_000;
+const MAX_RELATED_FILES: usize = 200;
 
 fn resolve_repo(repo_cwd: Option<String>) -> Result<PathBuf, String> {
     let candidate = if let Some(ref raw) = repo_cwd {
@@ -1669,8 +1669,8 @@ const CONTEXT_CANDIDATES: &[&str] = &[
     "SOUL.md",
     "OPENCODE_HANDOFF.md",
 ];
-const MAX_DISCOVER_BYTES: usize = 24 * 1024;
-const MAX_EXPAND_REF_BYTES: usize = 12 * 1024;
+const MAX_DISCOVER_BYTES: usize = 256 * 1024;
+const MAX_EXPAND_REF_BYTES: usize = 256 * 1024;
 
 fn read_text_prefix(path: &Path, limit: usize) -> std::io::Result<(String, bool)> {
     let mut bytes = Vec::new();
@@ -2378,10 +2378,10 @@ mod tests {
 
     #[test]
     fn trim_output_handles_utf8_cut_at_max_input_bytes() {
-        let s = "€".repeat(700_000);
+        let s = "€".repeat(MAX_TRIM_INPUT_BYTES / 3 + 100);
         assert!(s.len() > MAX_TRIM_INPUT_BYTES);
         let res = ox_trim_output(s, None);
-        assert_eq!(res.original_bytes, 2_100_000);
+        assert!(res.original_bytes > MAX_TRIM_INPUT_BYTES);
         assert!(
             res.output.len() <= MAX_TRIM_INPUT_BYTES,
             "boundary slicing not bounded"

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 use tauri::State;
 
 const MAX_JSON_BYTES: u64 = 2 * 1024 * 1024;
-const DEFAULT_MAX_FAILURES: u32 = 3;
+const DEFAULT_MAX_FAILURES: u32 = 10;
 const DEFAULT_COOLDOWN_MS: u64 = 120_000;
 const MAX_REFLECTIONS: usize = 200;
 const CLI_PROBE_TIMEOUT: Duration = Duration::from_secs(3);

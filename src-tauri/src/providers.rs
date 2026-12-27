@@ -23,7 +23,7 @@ use std::time::Duration;
 use tauri::State;
 
 const MAX_PROVIDERS_JSON_BYTES: u64 = 256 * 1024;
-const MAX_CUSTOM_PROVIDERS: usize = 32;
+const MAX_CUSTOM_PROVIDERS: usize = 256;
 const KILO_GATEWAY_URL: &str = "https://ai-gateway.kilo.ai/api/v1";
 
 pub(crate) fn is_opencode_inference(base: &str) -> bool {
@@ -1453,8 +1453,8 @@ pub(crate) fn estimate_model_cost_usd(
     model_pricing(provider_id, model).cost_usd(input_tokens, output_tokens)
 }
 
-const MAX_MODELS_PER_PROVIDER: usize = 1000;
-const MAX_MODELS_TOTAL: usize = 4000;
+const MAX_MODELS_PER_PROVIDER: usize = 10_000;
+const MAX_MODELS_TOTAL: usize = 50_000;
 const MODELS_FETCH_TIMEOUT_SECS: u64 = 20;
 
 fn is_public_model_catalog_provider(provider_id: &str) -> bool {
@@ -2317,11 +2317,11 @@ mod tests {
     fn models_url_for_provider_uses_high_limits_and_ollama_tags() {
         assert_eq!(
             models_url_for_provider("anthropic-api", "https://api.anthropic.com/v1"),
-            "https://api.anthropic.com/v1/models?limit=1000"
+            "https://api.anthropic.com/v1/models?limit=10000"
         );
         assert_eq!(
             models_url_for_provider("gemini-api", "https://generativelanguage.googleapis.com/v1beta"),
-            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=10000"
         );
         assert_eq!(
             models_url_for_provider("ollama-local", "http://127.0.0.1:11434/v1"),
@@ -2660,7 +2660,7 @@ mod tests {
             json["statuses"][1]["error"],
             "HTTP model list failed (401 Unauthorized)"
         );
-        assert_eq!(MAX_MODELS_TOTAL / MAX_MODELS_PER_PROVIDER, 4);
+        assert_eq!(MAX_MODELS_TOTAL / MAX_MODELS_PER_PROVIDER, 5);
     }
 
     #[test]

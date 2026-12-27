@@ -8,7 +8,7 @@ export const PTY_MAX_ARG_CHARS = 2048;
 export const PTY_MAX_ENV_ENTRIES = 32;
 export const PTY_MAX_ENV_VALUE_CHARS = 2048;
 export const PTY_MAX_DIMENSION = 1000;
-export const PTY_MAX_OUTPUT_CHARS = 200_000;
+export const PTY_MAX_OUTPUT_CHARS = 2_000_000;
 export const PTY_DEFAULT_COLS = 80;
 export const PTY_DEFAULT_ROWS = 24;
 

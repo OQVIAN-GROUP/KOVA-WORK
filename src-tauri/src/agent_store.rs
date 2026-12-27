@@ -22,9 +22,9 @@ use tauri::State;
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const MAX_MEMORY_TITLE: usize = 120;
-const MAX_MEMORY_CONTENT: usize = 4096;
+const MAX_MEMORY_CONTENT: usize = 64 * 1024;
 const MAX_SCOPE_TAG: usize = 64;
-const MAX_SESSIONS_LIST: usize = 100;
+const MAX_SESSIONS_LIST: usize = 1000;
 const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 const SCHEMA_SQL: &str = "
