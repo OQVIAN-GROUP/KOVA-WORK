@@ -9901,6 +9901,43 @@ pub async fn engine_subagent_worktree_batch(
     Ok(json!({ "started": started, "errors": errors }))
 }
 
+pub(crate) fn worktree_dirty_count(wt_path: &Path) -> usize {
+    let Ok(out) = crate::util::no_window(Command::new("git"))
+        .args(["status", "--porcelain"])
+        .current_dir(wt_path)
+        .output()
+    else {
+        return 0;
+    };
+    if !out.status.success() {
+        return 0;
+    }
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .count()
+}
+
+#[tauri::command]
+pub async fn engine_subagent_worktree_list(repo_cwd: String) -> Result<Vec<Value>, String> {
+    crate::util::run_blocking(move || {
+        let list = crate::harness::harness_worktree_list(Some(repo_cwd))?;
+        Ok(list
+            .into_iter()
+            .map(|wt| {
+                let dirty = worktree_dirty_count(Path::new(&wt.path));
+                json!({
+                    "taskId": wt.task_id,
+                    "branch": wt.branch,
+                    "path": wt.path,
+                    "dirtyFiles": dirty,
+                })
+            })
+            .collect())
+    })
+    .await
+}
+
 #[tauri::command]
 pub fn engine_code_symbols(
     repo_cwd: String,
@@ -13556,5 +13593,20 @@ mod tests {
         assert_eq!(parse_tool_args_json(fenced).unwrap()["path"], "a.rs");
         let missing_brace = "{\"path\": \"b.rs\"";
         assert_eq!(parse_tool_args_json(missing_brace).unwrap()["path"], "b.rs");
+    }
+
+    #[test]
+    fn worktree_dirty_count_counts_untracked_and_modified_files() {
+        let dir = temp_repo("wt_dirty");
+        let _ = crate::util::no_window(Command::new("git"))
+            .args(["init"])
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(worktree_dirty_count(&dir), 0);
+        fs::write(dir.join("new1.txt"), "1").unwrap();
+        fs::write(dir.join("new2.txt"), "2").unwrap();
+        assert_eq!(worktree_dirty_count(&dir), 2);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

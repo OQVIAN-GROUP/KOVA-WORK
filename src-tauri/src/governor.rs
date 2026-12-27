@@ -1364,6 +1364,69 @@ pub fn harness_sandbox_status() -> Result<Value, String> {
     Ok(sandbox_status_info())
 }
 
+pub fn sandbox_preview_command(bin: &str, args: &[String], cwd: &Path) -> Value {
+    let policy = load_intent_policy_internal();
+    #[cfg(target_os = "linux")]
+    {
+        json!({
+            "backend": "bwrap",
+            "program": "bwrap",
+            "args": build_bwrap_args_with_net(bin, args, cwd, policy.allow_network),
+            "allowNetwork": policy.allow_network,
+            "policyEnabled": policy.sandbox_enabled,
+        })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        json!({
+            "backend": "seatbelt",
+            "program": "sandbox-exec",
+            "profile": build_seatbelt_profile(cwd, policy.allow_network),
+            "args": args,
+            "allowNetwork": policy.allow_network,
+            "policyEnabled": policy.sandbox_enabled,
+        })
+    }
+    #[cfg(target_os = "windows")]
+    {
+        json!({
+            "backend": "windows-job-object",
+            "program": bin,
+            "args": args,
+            "windowsPolicy": windows_job_object_policy(policy.allow_network),
+            "allowNetwork": policy.allow_network,
+            "policyEnabled": policy.sandbox_enabled,
+        })
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        json!({
+            "backend": "none",
+            "program": bin,
+            "args": args,
+            "allowNetwork": policy.allow_network,
+            "policyEnabled": policy.sandbox_enabled,
+        })
+    }
+}
+
+#[tauri::command]
+pub fn harness_sandbox_preview(
+    bin: String,
+    args: Vec<String>,
+    cwd: String,
+) -> Result<Value, String> {
+    let clean_bin = bin.trim();
+    if clean_bin.is_empty() {
+        return Err("Command binary cannot be empty".into());
+    }
+    Ok(sandbox_preview_command(
+        clean_bin,
+        &args,
+        Path::new(cwd.trim()),
+    ))
+}
+
 pub(crate) fn wrap_command_in_sandbox(bin: &str, args: &[String], cwd: &Path, enabled: bool) -> Command {
     let allow_network = load_intent_policy_internal().allow_network;
     #[cfg(target_os = "linux")]
@@ -2104,5 +2167,13 @@ mod spam_tests {
         assert_eq!(locked["allowNetwork"], false);
         let open = windows_job_object_policy(true);
         assert_eq!(open["allowNetwork"], true);
+    }
+
+    #[test]
+    fn sandbox_preview_command_returns_backend_and_args() {
+        let preview = sandbox_preview_command("cargo", &["test".into()], Path::new("/work/repo"));
+        assert!(preview.get("backend").is_some());
+        assert!(preview.get("program").is_some());
+        assert!(preview.get("allowNetwork").is_some());
     }
 }

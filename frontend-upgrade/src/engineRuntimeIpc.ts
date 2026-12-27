@@ -133,6 +133,13 @@ export interface WorktreeDiffSummary {
   diff: string;
 }
 
+export interface WorktreeSubagentStatus {
+  taskId: string;
+  branch: string;
+  path: string;
+  dirtyFiles: number;
+}
+
 export function getRuntimeHealth(): Promise<RuntimeHealth> {
   return invoke<RuntimeHealth>('engine_runtime_health');
 }
@@ -145,6 +152,18 @@ export function getEngineDoctorReport(repoCwd?: string): Promise<EngineDoctorRep
 
 export function getSandboxStatus(): Promise<SandboxStatus> {
   return invoke<SandboxStatus>('harness_sandbox_status');
+}
+
+export function previewSandboxCommand(
+  bin: string,
+  args: string[],
+  cwd: string,
+): Promise<Record<string, unknown>> {
+  return invoke<Record<string, unknown>>('harness_sandbox_preview', {
+    bin,
+    args,
+    cwd,
+  });
 }
 
 export function listActiveRuns(): Promise<ActiveRunSummary[]> {
@@ -306,6 +325,14 @@ export function cleanupWorktreeSubagent(
     'engine_subagent_worktree_cleanup',
     { taskId, repoCwd, force },
   );
+}
+
+export function listWorktreeSubagents(
+  repoCwd: string,
+): Promise<WorktreeSubagentStatus[]> {
+  return invoke<WorktreeSubagentStatus[]>('engine_subagent_worktree_list', {
+    repoCwd,
+  });
 }
 
 export function getWorktreeSubagentDiff(
