@@ -52,6 +52,7 @@ export interface ActiveRunSummary {
   permissionMode: string;
   hasPendingApproval: boolean;
   hasPendingQuestion: boolean;
+  deskdiveToolsMounted: boolean | null;
 }
 
 export interface BgProcSummary {
