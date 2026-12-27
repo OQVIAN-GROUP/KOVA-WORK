@@ -45,3 +45,41 @@ test('PromptBar uses searchable grouped model picker and Context Box holds Engin
   assert.match(main, /homeEngineProviderId/);
   assert.match(main, /homeRunMode/);
 });
+
+test('Status panel wires the Waves 5-11 runtime, QA, and checkpoint controls', () => {
+  const statusPanel = readFileSync(join(root, 'src/KovaStatusPanel.tsx'), 'utf8');
+  const runtimeIpc = readFileSync(join(root, 'src/engineRuntimeIpc.ts'), 'utf8');
+  const restoreDialog = readFileSync(join(root, 'src/CheckpointRestoreDialog.tsx'), 'utf8');
+  const checkpoints = readFileSync(join(root, 'src/screens/Checkpoints.tsx'), 'utf8');
+
+  for (const label of [
+    'OS sandbox',
+    'Reset breakers',
+    'Stop bg',
+    'Evict MCP',
+    'Prune cps',
+    'Stop all',
+    'Doctor',
+    'Clear memories',
+  ]) {
+    assert.match(statusPanel, new RegExp(label), `missing Status panel control: ${label}`);
+  }
+
+  for (const command of [
+    'harness_breaker_reset_all',
+    'engine_bg_stop_all',
+    'extensions_mcp_pool_evict',
+    'checkpoint_prune',
+    'engine_cancel_all',
+    'engine_doctor_report',
+    'engine_memory_clear',
+  ]) {
+    assert.match(runtimeIpc, new RegExp(`'${command}'`), `missing runtime IPC command: ${command}`);
+  }
+
+  assert.match(statusPanel, /getEngineDoctorReport/);
+  assert.match(statusPanel, /formatSandboxLabel/);
+  assert.match(statusPanel, /clearMemories\(workspace\)/);
+  assert.match(restoreDialog, /previewCheckpointRestore/);
+  assert.match(checkpoints, /CheckpointRestoreDialog/);
+});
