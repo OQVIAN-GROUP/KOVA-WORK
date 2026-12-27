@@ -2441,3 +2441,371 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 }
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeSymbol {
+    pub file: String,
+    pub line: usize,
+    pub kind: String,
+    pub name: String,
+    pub signature: String,
+}
+
+fn first_ident(s: &str) -> Option<String> {
+    let name: String = s
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    if name.is_empty() { None } else { Some(name) }
+}
+
+fn parse_symbol_line(ext: &str, line: &str) -> Option<(&'static str, String)> {
+    let t = line.trim();
+    match ext {
+        "rs" => {
+            let s = t
+                .strip_prefix("pub(crate) ")
+                .or_else(|| t.strip_prefix("pub(super) "))
+                .or_else(|| t.strip_prefix("pub "))
+                .unwrap_or(t);
+            let s = s.strip_prefix("async ").unwrap_or(s);
+            for (prefix, kind) in [
+                ("fn ", "fn"),
+                ("struct ", "struct"),
+                ("enum ", "enum"),
+                ("trait ", "trait"),
+                ("impl ", "impl"),
+            ] {
+                if let Some(rest) = s.strip_prefix(prefix) {
+                    return first_ident(rest).map(|n| (kind, n));
+                }
+            }
+            None
+        }
+        "ts" | "tsx" | "js" | "jsx" => {
+            let s = t
+                .strip_prefix("export default ")
+                .or_else(|| t.strip_prefix("export "))
+                .unwrap_or(t);
+            let s = s.strip_prefix("async ").unwrap_or(s);
+            for (prefix, kind) in [
+                ("function ", "function"),
+                ("class ", "class"),
+                ("interface ", "interface"),
+                ("type ", "type"),
+                ("const ", "const"),
+            ] {
+                if let Some(rest) = s.strip_prefix(prefix) {
+                    return first_ident(rest).map(|n| (kind, n));
+                }
+            }
+            None
+        }
+        "py" => {
+            let s = t.strip_prefix("async ").unwrap_or(t);
+            for (prefix, kind) in [("def ", "def"), ("class ", "class")] {
+                if let Some(rest) = s.strip_prefix(prefix) {
+                    return first_ident(rest).map(|n| (kind, n));
+                }
+            }
+            None
+        }
+        "go" => {
+            for (prefix, kind) in [("func ", "func"), ("type ", "type")] {
+                if let Some(rest) = t.strip_prefix(prefix) {
+                    return first_ident(rest).map(|n| (kind, n));
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn collect_symbol_files(dir: &Path, out: &mut Vec<PathBuf>, cap: usize) {
+    if out.len() >= cap {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if out.len() >= cap {
+            return;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if path.is_dir() {
+            if matches!(
+                name.as_str(),
+                ".git" | "node_modules" | "target" | "dist" | "out" | ".ox-worktrees" | "build" | "__pycache__" | ".venv"
+            ) {
+                continue;
+            }
+            collect_symbol_files(&path, out, cap);
+        } else if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            if matches!(ext, "rs" | "ts" | "tsx" | "js" | "jsx" | "py" | "go") {
+                if let Ok(meta) = entry.metadata() {
+                    if meta.len() <= 256 * 1024 {
+                        out.push(path);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn index_repo_symbols(
+    repo_root: &Path,
+    query: Option<&str>,
+    file_filter: Option<&str>,
+    limit: usize,
+) -> Result<Vec<CodeSymbol>, String> {
+    if !repo_root.is_dir() {
+        return Err("Working directory does not exist".into());
+    }
+    let q = query.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let ff = file_filter.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let mut files = Vec::new();
+    collect_symbol_files(repo_root, &mut files, 600);
+    let mut symbols = Vec::new();
+    for path in files {
+        let rel = path
+            .strip_prefix(repo_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if let Some(ref f) = ff {
+            if !rel.to_ascii_lowercase().contains(f) {
+                continue;
+            }
+        }
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        for (idx, line) in content.lines().enumerate() {
+            if let Some((kind, name)) = parse_symbol_line(ext, line) {
+                let sig = line.trim().chars().take(160).collect::<String>();
+                if let Some(ref needle) = q {
+                    let nl = name.to_ascii_lowercase();
+                    let sl = sig.to_ascii_lowercase();
+                    if !nl.contains(needle) && !sl.contains(needle) {
+                        continue;
+                    }
+                }
+                symbols.push(CodeSymbol {
+                    file: rel.clone(),
+                    line: idx + 1,
+                    kind: kind.to_string(),
+                    name,
+                    signature: sig,
+                });
+            }
+        }
+    }
+    symbols.sort_by(|a, b| {
+        if let Some(ref needle) = q {
+            let rank = |s: &CodeSymbol| -> u8 {
+                let nl = s.name.to_ascii_lowercase();
+                if nl == *needle {
+                    0
+                } else if nl.starts_with(needle) {
+                    1
+                } else {
+                    2
+                }
+            };
+            rank(a).cmp(&rank(b))
+        } else {
+            std::cmp::Ordering::Equal
+        }
+        .then_with(|| a.file.cmp(&b.file))
+        .then_with(|| a.line.cmp(&b.line))
+    });
+    symbols.truncate(limit.clamp(1, 200));
+    Ok(symbols)
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RankedCodeHit {
+    pub file: String,
+    pub score: f64,
+    pub line: usize,
+    pub snippet: String,
+    pub matched_terms: Vec<String>,
+}
+
+pub(crate) fn tokenize_code_terms(text: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if ch.is_ascii_uppercase() && prev_lower && !cur.is_empty() {
+                if cur.len() >= 2 {
+                    terms.push(cur.to_ascii_lowercase());
+                }
+                cur.clear();
+            }
+            cur.push(ch);
+            prev_lower = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+        } else {
+            if cur.len() >= 2 {
+                terms.push(cur.to_ascii_lowercase());
+            }
+            cur.clear();
+            prev_lower = false;
+        }
+    }
+    if cur.len() >= 2 {
+        terms.push(cur.to_ascii_lowercase());
+    }
+    terms
+}
+
+pub fn search_codebase_bm25(
+    repo_root: &Path,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<RankedCodeHit>, String> {
+    if !repo_root.is_dir() {
+        return Err("Working directory does not exist".into());
+    }
+    let q_terms: Vec<String> = {
+        let mut seen = std::collections::HashSet::new();
+        tokenize_code_terms(query)
+            .into_iter()
+            .filter(|t| seen.insert(t.clone()))
+            .collect()
+    };
+    if q_terms.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut files = Vec::new();
+    collect_symbol_files(repo_root, &mut files, 600);
+    struct Doc {
+        rel: String,
+        content: String,
+        len: usize,
+        tf: std::collections::HashMap<String, usize>,
+    }
+    let mut docs = Vec::new();
+    let mut df: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for path in files {
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let tokens = tokenize_code_terms(&content);
+        if tokens.is_empty() {
+            continue;
+        }
+        let mut tf: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for tok in &tokens {
+            *tf.entry(tok.clone()).or_insert(0) += 1;
+        }
+        for qt in &q_terms {
+            if tf.contains_key(qt) {
+                *df.entry(qt.clone()).or_insert(0) += 1;
+            }
+        }
+        let rel = path
+            .strip_prefix(repo_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        docs.push(Doc {
+            rel,
+            content,
+            len: tokens.len(),
+            tf,
+        });
+    }
+    let n = docs.len() as f64;
+    if n == 0.0 {
+        return Ok(Vec::new());
+    }
+    let avgdl = (docs.iter().map(|d| d.len).sum::<usize>() as f64 / n).max(1.0);
+    let k1 = 1.2_f64;
+    let b = 0.75_f64;
+
+    let mut hits = Vec::new();
+    for doc in docs {
+        let mut score = 0.0_f64;
+        let mut matched_terms = Vec::new();
+        for qt in &q_terms {
+            let Some(&tf_val) = doc.tf.get(qt) else {
+                continue;
+            };
+            let df_val = *df.get(qt).unwrap_or(&0) as f64;
+            let idf = ((n - df_val + 0.5) / (df_val + 0.5) + 1.0).ln();
+            let tf_f = tf_val as f64;
+            let denom = tf_f + k1 * (1.0 - b + b * (doc.len as f64 / avgdl));
+            score += idf * ((tf_f * (k1 + 1.0)) / denom);
+            matched_terms.push(qt.clone());
+        }
+        if score <= 0.0 {
+            continue;
+        }
+        let mut best_line = 1usize;
+        let mut best_count = 0usize;
+        let mut best_snippet = String::new();
+        for (idx, line) in doc.content.lines().enumerate() {
+            let lt = tokenize_code_terms(line);
+            let cnt = q_terms.iter().filter(|qt| lt.contains(qt)).count();
+            if cnt > best_count {
+                best_count = cnt;
+                best_line = idx + 1;
+                best_snippet = line.trim().chars().take(160).collect();
+            }
+        }
+        hits.push(RankedCodeHit {
+            file: doc.rel,
+            score,
+            line: best_line,
+            snippet: best_snippet,
+            matched_terms,
+        });
+    }
+    hits.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.file.cmp(&b.file))
+    });
+    hits.truncate(limit.clamp(1, 50));
+    Ok(hits)
+}
+
+#[cfg(test)]
+mod bm25_tests {
+    use super::*;
+
+    #[test]
+    fn search_codebase_bm25_ranks_camel_and_snake_case_hits() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova_bm25_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("auth.ts"),
+            "export function verifyAuthToken(token: string) { return token.length > 0; }\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("other.rs"),
+            "pub fn render_button() { println!(\"ok\"); }\n",
+        )
+        .unwrap();
+        let hits = search_codebase_bm25(&dir, "verify_auth token", 5).unwrap();
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].file, "auth.ts");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

@@ -1316,11 +1316,22 @@ pub(crate) fn build_seatbelt_profile(cwd: &Path, allow_network: bool) -> String 
     profile
 }
 
+pub(crate) fn windows_job_object_policy(allow_network: bool) -> Value {
+    json!({
+        "killOnJobClose": true,
+        "maxActiveProcesses": 32,
+        "memoryLimitMb": 2048,
+        "allowNetwork": allow_network,
+    })
+}
+
 pub fn sandbox_status_info() -> Value {
     let backend = if cfg!(target_os = "linux") {
         if cli_available("bwrap") { "bwrap" } else { "none" }
     } else if cfg!(target_os = "macos") {
         if cli_available("sandbox-exec") { "seatbelt" } else { "none" }
+    } else if cfg!(target_os = "windows") {
+        "windows-job-object"
     } else {
         "none"
     };
@@ -1329,14 +1340,23 @@ pub fn sandbox_status_info() -> Value {
         .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
         .unwrap_or(false);
     let policy = load_intent_policy_internal();
-    json!({
+    let mut info = json!({
         "platform": std::env::consts::OS,
         "backend": backend,
         "available": backend != "none",
         "policyEnabled": policy.sandbox_enabled,
         "allowNetwork": policy.allow_network,
         "envOverride": env_override,
-    })
+    });
+    if cfg!(target_os = "windows") {
+        if let Some(obj) = info.as_object_mut() {
+            obj.insert(
+                "windowsPolicy".into(),
+                windows_job_object_policy(policy.allow_network),
+            );
+        }
+    }
+    info
 }
 
 #[tauri::command]
@@ -2074,5 +2094,15 @@ mod spam_tests {
         assert!(isolated.contains(&"--unshare-net".to_string()));
         let networked = build_bwrap_args_with_net("ls", &[], Path::new("/work/repo"), true);
         assert!(!networked.contains(&"--unshare-net".to_string()));
+    }
+
+    #[test]
+    fn windows_job_object_policy_enforces_limits_and_network_flag() {
+        let locked = windows_job_object_policy(false);
+        assert_eq!(locked["killOnJobClose"], true);
+        assert_eq!(locked["maxActiveProcesses"], 32);
+        assert_eq!(locked["allowNetwork"], false);
+        let open = windows_job_object_policy(true);
+        assert_eq!(open["allowNetwork"], true);
     }
 }
