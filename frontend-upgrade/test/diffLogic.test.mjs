@@ -132,3 +132,13 @@ test('resolveDiffFile returns null for missing or ambiguous paths', () => {
   assert.equal(resolveDiffFile(null, files), null);
   assert.equal(resolveDiffFile('src/a.ts', []), null);
 });
+
+test('parseDiffFiles decodes Git UTF-8 octal paths', () => {
+  const diff = String.raw`diff --git "a/caf\303\251.ts" "b/caf\303\251.ts"
+--- "a/caf\303\251.ts"
++++ "b/caf\303\251.ts"
+@@ -1 +1 @@
+-old
++new`;
+  assert.equal(parseDiffFiles(diff)[0].file, 'café.ts');
+});
