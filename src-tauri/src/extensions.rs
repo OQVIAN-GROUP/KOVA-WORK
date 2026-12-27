@@ -16,11 +16,13 @@ use crate::secrets::read_secret_internal;
 use crate::util::{hive_root, no_window, read_json_capped, write_json_atomic, PrivateTempBody};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::{ChildStdout, Command, Stdio};
-use std::sync::{mpsc, Mutex};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::State;
@@ -997,6 +999,150 @@ fn is_transient_mcp_error(err: &str) -> bool {
         .any(|p| l.contains(p))
 }
 
+const MAX_WARM_MCP_SESSIONS: usize = 8;
+const WARM_MCP_IDLE_TTL: Duration = Duration::from_secs(180);
+
+struct WarmStdioSession {
+    fingerprint: String,
+    child: Child,
+    stdin: ChildStdin,
+    rx: mpsc::Receiver<String>,
+    next_id: i64,
+    last_used: Instant,
+}
+
+static WARM_STDIO_POOL: OnceLock<Mutex<HashMap<String, WarmStdioSession>>> = OnceLock::new();
+
+fn warm_stdio_pool() -> &'static Mutex<HashMap<String, WarmStdioSession>> {
+    WARM_STDIO_POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn warm_session_fingerprint(cmd: &str, args: &[String], secret: Option<&str>) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(cmd.as_bytes());
+    hasher.update([0]);
+    for a in args {
+        hasher.update(a.as_bytes());
+        hasher.update([0]);
+    }
+    if let Some(s) = secret {
+        hasher.update([1]);
+        hasher.update(s.as_bytes());
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn evict_warm_session(mut sess: WarmStdioSession) {
+    drop(sess.stdin);
+    crate::governor::kill_process_tree(&mut sess.child);
+}
+
+fn prune_warm_sessions(pool: &mut HashMap<String, WarmStdioSession>) {
+    let stale: Vec<String> = pool
+        .iter_mut()
+        .filter_map(|(id, sess)| {
+            let expired = sess.last_used.elapsed() > WARM_MCP_IDLE_TTL;
+            let exited = !matches!(sess.child.try_wait(), Ok(None));
+            if expired || exited {
+                Some(id.clone())
+            } else {
+                None
+            }
+        })
+        .collect();
+    for id in stale {
+        if let Some(sess) = pool.remove(&id) {
+            evict_warm_session(sess);
+        }
+    }
+    while pool.len() >= MAX_WARM_MCP_SESSIONS {
+        let oldest = pool
+            .iter()
+            .min_by_key(|(_, s)| s.last_used)
+            .map(|(id, _)| id.clone());
+        let Some(id) = oldest else { break };
+        if let Some(sess) = pool.remove(&id) {
+            evict_warm_session(sess);
+        }
+    }
+}
+
+pub(crate) fn close_warm_mcp_session(server_id: &str) {
+    if let Ok(mut pool) = warm_stdio_pool().lock() {
+        if let Some(sess) = pool.remove(server_id) {
+            evict_warm_session(sess);
+        }
+    }
+}
+
+fn spawn_warm_stdio_session(
+    cmd: &str,
+    args: &[String],
+    sid: &str,
+    tname: &str,
+    secret: Option<&str>,
+    fingerprint: String,
+) -> Result<WarmStdioSession, String> {
+    let mut command = no_window(Command::new(cmd));
+    command
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(s) = secret {
+        command.env("KOVA_MCP_SECRET", s);
+    }
+    crate::governor::configure_process_group(&mut command);
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("Failed spawning MCP server '{cmd}': {e}"))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Failed opening MCP stdin".to_string())?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Failed opening MCP stdout".to_string())?;
+    let init_req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": { "name": "kova-agent", "version": env!("CARGO_PKG_VERSION") }
+        }
+    });
+    let rx = spawn_capped_stdio_reader(stdout);
+    let deadline = Instant::now() + PROBE_TIMEOUT;
+    if writeln!(stdin, "{init_req}").is_err()
+        || stdin.flush().is_err()
+        || wait_mcp_response(&rx, 1, deadline).is_none()
+    {
+        drop(stdin);
+        crate::governor::kill_process_tree(&mut child);
+        return Err(format!("MCP server '{sid}' timed out calling '{tname}'"));
+    }
+    let _ = writeln!(
+        stdin,
+        "{}",
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })
+    );
+    Ok(WarmStdioSession {
+        fingerprint,
+        child,
+        stdin,
+        rx,
+        next_id: 2,
+        last_used: Instant::now(),
+    })
+}
+
 fn call_mcp_once(
     server: &McpServer,
     sid: &str,
@@ -1009,55 +1155,59 @@ fn call_mcp_once(
         McpTransport::Stdio => {
             let cmd = validate_mcp_command(server.command.as_deref().unwrap_or(""))?;
             let args = validate_mcp_args(server.args.clone())?;
-            let mut command = no_window(Command::new(&cmd));
-            command
-                .args(&args)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-            if let Some(ref s) = secret {
-                command.env("KOVA_MCP_SECRET", s);
-            }
-            crate::governor::configure_process_group(&mut command);
-            let mut child = command
-                .spawn()
-                .map_err(|e| format!("Failed spawning MCP server '{cmd}': {e}"))?;
-            let mut stdin = child
-                .stdin
-                .take()
-                .ok_or_else(|| "Failed opening MCP stdin".to_string())?;
-            let stdout = child
-                .stdout
-                .take()
-                .ok_or_else(|| "Failed opening MCP stdout".to_string())?;
-            let init_req = json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": "2024-11-05",
-                    "capabilities": {},
-                    "clientInfo": { "name": "kova-agent", "version": env!("CARGO_PKG_VERSION") }
+            let fp = warm_session_fingerprint(&cmd, &args, secret.as_deref());
+            let mut cached: Option<WarmStdioSession> = None;
+            if let Ok(mut pool) = warm_stdio_pool().lock() {
+                prune_warm_sessions(&mut pool);
+                if let Some(sess) = pool.remove(sid) {
+                    if sess.fingerprint == fp {
+                        cached = Some(sess);
+                    } else {
+                        evict_warm_session(sess);
+                    }
                 }
-            });
-            let rx = spawn_capped_stdio_reader(stdout);
-            let _ = writeln!(stdin, "{init_req}");
-            let _ = stdin.flush();
-            let deadline = Instant::now() + PROBE_TIMEOUT;
-            let _ = wait_mcp_response(&rx, 1, deadline);
-            let _ = writeln!(stdin, "{}", json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+            }
+            let mut sess = match cached {
+                Some(mut s) => {
+                    if matches!(s.child.try_wait(), Ok(None)) {
+                        s
+                    } else {
+                        evict_warm_session(s);
+                        spawn_warm_stdio_session(&cmd, &args, sid, tname, secret.as_deref(), fp)?
+                    }
+                }
+                None => spawn_warm_stdio_session(&cmd, &args, sid, tname, secret.as_deref(), fp)?,
+            };
+
+            let req_id = sess.next_id;
+            sess.next_id += 1;
             let call_req = json!({
                 "jsonrpc": "2.0",
-                "id": 2,
+                "id": req_id,
                 "method": "tools/call",
                 "params": { "name": tname, "arguments": arguments }
             });
-            let _ = writeln!(stdin, "{call_req}");
-            let _ = stdin.flush();
-            let matched = wait_mcp_response(&rx, 2, deadline);
-            drop(stdin);
-            crate::governor::kill_process_tree(&mut child);
-            let val = matched.ok_or_else(|| format!("MCP server '{sid}' timed out calling '{tname}'"))?;
+            let deadline = Instant::now() + PROBE_TIMEOUT;
+            if writeln!(sess.stdin, "{call_req}").is_err() || sess.stdin.flush().is_err() {
+                evict_warm_session(sess);
+                return Err(format!("MCP server '{sid}' timed out calling '{tname}'"));
+            }
+            let matched = wait_mcp_response(&sess.rx, req_id, deadline);
+            let Some(val) = matched else {
+                evict_warm_session(sess);
+                return Err(format!("MCP server '{sid}' timed out calling '{tname}'"));
+            };
+            if matches!(sess.child.try_wait(), Ok(None)) {
+                sess.last_used = Instant::now();
+                if let Ok(mut pool) = warm_stdio_pool().lock() {
+                    prune_warm_sessions(&mut pool);
+                    pool.insert(sid.to_string(), sess);
+                } else {
+                    evict_warm_session(sess);
+                }
+            } else {
+                evict_warm_session(sess);
+            }
             format_mcp_call_result(&val)?
         }
         McpTransport::Https => {
@@ -1305,6 +1455,9 @@ pub fn mcp_server_set_enabled(
     server.enabled = enabled;
     let updated = server.clone();
     write_store_at(&path, &store)?;
+    if !enabled {
+        close_warm_mcp_session(&id);
+    }
     Ok(updated)
 }
 
@@ -1322,6 +1475,7 @@ pub fn mcp_server_remove(
     let removed = store.servers.len() != before;
     if removed {
         write_store_at(&path, &store)?;
+        close_warm_mcp_session(&id);
     }
     Ok(RemoveResult { removed })
 }
@@ -2249,6 +2403,53 @@ rl.on("line", (line) => {
         assert!(err.contains("Method not found"), "got: {err}");
         assert_eq!(fs::read_to_string(&count_file).unwrap().trim(), "1");
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn stdio_mcp_reuses_warm_session_across_consecutive_calls() {
+        let base = std::env::temp_dir().join(format!("kova-mcp-warm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let script = base.join("warm-mcp.mjs");
+        let count_file = base.join("spawns.txt");
+        let js = r#"
+import fs from "node:fs";
+import readline from "node:readline";
+const [countFile] = process.argv.slice(2);
+const prev = fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, "utf8")) || 0 : 0;
+fs.writeFileSync(countFile, String(prev + 1));
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.id === 1) {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2024-11-05", capabilities: {} } }) + "\n");
+  } else if (typeof msg.id === "number") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "call-" + msg.id }] } }) + "\n");
+  }
+});
+"#;
+        fs::write(&script, js).unwrap();
+        let server = McpServer {
+            id: "mock_warm".into(),
+            name: "Mock Warm".into(),
+            transport: McpTransport::Stdio,
+            command: Some("node".into()),
+            args: vec![
+                script.to_string_lossy().to_string(),
+                count_file.to_string_lossy().to_string(),
+            ],
+            url: None,
+            secret_name: None,
+            enabled: true,
+        };
+        let r1 = call_mcp_with_retry(&server, "mock_warm", "ping", &json!({}), None).unwrap();
+        let r2 = call_mcp_with_retry(&server, "mock_warm", "ping", &json!({}), None).unwrap();
+        assert_eq!(r1, "call-2");
+        assert_eq!(r2, "call-3");
+        assert_eq!(fs::read_to_string(&count_file).unwrap().trim(), "1");
+        close_warm_mcp_session("mock_warm");
         let _ = fs::remove_dir_all(&base);
     }
 }
