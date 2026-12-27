@@ -90,6 +90,27 @@ pub struct HarnessSettings {
     pub worktree_non_force_default: bool,
 }
 
+#[allow(dead_code)]
+pub(crate) fn clamp_settings_ranges(settings: &mut AppSettings) -> Vec<String> {
+    let mut adjusted = Vec::new();
+    let turns = settings.harness.max_turns.clamp(1, MAX_TURNS_LIMIT);
+    if turns != settings.harness.max_turns {
+        settings.harness.max_turns = turns;
+        adjusted.push("harness.maxTurns".into());
+    }
+    let minutes = settings.harness.max_minutes.clamp(1, MAX_MINUTES_LIMIT);
+    if minutes != settings.harness.max_minutes {
+        settings.harness.max_minutes = minutes;
+        adjusted.push("harness.maxMinutes".into());
+    }
+    let cost = settings.harness.max_cost_usd.clamp(0.01, MAX_COST_USD_LIMIT);
+    if (cost - settings.harness.max_cost_usd).abs() > f64::EPSILON {
+        settings.harness.max_cost_usd = cost;
+        adjusted.push("harness.maxCostUsd".into());
+    }
+    adjusted
+}
+
 impl Default for HarnessSettings {
     fn default() -> Self {
         Self {

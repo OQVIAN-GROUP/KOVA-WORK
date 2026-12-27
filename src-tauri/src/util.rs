@@ -307,6 +307,23 @@ pub async fn run_blocking<T: Send + 'static>(
         .map_err(|e| format!("Background task failed: {e}"))?
 }
 
+#[allow(dead_code)]
+pub(crate) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Failed creating parent dir {}: {e}", parent.display()))?;
+        }
+    }
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    fs::write(&tmp, bytes)
+        .map_err(|e| format!("Failed writing temp file {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("Failed renaming temp file to {}: {e}", path.display())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -154,6 +154,44 @@ pub fn fs_write_text(path: String, content: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+#[allow(dead_code)]
+pub(crate) fn stat_trusted_paths(paths: &[String], trusted: &[String]) -> Vec<(String, StatInfo)> {
+    paths
+        .iter()
+        .map(|raw| {
+            let info = match validate_path(raw)
+                .and_then(|p| path_within_trusted_roots(&p, trusted, false))
+            {
+                Ok(resolved) => match fs::metadata(&resolved) {
+                    Ok(m) => StatInfo {
+                        path: resolved.to_string_lossy().to_string(),
+                        exists: true,
+                        is_dir: m.is_dir(),
+                        is_file: m.is_file(),
+                        size: m.len(),
+                    },
+                    Err(_) => StatInfo {
+                        path: raw.clone(),
+                        exists: false,
+                        is_dir: false,
+                        is_file: false,
+                        size: 0,
+                    },
+                },
+                Err(_) => StatInfo {
+                    path: raw.clone(),
+                    exists: false,
+                    is_dir: false,
+                    is_file: false,
+                    size: 0,
+                },
+            };
+            (raw.clone(), info)
+        })
+        .collect()
+}
+
+#[tauri::command]
 pub fn fs_stat(path: String) -> StatInfo {
     let Ok(expanded) = validate_path(&path) else {
         return StatInfo {

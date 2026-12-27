@@ -4970,7 +4970,8 @@ pub(crate) fn execute_tool_with_runtime(
 }
 
 /// Parses tool-call JSON arguments, with a safe narrow fallback that strips
-/// markdown code fences, stray surrounding prose, and trailing commas outside strings.
+/// stray ASCII control chars, markdown code fences, prose, trailing commas,
+/// and Python-style booleans/None outside normal valid JSON.
 fn parse_tool_args_json(raw: &str) -> Result<Value, String> {
     if let Ok(v) = serde_json::from_str::<Value>(raw) {
         return Ok(v);
@@ -4979,7 +4980,11 @@ fn parse_tool_args_json(raw: &str) -> Result<Value, String> {
         .err()
         .map(|e| e.to_string())
         .unwrap_or_else(|| "invalid JSON".into());
-    let trimmed = raw.trim();
+    let cleaned_ctrl: String = raw
+        .chars()
+        .filter(|&c| c >= ' ' || matches!(c, '\t' | '\n' | '\r'))
+        .collect();
+    let trimmed = cleaned_ctrl.trim();
     let unfenced = trimmed
         .strip_prefix("```json")
         .or_else(|| trimmed.strip_prefix("```"))
@@ -4994,17 +4999,55 @@ fn parse_tool_args_json(raw: &str) -> Result<Value, String> {
     if let Ok(v) = serde_json::from_str::<Value>(&repaired) {
         return Ok(v);
     }
-    if repaired.starts_with('{') {
-        let open = repaired.chars().filter(|&c| c == '{').count();
-        let close = repaired.chars().filter(|&c| c == '}').count();
+    let py_norm = repaired
+        .replace(": True", ": true")
+        .replace(": False", ": false")
+        .replace(": None", ": null");
+    if let Ok(v) = serde_json::from_str::<Value>(&py_norm) {
+        return Ok(v);
+    }
+    if py_norm.starts_with('{') {
+        let open = py_norm.chars().filter(|&c| c == '{').count();
+        let close = py_norm.chars().filter(|&c| c == '}').count();
         if open == close + 1 {
-            let patched = format!("{repaired}}}");
+            let patched = format!("{py_norm}}}");
             if let Ok(v) = serde_json::from_str::<Value>(&patched) {
                 return Ok(v);
             }
         }
     }
     Err(first_err)
+}
+
+#[allow(dead_code)]
+pub(crate) fn compute_tokens_per_sec(output_tokens: u64, duration_ms: u64) -> Option<f64> {
+    if output_tokens == 0 || duration_ms == 0 {
+        return None;
+    }
+    let tps = (output_tokens as f64) / (duration_ms as f64 / 1000.0);
+    Some((tps * 10.0).round() / 10.0)
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_retry_after_ms(header_val: Option<&str>) -> Option<u64> {
+    let secs: u64 = header_val?.trim().parse().ok()?;
+    Some((secs.saturating_mul(1000)).clamp(1_000, 30_000))
+}
+
+#[allow(dead_code)]
+pub(crate) fn is_likely_binary_bytes(bytes: &[u8]) -> bool {
+    let sample = &bytes[..bytes.len().min(4096)];
+    if sample.is_empty() {
+        return false;
+    }
+    if sample.contains(&0) {
+        return true;
+    }
+    let ctrl = sample
+        .iter()
+        .filter(|&&b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r'))
+        .count();
+    ctrl * 10 > sample.len() * 3
 }
 
 pub(crate) fn extract_xml_tool_calls(text: &str) -> (String, Vec<ToolCall>) {
@@ -14543,5 +14586,23 @@ mod tests {
         let (_, calls) = extract_xml_tool_calls(raw);
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].name, "run_command");
+    }
+
+    #[test]
+    fn engine_batch1_helpers_work() {
+        assert_eq!(compute_tokens_per_sec(0, 1000), None);
+        assert_eq!(compute_tokens_per_sec(100, 0), None);
+        assert_eq!(compute_tokens_per_sec(150, 2000), Some(75.0));
+        assert_eq!(parse_retry_after_ms(Some("5")), Some(5_000));
+        assert_eq!(parse_retry_after_ms(Some("999")), Some(30_000));
+        assert_eq!(parse_retry_after_ms(Some("bad")), None);
+        assert!(is_likely_binary_bytes(b"abc\0def"));
+        assert!(!is_likely_binary_bytes(b"hello\nworld\t!\n"));
+        let py = parse_tool_args_json("{\"dryRun\": True, \"ok\": False, \"note\": None}").unwrap();
+        assert_eq!(py["dryRun"], json!(true));
+        assert_eq!(py["ok"], json!(false));
+        assert!(py["note"].is_null());
+        let ctrl = parse_tool_args_json("{\"path\":\"a.rs\"\x07}").unwrap();
+        assert_eq!(ctrl["path"], json!("a.rs"));
     }
 }

@@ -95,6 +95,40 @@ fn parse_compiler_errors(raw: &str) -> Vec<StructuredError> {
                 line: ln,
                 message: msg,
             });
+            continue;
+        }
+        // Python traceback: File "path.py", line 42, in func
+        if let Some(rest) = t.strip_prefix("File \"") {
+            if let Some(q) = rest.find("\", line ") {
+                let file = rest[..q].to_string();
+                let ln_part = &rest[q + "\", line ".len()..];
+                let ln = ln_part
+                    .split(|c: char| !c.is_ascii_digit())
+                    .next()
+                    .and_then(|s| s.parse().ok());
+                out.push(StructuredError {
+                    file,
+                    line: ln,
+                    message: "python traceback".to_string(),
+                });
+                continue;
+            }
+        }
+        // Go compiler: path.go:12:4: undefined: foo
+        if let Some(go_idx) = t.find(".go:") {
+            let file = t[..go_idx + 3].to_string();
+            let rest = &t[go_idx + 4..];
+            let mut parts = rest.splitn(3, ':');
+            let ln = parts.next().and_then(|s| s.parse().ok());
+            let _col = parts.next();
+            let msg = parts.next().unwrap_or("go compiler error").trim().to_string();
+            if ln.is_some() {
+                out.push(StructuredError {
+                    file,
+                    line: ln,
+                    message: msg,
+                });
+            }
         }
         if out.len() >= 25 {
             break;
@@ -781,6 +815,57 @@ pub struct FileLease {
     pub claimed_at: u64,
 }
 
+#[allow(dead_code)]
+pub(crate) fn prune_expired_leases(
+    leases: Vec<FileLease>,
+    now_ms: u64,
+    ttl_ms: u64,
+) -> Vec<FileLease> {
+    leases
+        .into_iter()
+        .filter(|l| now_ms.saturating_sub(l.claimed_at) <= ttl_ms)
+        .collect()
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct WorktreeHealth {
+    pub modified: usize,
+    pub staged: usize,
+    pub untracked: usize,
+    pub clean: bool,
+}
+
+#[allow(dead_code)]
+pub(crate) fn parse_worktree_porcelain_health(porcelain: &str) -> WorktreeHealth {
+    let mut modified = 0usize;
+    let mut staged = 0usize;
+    let mut untracked = 0usize;
+    for line in porcelain.lines() {
+        let bytes = line.as_bytes();
+        if bytes.len() < 2 {
+            continue;
+        }
+        if bytes[0] == b'?' && bytes[1] == b'?' {
+            untracked += 1;
+            continue;
+        }
+        if bytes[0] != b' ' {
+            staged += 1;
+        }
+        if bytes[1] != b' ' {
+            modified += 1;
+        }
+    }
+    WorktreeHealth {
+        modified,
+        staged,
+        untracked,
+        clean: modified == 0 && staged == 0 && untracked == 0,
+    }
+}
+
 fn read_file_leases() -> Result<Vec<FileLease>, String> {
     let path = hive_root()?.join("leases.json");
     let val = read_json_value(&path, json!({ "leases": [] }))?;
@@ -1436,5 +1521,50 @@ src/other.ts:9:2 - error TS2304: Cannot find name 'bar'.";
 
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn harness_batch2_helpers_work() {
+        let errs = parse_compiler_errors(
+            "File \"app/main.py\", line 42, in run\nsrc/server.go:19:7: undefined: handler",
+        );
+        assert_eq!(errs.len(), 2);
+        assert_eq!(errs[0].file, "app/main.py");
+        assert_eq!(errs[0].line, Some(42));
+        assert_eq!(errs[1].file, "src/server.go");
+        assert_eq!(errs[1].line, Some(19));
+
+        let leases = vec![
+            FileLease {
+                task_id: "old".into(),
+                agent_id: "a".into(),
+                patterns: vec!["src/**".into()],
+                claimed_at: 1_000,
+            },
+            FileLease {
+                task_id: "fresh".into(),
+                agent_id: "b".into(),
+                patterns: vec!["docs/**".into()],
+                claimed_at: 9_500,
+            },
+        ];
+        let kept = prune_expired_leases(leases, 10_000, 2_000);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].task_id, "fresh");
+
+        assert!(patterns_overlap("./src/**", "src/a/b.rs"));
+        assert!(harness_check_loop(vec![
+            "a".into(),
+            "b".into(),
+            "a".into(),
+            "b".into(),
+        ])
+        .thrashing);
+
+        let health = parse_worktree_porcelain_health("M  src/a.rs\n M src/b.rs\n?? tmp.txt\n");
+        assert_eq!(health.staged, 1);
+        assert_eq!(health.modified, 1);
+        assert_eq!(health.untracked, 1);
+        assert!(!health.clean);
     }
 }

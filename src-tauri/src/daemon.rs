@@ -58,6 +58,8 @@ struct ExtBridge {
 static EXT_BRIDGE: OnceLock<(Mutex<ExtBridge>, Condvar)> = OnceLock::new();
 static EXT_JOB_SEQ: AtomicU64 = AtomicU64::new(1);
 
+static DAEMON_REQUESTS_TOTAL: AtomicU64 = AtomicU64::new(0);
+
 fn ext_bridge() -> &'static (Mutex<ExtBridge>, Condvar) {
     EXT_BRIDGE.get_or_init(|| (Mutex::new(ExtBridge::default()), Condvar::new()))
 }
@@ -565,6 +567,28 @@ fn handle_request(
     }
 
     let (path, params) = split_target(&target);
+    DAEMON_REQUESTS_TOTAL.fetch_add(1, Ordering::Relaxed);
+    if method == "GET" && path == "/metrics" {
+        if !authorize_header(&headers, token) {
+            send_json(
+                stream,
+                "401 Unauthorized",
+                &json!({ "error": "unauthorized" }).to_string(),
+            );
+            return;
+        }
+        send_json(
+            stream,
+            "200 OK",
+            &json!({
+                "ok": true,
+                "extensionConnected": extension_connected(),
+                "requestsTotal": DAEMON_REQUESTS_TOTAL.load(Ordering::Relaxed),
+            })
+            .to_string(),
+        );
+        return;
+    }
     if method == "GET" && path == "/health" {
         send_json(
             stream,

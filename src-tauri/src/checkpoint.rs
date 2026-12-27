@@ -428,6 +428,56 @@ pub async fn checkpoint_diff(id: String, repo_cwd: Option<String>) -> Result<Che
     crate::util::run_blocking(move || checkpoint_diff_blocking(id, repo_cwd)).await
 }
 
+#[allow(dead_code)]
+pub(crate) fn filter_checkpoints(
+    items: &[CheckpointInfo],
+    query: Option<&str>,
+    commit_prefix: Option<&str>,
+) -> Vec<CheckpointInfo> {
+    let q = query
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    let c = commit_prefix
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    items
+        .iter()
+        .filter(|cp| {
+            let match_q = match &q {
+                None => true,
+                Some(q) => {
+                    cp.id.to_ascii_lowercase().contains(q)
+                        || cp.label.to_ascii_lowercase().contains(q)
+                }
+            };
+            let match_c = match &c {
+                None => true,
+                Some(c) => cp.commit.to_ascii_lowercase().starts_with(c),
+            };
+            match_q && match_c
+        })
+        .cloned()
+        .collect()
+}
+
+#[allow(dead_code)]
+pub(crate) fn select_checkpoints_to_prune(
+    items: &[CheckpointInfo],
+    keep_count: usize,
+    protected_prefixes: &[&str],
+) -> Vec<String> {
+    items
+        .iter()
+        .skip(keep_count)
+        .filter(|cp| {
+            !protected_prefixes
+                .iter()
+                .any(|p| cp.label.starts_with(p))
+        })
+        .map(|cp| cp.id.clone())
+        .collect()
+}
+
 pub fn checkpoint_prune_blocking(
     keep_last: usize,
     repo_cwd: Option<String>,
@@ -1166,5 +1216,26 @@ mod tests {
         assert_eq!(preview["identical"], false);
         assert!(preview["fileCount"].as_u64().unwrap_or(0) >= 1);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn filter_and_select_checkpoints_to_prune_work() {
+        let mk = |id: &str, label: &str, commit: &str| CheckpointInfo {
+            id: id.into(),
+            commit: commit.into(),
+            label: label.into(),
+            created_at: 0,
+        };
+        let items = vec![
+            mk("cp-1", "latest-edit", "aaa111"),
+            mk("cp-2", "release-v1", "bbb222"),
+            mk("cp-3", "scratch-work", "ccc333"),
+        ];
+        assert_eq!(filter_checkpoints(&items, Some("release"), None).len(), 1);
+        assert_eq!(filter_checkpoints(&items, None, Some("ccc")).len(), 1);
+        assert_eq!(
+            select_checkpoints_to_prune(&items, 1, &["release-"]),
+            vec!["cp-3".to_string()]
+        );
     }
 }

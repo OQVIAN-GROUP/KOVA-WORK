@@ -140,6 +140,37 @@ fn dropped_event_count() -> u64 {
     bus().lock().map(|b| b.dropped_events).unwrap_or(0)
 }
 
+#[allow(dead_code)]
+pub(crate) fn snapshot_filtered(
+    severity: Option<&str>,
+    source: Option<&str>,
+    limit: usize,
+) -> Vec<HarnessEvent> {
+    let sev = severity.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let src = source.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
+    let g = match bus().lock() {
+        Ok(guard) => guard,
+        Err(_) => return Vec::new(),
+    };
+    g.buffer
+        .iter()
+        .rev()
+        .filter(|ev| {
+            let ok_sev = match &sev {
+                None => true,
+                Some(s) => ev.severity.to_ascii_lowercase() == *s,
+            };
+            let ok_src = match &src {
+                None => true,
+                Some(s) => ev.source.to_ascii_lowercase() == *s,
+            };
+            ok_sev && ok_src
+        })
+        .take(limit)
+        .cloned()
+        .collect()
+}
+
 fn snapshot_recent(limit: usize) -> Vec<HarnessEvent> {
     let Ok(b) = bus().lock() else {
         return Vec::new();

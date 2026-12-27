@@ -1520,6 +1520,36 @@ fn models_url_for_provider(provider_id: &str, base: &str) -> String {
     }
 }
 
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProviderCapabilities {
+    pub is_cli: bool,
+    pub is_local: bool,
+    pub supports_streaming: bool,
+    pub supports_tools: bool,
+    pub supports_reasoning_effort: bool,
+}
+
+#[allow(dead_code)]
+pub(crate) fn summarize_provider_capabilities(p: &ProviderConfig) -> ProviderCapabilities {
+    let is_cli = matches!(p.auth_method, AuthMethod::Subscription | AuthMethod::Oauth);
+    let is_local = p.auth_method == AuthMethod::Local;
+    let id = p.id.to_ascii_lowercase();
+    let supports_reasoning_effort = id.contains("openai")
+        || id.contains("anthropic")
+        || id.contains("gemini")
+        || id.contains("codex")
+        || id.contains("claude");
+    ProviderCapabilities {
+        is_cli,
+        is_local,
+        supports_streaming: true,
+        supports_tools: true,
+        supports_reasoning_effort,
+    }
+}
+
 fn entry_supports_generation(entry: &Value) -> bool {
     let Some(methods) = entry
         .get("supportedGenerationMethods")

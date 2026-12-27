@@ -264,6 +264,56 @@ fn subscription_event(
     (text, error)
 }
 
+fn subscription_event_usage(provider: &str, line: &str) -> Option<AgentRunUsage> {
+    let event = serde_json::from_str::<Value>(line).ok()?;
+    let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+    let u = match (provider, kind) {
+        ("codex-sub", "turn.completed") => event.get("usage")?,
+        ("claude-sub", "result") => event.get("usage")?,
+        ("gemini-sub", "result") => event.get("stats")?,
+        _ => return None,
+    };
+    let input_tokens = u
+        .get("input_tokens")
+        .or_else(|| u.get("input"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let output_tokens = u
+        .get("output_tokens")
+        .or_else(|| u.get("output"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if input_tokens == 0 && output_tokens == 0 {
+        return None;
+    }
+    let total_tokens = input_tokens.saturating_add(output_tokens);
+    Some(AgentRunUsage {
+        input_tokens,
+        output_tokens,
+        total_tokens,
+        cost_usd: None,
+    })
+}
+
+fn subscription_event_session(provider: &str, line: &str) -> Option<String> {
+    let event = serde_json::from_str::<Value>(line).ok()?;
+    let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+    let raw = match (provider, kind) {
+        ("codex-sub", "thread.started") => event.get("thread_id").and_then(Value::as_str),
+        ("claude-sub", "system") | ("claude-sub", "result") => {
+            event.get("session_id").and_then(Value::as_str)
+        }
+        ("gemini-sub", "init") => event.get("session_id").and_then(Value::as_str),
+        _ => None,
+    }?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
 fn valid_opencode_session(id: &str) -> bool {
     id.starts_with("ses_")
         && id.len() <= 96
@@ -1343,6 +1393,12 @@ fn start_cli_run(
                         if let Some(error) = error {
                             guard.error = Some(error.chars().take(1000).collect());
                         }
+                        if let Some(usage) = subscription_event_usage(&cli_provider, &line) {
+                            guard.usage = Some(usage);
+                        }
+                        if let Some(session) = subscription_event_session(&cli_provider, &line) {
+                            guard.cli_session = Some(session);
+                        }
                     }
                 }
                 return;
@@ -2311,5 +2367,42 @@ mod tests {
         append_text_capped(&mut buf, &four_mb);
         assert_eq!(buf.output.len(), 4 * 1024 * 1024);
         assert!(!buf.output.contains("output capped"));
+    }
+
+    #[test]
+    fn subscription_event_extracts_usage_and_session() {
+        let cu = subscription_event_usage(
+            "codex-sub",
+            r#"{"type":"turn.completed","usage":{"input_tokens":120,"output_tokens":45,"cached_input_tokens":30}}"#,
+        )
+        .unwrap();
+        assert_eq!(cu.input_tokens, 120);
+        assert_eq!(cu.output_tokens, 45);
+        assert_eq!(cu.total_tokens, 165);
+
+        assert_eq!(
+            subscription_event_session(
+                "codex-sub",
+                r#"{"type":"thread.started","thread_id":"thr_abc123"}"#,
+            )
+            .as_deref(),
+            Some("thr_abc123")
+        );
+        assert_eq!(
+            subscription_event_session(
+                "claude-sub",
+                r#"{"type":"result","session_id":"sess_xyz"}"#,
+            )
+            .as_deref(),
+            Some("sess_xyz")
+        );
+        assert_eq!(
+            subscription_event_session(
+                "gemini-sub",
+                r#"{"type":"init","session_id":"gem_1"}"#,
+            )
+            .as_deref(),
+            Some("gem_1")
+        );
     }
 }
