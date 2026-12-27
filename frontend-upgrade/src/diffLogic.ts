@@ -25,17 +25,13 @@ function unquoteGitPath(value: string): string {
   if (text.startsWith('"') && text.endsWith('"')) {
     text = text.slice(1, -1);
   }
-  text = text.replace(/\\([0-7]{1,3})/g, (_match, octal: string) =>
-    String.fromCharCode(Number.parseInt(octal, 8)));
-  return text
-    .replace(/\\t/g, '\t')
-    .replace(/\\r/g, '\r')
-    .replace(/\\n/g, '\n')
-    .replace(/\\b/g, '\b')
-    .replace(/\\f/g, '\f')
-    .replace(/\\v/g, '\v')
-    .replace(/\\\\/g, '\\')
-    .replace(/\\"/g, '"');
+  return text.replace(/(?:\\[0-7]{1,3})+|\\[\\"trnbfv]/g, escape => {
+    if (/^\\[0-7]/.test(escape)) {
+      const bytes = [...escape.matchAll(/\\([0-7]{1,3})/g)].map(match => Number.parseInt(match[1], 8));
+      return new TextDecoder().decode(Uint8Array.from(bytes));
+    }
+    return ({ '\\\\': '\\', '\\"': '"', '\\t': '\t', '\\r': '\r', '\\n': '\n', '\\b': '\b', '\\f': '\f', '\\v': '\v' } as Record<string, string>)[escape];
+  });
 }
 
 function diffHeaderFile(lines: readonly string[], header: string): string {
