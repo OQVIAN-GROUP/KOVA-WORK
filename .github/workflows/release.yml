@@ -41,6 +41,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: 'npm'
+          cache-dependency-path: frontend-upgrade/package-lock.json
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -60,6 +62,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          shared-key: "tauri-release"
 
       - name: Install frontend dependencies
         run: npm --prefix frontend-upgrade ci
@@ -67,8 +70,10 @@ jobs:
       - name: Build frontend bundle
         run: npm --prefix frontend-upgrade run build
 
-      - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2" --locked
+      - name: Install Tauri CLI (prebuilt)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-tauri
 
       - name: Build native installers
         run: cargo tauri build ${{ matrix.args }}

@@ -67,11 +67,16 @@ type SpeechWindow = Window & {
 type SlashAction =
   | { kind: 'nav'; page: string; description: string }
   | { kind: 'workbench'; tab: WorkbenchTab; description: string }
+  | { kind: 'mode'; mode: PermissionOptionId; description: string }
   | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'compact' | 'help' | 'search' | 'connect'; description: string };
 
 const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
   // Right workbench tools
   { cmd: '/connect', target: { kind: 'action', id: 'connect', description: 'Connect a provider API key to Vault' } },
+  { cmd: '/plan', target: { kind: 'mode', mode: 'plan', description: 'Switch to Plan mode (read-only)' } },
+  { cmd: '/bypass', target: { kind: 'mode', mode: 'bypass', description: 'Switch to Bypass permissions mode' } },
+  { cmd: '/ask', target: { kind: 'mode', mode: 'ask', description: 'Switch to Ask for approval mode' } },
+  { cmd: '/diff', target: { kind: 'workbench', tab: 'changes', description: 'Open Git Changes / Diff pane' } },
   { cmd: '/kits', target: { kind: 'workbench', tab: 'kits', description: 'Open Kits panel (Artifacts)' } },
   { cmd: '/browser', target: { kind: 'workbench', tab: 'browser', description: 'Open built-in Browser pane' } },
   { cmd: '/term', target: { kind: 'workbench', tab: 'terminal', description: 'Open right-side Terminal pane' } },
@@ -689,6 +694,8 @@ export default function HomeComposer({
       onNavigate(target.page);
     } else if (target.kind === 'workbench') {
       onOpenWorkbench?.(target.tab);
+    } else if (target.kind === 'mode') {
+      onPermissionModeChange?.(target.mode);
     } else if (target.id === 'connect') {
       onOpenConnect?.(arg || undefined);
     } else if (target.id === 'hidebot') {

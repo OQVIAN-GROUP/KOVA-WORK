@@ -4911,9 +4911,30 @@ struct SseTurnAccumulator {
     error: Option<String>,
     parse_error: Option<String>,
     saw_terminal: bool,
+    reasoning: String,
 }
 
+const MAX_REASONING_BYTES: usize = 32 * 1024;
+
 impl SseTurnAccumulator {
+    fn push_reasoning_capped(&mut self, delta: &str) {
+        if delta.is_empty() {
+            return;
+        }
+        let remain = MAX_REASONING_BYTES.saturating_sub(self.reasoning.len());
+        if remain == 0 {
+            return;
+        }
+        if delta.len() <= remain {
+            self.reasoning.push_str(delta);
+        } else {
+            let mut cut = remain;
+            while cut > 0 && !delta.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            self.reasoning.push_str(&delta[..cut]);
+        }
+    }
     fn push_text_capped(&mut self, delta: &str) {
         if self.text_truncated || delta.is_empty() {
             return;
@@ -4958,6 +4979,9 @@ impl SseTurnAccumulator {
                 return true;
             }
         };
+        if let Some(r) = extract_sse_reasoning_delta(protocol, &val) {
+            self.push_reasoning_capped(&r);
+        }
         let parsed = parse_sse_data_line(protocol, trimmed);
         if !parsed.delta.is_empty() {
             self.push_text_capped(&parsed.delta);
@@ -4992,12 +5016,19 @@ impl SseTurnAccumulator {
                 if kind == "content_block_start" {
                     if let Some(cb) = val.get("content_block") {
                         if cb.get("type").and_then(Value::as_str) == Some("tool_use") {
+                            let mut announce_name: Option<String> = None;
                             let entry = self.anth_calls.entry(idx).or_default();
                             if let Some(id) = cb.get("id").and_then(Value::as_str) {
                                 entry.id = id.to_string();
                             }
                             if let Some(name) = cb.get("name").and_then(Value::as_str) {
+                                if entry.name.is_empty() && !name.is_empty() {
+                                    announce_name = Some(name.to_string());
+                                }
                                 entry.name = name.to_string();
+                            }
+                            if let Some(name) = announce_name {
+                                self.push_reasoning_capped(&format!("\nPreparing {name}…\n"));
                             }
                         }
                     }
@@ -5087,6 +5118,7 @@ impl SseTurnAccumulator {
                     {
                         for tc in arr {
                             let idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let mut announce_name: Option<String> = None;
                             let entry = self.openai_calls.entry(idx).or_default();
                             if let Some(id) = tc.get("id").and_then(Value::as_str) {
                                 if !id.is_empty() {
@@ -5096,6 +5128,9 @@ impl SseTurnAccumulator {
                             if let Some(func) = tc.get("function") {
                                 if let Some(name) = func.get("name").and_then(Value::as_str) {
                                     if !name.is_empty() {
+                                        if entry.name.is_empty() {
+                                            announce_name = Some(name.to_string());
+                                        }
                                         entry.name.push_str(name);
                                     }
                                 }
@@ -5110,6 +5145,9 @@ impl SseTurnAccumulator {
                                         );
                                     }
                                 }
+                            }
+                            if let Some(name) = announce_name {
+                                self.push_reasoning_capped(&format!("\nPreparing {name}…\n"));
                             }
                         }
                     }
@@ -5323,6 +5361,7 @@ fn apply_anthropic_message_cache(messages: &[Value]) -> Vec<Value> {
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
 fn dispatch_turn_http(
     protocol: ApiProtocol,
     base_url: &str,
@@ -5338,7 +5377,46 @@ fn dispatch_turn_http(
     session_id: &str,
     cancelled: &AtomicBool,
     active_child: &Arc<Mutex<Option<Child>>>,
+    on_delta_chunk: impl FnMut(&str),
+) -> Result<TurnResponse, String> {
+    dispatch_turn_http_with_reasoning(
+        protocol,
+        base_url,
+        model,
+        system_prompt,
+        messages,
+        dynamic_mcp,
+        tool_tier,
+        secret,
+        expected_key_label,
+        provider_label,
+        effort,
+        session_id,
+        cancelled,
+        active_child,
+        on_delta_chunk,
+        |_| {},
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch_turn_http_with_reasoning(
+    protocol: ApiProtocol,
+    base_url: &str,
+    model: &str,
+    system_prompt: &str,
+    messages: &[Value],
+    dynamic_mcp: &[MountedMcpTool],
+    tool_tier: ToolTier,
+    secret: Option<&str>,
+    expected_key_label: &str,
+    provider_label: &str,
+    effort: Option<&str>,
+    session_id: &str,
+    cancelled: &AtomicBool,
+    active_child: &Arc<Mutex<Option<Child>>>,
     mut on_delta_chunk: impl FnMut(&str),
+    mut on_reasoning_chunk: impl FnMut(&str),
 ) -> Result<TurnResponse, String> {
     let base = validate_base_url(base_url).map_err(|e| redact_secret(&e, secret))?;
     let is_loopback_http = base.starts_with("http://");
@@ -5526,6 +5604,8 @@ fn dispatch_turn_http(
     let mut saw_sse = false;
     let mut last_emitted_len = 0usize;
     let mut last_emit_at = Instant::now();
+    let mut last_reasoning_len = 0usize;
+    let mut last_reasoning_emit_at = Instant::now();
 
     loop {
         if cancelled.load(Ordering::Relaxed) {
@@ -5544,6 +5624,15 @@ fn dispatch_turn_http(
                         on_delta_chunk(&acc.text[last_emitted_len..]);
                         last_emitted_len = acc.text.len();
                         last_emit_at = Instant::now();
+                    }
+                    let r_grown = acc.reasoning.len().saturating_sub(last_reasoning_len);
+                    if r_grown > 0
+                        && (r_grown >= 64
+                            || last_reasoning_emit_at.elapsed() >= Duration::from_millis(50))
+                    {
+                        on_reasoning_chunk(&acc.reasoning[last_reasoning_len..]);
+                        last_reasoning_len = acc.reasoning.len();
+                        last_reasoning_emit_at = Instant::now();
                     }
                 } else if !saw_sse && raw_fallback.len() < MAX_STREAM_TEXT_BYTES {
                     let remain = MAX_STREAM_TEXT_BYTES - raw_fallback.len();
@@ -5569,6 +5658,9 @@ fn dispatch_turn_http(
 
     if saw_sse && acc.text.len() > last_emitted_len {
         on_delta_chunk(&acc.text[last_emitted_len..]);
+    }
+    if saw_sse && acc.reasoning.len() > last_reasoning_len {
+        on_reasoning_chunk(&acc.reasoning[last_reasoning_len..]);
     }
     if saw_sse {
         acc.finish(protocol).map_err(|e| redact_secret(&e, secret))
@@ -5717,7 +5809,6 @@ fn open_url_in_browser(url: &str) -> bool {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 fn extract_sse_reasoning_delta(protocol: ApiProtocol, val: &Value) -> Option<String> {
     match protocol {
         ApiProtocol::OpenAiCompat => val
@@ -8021,9 +8112,13 @@ pub(crate) fn start_engine_run_inner(
                     let snap_delta = Arc::clone(&snap_t);
                     let emit_delta = emitter.clone();
                     let last_emit_delta = Arc::clone(&last_emit_ms);
+                    let snap_reason = Arc::clone(&snap_t);
+                    let emit_reason = emitter.clone();
+                    let last_emit_reason = Arc::clone(&last_emit_ms);
                     let emitted_flag = Arc::clone(&emitted_assistant_text);
                     let mut turn_text_cleared = false;
-                    let response = dispatch_turn_http(
+                    let mut turn_reason_cleared = false;
+                    let response = dispatch_turn_http_with_reasoning(
                         attempt_protocol,
                         attempt_base_url,
                         attempt_model,
@@ -8074,6 +8169,43 @@ pub(crate) fn start_engine_run_inner(
                                 None
                             };
                             if let (Some(app), Some(s)) = (&emit_delta, maybe_snap) {
+                                use tauri::Emitter;
+                                let _ = app.emit(ENGINE_RUN_UPDATE_EVENT, &s);
+                            }
+                        },
+                        move |reason_chunk| {
+                            let maybe_snap = if let Ok(mut g) = snap_reason.lock() {
+                                if !turn_reason_cleared {
+                                    g.thinking.clear();
+                                    turn_reason_cleared = true;
+                                }
+                                if g.thinking.len() < MAX_REASONING_BYTES {
+                                    let remain = MAX_REASONING_BYTES - g.thinking.len();
+                                    if reason_chunk.len() <= remain {
+                                        g.thinking.push_str(reason_chunk);
+                                    } else {
+                                        let mut cut = remain;
+                                        while cut > 0 && !reason_chunk.is_char_boundary(cut) {
+                                            cut -= 1;
+                                        }
+                                        g.thinking.push_str(&reason_chunk[..cut]);
+                                    }
+                                }
+                                if emit_reason.is_some()
+                                    && should_emit_run_snapshot(
+                                        &last_emit_reason,
+                                        false,
+                                        crate::util::now_epoch_ms(),
+                                    )
+                                {
+                                    Some(g.clone())
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                            if let (Some(app), Some(s)) = (&emit_reason, maybe_snap) {
                                 use tauri::Emitter;
                                 let _ = app.emit(ENGINE_RUN_UPDATE_EVENT, &s);
                             }
@@ -10948,6 +11080,17 @@ mod tests {
             extract_sse_reasoning_delta(ApiProtocol::Gemini, &gem).as_deref(),
             Some("plan a")
         );
+        let mut acc = SseTurnAccumulator::default();
+        assert!(acc.feed_line(
+            ApiProtocol::OpenAiCompat,
+            r#"data: {"choices":[{"delta":{"reasoning":"checking repo"}}]}"#
+        ));
+        assert!(acc.feed_line(
+            ApiProtocol::OpenAiCompat,
+            r#"data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"write_file","arguments":"{"}}]}}]}"#
+        ));
+        assert!(acc.reasoning.contains("checking repo"));
+        assert!(acc.reasoning.contains("Preparing write_file…"));
     }
 
     #[test]
