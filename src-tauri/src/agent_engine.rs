@@ -12,9 +12,11 @@
 use crate::agent_exec::{parse_sse_data_line, ApiProtocol};
 use crate::agent_store::{
     append_event, create_session, delete_session, get_session, list_events,
-    recall_memories_context, rename_session, save_memory, search_memories, search_sessions,
-    AgentStoreState, SessionSummary,
+    list_memories, recall_memories_context, rename_session, save_memory, search_memories,
+    search_sessions, session_stats, AgentStoreState, MemoryEntry, SessionSummary,
 };
+#[cfg(test)]
+use crate::agent_store::delete_memory;
 use crate::extensions::{
     build_session_extensions_context, build_skills_prompt_context, call_enabled_mcp_tool,
     discover_enabled_mcp_tools, load_skill_by_id, looks_like_raw_secret, MountedMcpTool,
@@ -562,6 +564,8 @@ impl AgentEngineState {
             r.gate.cv.notify_all();
             r.question_gate.cv.notify_all();
         }
+        drop(runs);
+        let _ = stop_all_bg_procs_inner();
     }
 }
 
@@ -9156,17 +9160,86 @@ pub fn engine_bg_list() -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-#[tauri::command]
-pub fn engine_bg_stop_all() -> Result<Value, String> {
-    let drained: Vec<_> = {
-        let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
-        map.drain().collect()
+fn stop_all_bg_procs_inner() -> usize {
+    let drained: Vec<_> = match bg_procs().lock() {
+        Ok(mut map) => map.drain().collect(),
+        Err(_) => return 0,
     };
     let count = drained.len();
     for (_, mut p) in drained {
         crate::governor::kill_process_tree(&mut p.child);
     }
+    count
+}
+
+#[tauri::command]
+pub fn engine_bg_stop_all() -> Result<Value, String> {
+    let count = stop_all_bg_procs_inner();
     Ok(json!({ "stopped": count }))
+}
+
+#[tauri::command]
+pub fn engine_session_stats(
+    store: State<'_, AgentStoreState>,
+    session_id: String,
+) -> Result<Value, String> {
+    let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
+    session_stats(&conn, &session_id)
+}
+
+#[tauri::command]
+pub fn engine_memory_list(
+    store: State<'_, AgentStoreState>,
+    workspace_id: String,
+    limit: Option<usize>,
+) -> Result<Vec<MemoryEntry>, String> {
+    let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
+    list_memories(&conn, &workspace_id, limit.unwrap_or(50))
+}
+
+pub(crate) fn repo_overview_inner(repo_root: &Path) -> Result<Value, String> {
+    if !repo_root.is_dir() {
+        return Err("Working directory does not exist".into());
+    }
+    let stack = detect_project_stack(repo_root).unwrap_or_default();
+    let instruction_files: Vec<&str> = PROJECT_INSTRUCTION_FILES
+        .iter()
+        .copied()
+        .filter(|f| repo_root.join(f).is_file())
+        .collect();
+    let mut top_level = Vec::new();
+    if let Ok(entries) = fs::read_dir(repo_root) {
+        for entry in entries.flatten().take(40) {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name == ".git" {
+                continue;
+            }
+            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            top_level.push(if is_dir { format!("{name}/") } else { name });
+        }
+    }
+    top_level.sort();
+    let npm_scripts: Vec<String> = fs::read_to_string(repo_root.join("package.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.get("scripts").and_then(Value::as_object).cloned())
+        .map(|obj| obj.keys().cloned().collect())
+        .unwrap_or_default();
+    Ok(json!({
+        "stack": stack,
+        "instructionFiles": instruction_files,
+        "topLevelEntries": top_level,
+        "npmScripts": npm_scripts,
+    }))
+}
+
+#[tauri::command]
+pub fn engine_repo_overview(repo_cwd: String) -> Result<Value, String> {
+    let clean = repo_cwd.trim();
+    if clean.is_empty() {
+        return Err("Working directory is required".into());
+    }
+    repo_overview_inner(Path::new(clean))
 }
 
 #[tauri::command]
@@ -12160,6 +12233,49 @@ mod tests {
         assert!(delete_session(&conn, &sess.id).unwrap());
         assert!(!delete_session(&conn, &sess.id).unwrap());
         let _ = fs::remove_file(&db);
+    }
+
+    #[test]
+    fn session_stats_memories_and_repo_overview_work() {
+        let db = std::env::temp_dir().join(format!(
+            "kova_w2_test_{}.sqlite",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = AgentStoreState::open(&db).unwrap();
+        let conn = store.0.lock().unwrap();
+        let sess = create_session(&conn, "company", "Wave2", ".", "kilocode-api", "kilo-auto/free").unwrap();
+        append_event(&conn, &sess.id, "user_prompt", &json!({ "text": "go" }).to_string()).unwrap();
+        append_event(&conn, &sess.id, "tool_result", &json!({ "ok": false, "output": "err" }).to_string()).unwrap();
+        let st = session_stats(&conn, &sess.id).unwrap();
+        assert_eq!(st["userTurns"], 1);
+        assert_eq!(st["toolCalls"], 1);
+        assert_eq!(st["failedToolCalls"], 1);
+        assert_eq!(st["chainValid"], true);
+        let mem = save_memory(&conn, "company", "Pref", "Use Rust", None, None).unwrap();
+        assert_eq!(list_memories(&conn, "company", 10).unwrap().len(), 1);
+        assert!(delete_memory(&conn, "company", &mem.id).unwrap());
+        assert_eq!(list_memories(&conn, "company", 10).unwrap().len(), 0);
+        drop(conn);
+        let _ = fs::remove_file(&db);
+
+        let dir = std::env::temp_dir().join(format!(
+            "kova_overview_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("package.json"), r#"{"scripts":{"build":"vite"}}"#).unwrap();
+        fs::write(dir.join("AGENTS.md"), "# rules").unwrap();
+        let ov = repo_overview_inner(&dir).unwrap();
+        assert_eq!(ov["stack"], "Node/JS");
+        assert_eq!(ov["instructionFiles"], json!(["AGENTS.md"]));
+        assert_eq!(ov["npmScripts"], json!(["build"]));
+        let _ = fs::remove_dir_all(&dir);
 
         // Returns None when all candidates are excluded or missing keys.
         let none_open = choose_fallback_provider(

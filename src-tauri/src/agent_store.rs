@@ -472,6 +472,83 @@ pub fn search_sessions(
     Ok(out)
 }
 
+pub fn session_stats(conn: &Connection, session_id: &str) -> Result<serde_json::Value, String> {
+    let sess = get_session(conn, session_id)?;
+    let events = list_events(conn, session_id)?;
+    let mut user_turns = 0usize;
+    let mut assistant_turns = 0usize;
+    let mut tool_calls = 0usize;
+    let mut failed_tool_calls = 0usize;
+    for ev in &events {
+        match ev.event_type.as_str() {
+            "user_prompt" | "user_steer" => user_turns += 1,
+            "assistant_message" => assistant_turns += 1,
+            "tool_result" => {
+                tool_calls += 1;
+                if serde_json::from_str::<serde_json::Value>(&ev.payload_json)
+                    .ok()
+                    .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
+                    == Some(false)
+                {
+                    failed_tool_calls += 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    let chain_valid = verify_session_chain(conn, session_id)
+        .map(|r| r.ok)
+        .unwrap_or(false);
+    Ok(serde_json::json!({
+        "sessionId": sess.id,
+        "title": sess.title,
+        "totalEvents": events.len(),
+        "userTurns": user_turns,
+        "assistantTurns": assistant_turns,
+        "toolCalls": tool_calls,
+        "failedToolCalls": failed_tool_calls,
+        "chainValid": chain_valid,
+    }))
+}
+
+pub fn list_memories(
+    conn: &Connection,
+    workspace_id: &str,
+    limit: usize,
+) -> Result<Vec<MemoryEntry>, String> {
+    let ws = validate_ws(workspace_id)?;
+    let cap = limit.clamp(1, 200) as i64;
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, workspace_id, scope_tag, title, content, salience, access_count, created_at_ms, updated_at_ms
+             FROM agent_memories
+             WHERE workspace_id = ?1
+             ORDER BY updated_at_ms DESC
+             LIMIT ?2",
+        )
+        .map_err(|e| format!("Prepare failed: {e}"))?;
+    let rows = stmt
+        .query_map(params![ws, cap], |r| {
+            Ok(MemoryEntry {
+                id: r.get(0)?,
+                workspace_id: r.get(1)?,
+                scope_tag: r.get(2)?,
+                title: r.get(3)?,
+                content: r.get(4)?,
+                salience: r.get(5)?,
+                access_count: r.get(6)?,
+                created_at_ms: r.get(7)?,
+                updated_at_ms: r.get(8)?,
+            })
+        })
+        .map_err(|e| format!("Query failed: {e}"))?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item.map_err(|e| format!("Row decode failed: {e}"))?);
+    }
+    Ok(out)
+}
+
 pub fn list_events(conn: &Connection, session_id: &str) -> Result<Vec<SessionEvent>, String> {
     let mut stmt = conn
         .prepare(
