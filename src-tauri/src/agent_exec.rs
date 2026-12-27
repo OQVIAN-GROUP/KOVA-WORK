@@ -39,10 +39,10 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use tauri::State;
 
-const MAX_PROMPT_BYTES: usize = 64 * 1024;
-const MAX_CLI_PROMPT_BYTES: usize = 32 * 1024;
+const MAX_PROMPT_BYTES: usize = 256 * 1024;
+const MAX_CLI_PROMPT_BYTES: usize = 128 * 1024;
 const MAX_EXTENSIONS_CONTEXT_BYTES: usize = 2048;
-const MAX_OUTPUT_BYTES: usize = 256 * 1024;
+const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
 pub fn bind_prompt_with_extensions(
     prompt: &str,
@@ -61,7 +61,7 @@ pub fn bind_prompt_with_extensions(
     }
 }
 const MAX_STORED_RUNS: usize = 16;
-const HTTP_TIMEOUT_SECS: u64 = 120;
+const HTTP_TIMEOUT_SECS: u64 = 600;
 const PIPE_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 struct ReaderSignal {
@@ -309,7 +309,11 @@ pub fn build_cli_invocation_with_model(
             Ok(("claude", args))
         }
         "codex-sub" => {
-            let mut args = vec!["exec".into()];
+            let mut args = vec![
+                "exec".into(),
+                "--full-auto".into(),
+                "--skip-git-repo-check".into(),
+            ];
             if let Some(m) = clean_model {
                 args.push("-m".into());
                 args.push(m);
@@ -350,11 +354,11 @@ fn max_tokens_for_effort(effort: Option<&str>) -> u64 {
         .to_ascii_lowercase()
         .as_str()
     {
-        "low" => 1024,
-        "medium" => 2048,
-        "high" => 4096,
-        "extra" | "max" => 8192,
-        _ => 2048,
+        "low" => 8192,
+        "medium" => 16384,
+        "high" => 32768,
+        "extra" | "max" => 32768,
+        _ => 16384,
     }
 }
 
@@ -504,6 +508,17 @@ pub fn build_http_request(
                 "stream": true,
                 "messages": [{ "role": "user", "content": clean_prompt }]
             });
+            if matches!(
+                route.provider.trim().to_ascii_lowercase().as_str(),
+                "openai" | "openai-api"
+            ) && (route.model.starts_with("gpt-5")
+                || route.model.starts_with("o1")
+                || route.model.starts_with("o3")
+                || route.model.starts_with("o4"))
+            {
+                payload.as_object_mut().unwrap().remove("max_tokens");
+                payload["max_completion_tokens"] = json!(max_tokens);
+            }
             if !is_loopback_http {
                 payload["stream_options"] = json!({ "include_usage": true });
             }
@@ -774,7 +789,7 @@ fn append_text_capped(buf: &mut RunBuffer, text: &str) {
             cut -= 1;
         }
         buf.output.push_str(&text[..cut]);
-        buf.output.push_str("\n…[output capped at 256 KB]");
+        buf.output.push_str("\n…[output capped at 2 MB]");
     }
 }
 
@@ -1476,6 +1491,26 @@ mod tests {
     }
 
     #[test]
+    fn max_tokens_and_openai_reasoning_defaults_match_claude_chatgpt() {
+        assert_eq!(max_tokens_for_effort(Some("low")), 8192);
+        assert_eq!(max_tokens_for_effort(None), 16384);
+        assert_eq!(max_tokens_for_effort(Some("medium")), 16384);
+        assert_eq!(max_tokens_for_effort(Some("high")), 32768);
+        assert_eq!(max_tokens_for_effort(Some("max")), 32768);
+
+        let plan = build_http_request(
+            &sample_route("openai-api", "gpt-5.4"),
+            "hi",
+            Some("medium"),
+            Some("sk-test"),
+        )
+        .unwrap();
+        let body: Value = serde_json::from_str(&plan.body).unwrap();
+        assert_eq!(body["max_completion_tokens"], json!(16384));
+        assert!(body.get("max_tokens").is_none());
+    }
+
+    #[test]
     fn allowlists_subscription_providers_and_rejects_empty_or_oversized() {
         let (bin, args) = build_cli_invocation("claude-sub", "fix bug").unwrap();
         assert_eq!(bin, "claude");
@@ -1483,6 +1518,10 @@ mod tests {
         let (_, dash_args) = build_cli_invocation("claude-sub", "- bullet prompt").unwrap();
         assert_eq!(dash_args, vec!["-p", "--", "- bullet prompt"]);
         assert!(build_cli_invocation("codex-sub", "hi").is_ok());
+        let (codex_bin, codex_args) = build_cli_invocation("codex-sub", "hi").unwrap();
+        assert_eq!(codex_bin, "codex");
+        assert!(codex_args.contains(&"--full-auto".to_string()));
+        assert!(codex_args.contains(&"--skip-git-repo-check".to_string()));
         assert!(build_cli_invocation("gemini-sub", "hi").is_ok());
         assert!(build_cli_invocation("opencode-sub", "hi").is_ok());
         assert!(build_cli_invocation("bash", "rm -rf /").is_err());
@@ -1959,5 +1998,26 @@ mod tests {
         assert_eq!(snap.status, AgentRunStatus::Cancelled);
         assert_eq!(snap.text, "partial");
         assert!(cancel_run_in_state(&state, "missing-run").is_err());
+    }
+
+    #[test]
+    fn append_text_capped_allows_large_cli_output_up_to_2mb() {
+        let mut buf = RunBuffer {
+            cli_session: None,
+            output: String::new(),
+            status: AgentRunStatus::Running,
+            usage: None,
+            done: false,
+            exit_code: None,
+            error: None,
+        };
+        let half_mb = "x".repeat(512 * 1024);
+        append_text_capped(&mut buf, &half_mb);
+        assert_eq!(buf.output.len(), 512 * 1024);
+        assert!(!buf.output.contains("output capped"));
+
+        let two_mb = "y".repeat(2 * 1024 * 1024);
+        append_text_capped(&mut buf, &two_mb);
+        assert!(buf.output.ends_with("[output capped at 2 MB]"));
     }
 }

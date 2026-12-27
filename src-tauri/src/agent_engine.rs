@@ -53,7 +53,7 @@ static ENGINE_RUN_SEQ: AtomicU64 = AtomicU64::new(1);
 static TEMP_PROFILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const HARD_MAX_TURNS: usize = 200;
-const MAX_TOOL_OUTPUT_BYTES: usize = 24 * 1024;
+const MAX_TOOL_OUTPUT_BYTES: usize = 64 * 1024;
 const MAX_WRITE_BYTES: usize = 256 * 1024;
 const MAX_SEARCH_MATCHES: usize = 50;
 const MAX_STORED_ENGINE_RUNS: usize = 16;
@@ -70,7 +70,7 @@ const MAX_CONSECUTIVE_TOOL_FAILURES: usize = 3;
 const MAX_TOOL_CALLS_PER_TURN: usize = 64;
 const MAX_RUN_TOTAL_TOKENS: u64 = 1_000_000;
 const MAX_MESSAGES_CONTEXT_BYTES: usize = 256 * 1024;
-const MAX_STREAM_TEXT_BYTES: usize = 512 * 1024;
+const MAX_STREAM_TEXT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_SUBPROCESS_RETAIN_BYTES: usize = 64 * 1024;
 const MAX_SUBPROCESS_KILL_BYTES: usize = 8 * 1024 * 1024;
 const MAX_WEB_FETCH_BYTES: usize = 2 * 1024 * 1024;
@@ -6266,10 +6266,10 @@ fn dispatch_turn_http_with_reasoning(
             }
             if !is_router
                 && provider_label == "openai-api"
-                && matches!(
-                    model,
-                    "gpt-5" | "gpt-5-mini" | "gpt-5-nano" | "o3" | "o4-mini" | "o1"
-                )
+                && (model.starts_with("gpt-5")
+                    || model.starts_with("o1")
+                    || model.starts_with("o3")
+                    || model.starts_with("o4"))
             {
                 payload.as_object_mut().unwrap().remove("max_tokens");
                 payload["max_completion_tokens"] = json!(32768);
@@ -8719,7 +8719,7 @@ pub(crate) fn start_engine_run_inner(
             stack_line
         ),
         UNTRUSTED_DATA_SECURITY_RULE.to_string(),
-        "For substantial tasks, provide a brief user-facing plan before acting. Wrap the plan in <plan> and </plan>, then perform the task. Describe intended steps and checks in one or two sentences. Keep private reasoning internal. Update the plan only when the approach changes.".to_string(),
+        "For substantial tasks, provide a brief user-facing plan before acting. Wrap the plan in <plan> and </plan>, then immediately perform the entire task end-to-end without stopping mid-way or asking whether to continue unless genuinely blocked. Describe intended steps and checks in one or two sentences. Keep private reasoning internal. Update the plan only when the approach changes.".to_string(),
     ];
     if let Some(at_ctx) = extract_at_file_context(&trusted_repo, &prompt) {
         system_parts.push(at_ctx);
