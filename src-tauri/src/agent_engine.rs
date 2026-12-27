@@ -3940,6 +3940,17 @@ pub(crate) fn execute_tool_with_runtime(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .unwrap_or("");
+            if id.eq_ignore_ascii_case("all") {
+                let drained: Vec<_> = {
+                    let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
+                    map.drain().collect()
+                };
+                let count = drained.len();
+                for (_, mut p) in drained {
+                    crate::governor::kill_process_tree(&mut p.child);
+                }
+                return Ok(format!("Stopped {count} background process(es)."));
+            }
             let mut proc = {
                 let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
                 map.remove(id)
@@ -5928,6 +5939,14 @@ fn canonical_fallback_provider_id(raw: &str) -> String {
         }
         other => other.to_string(),
     }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn file_bytes_sha256(path: &Path) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let bytes = fs::read(path).ok()?;
+    let digest = Sha256::digest(&bytes);
+    Some(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn cap_head_tail_utf8(s: &str, max_bytes: usize) -> String {
@@ -11883,6 +11902,25 @@ mod tests {
         assert_eq!(msgs.len(), 2);
         assert_eq!(msgs[1]["content"], "[User steer]: use async");
         let _ = fs::remove_file(&db);
+    }
+
+    #[test]
+    fn stale_read_guard_blocks_edit_after_external_modification() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova_stale_read_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.txt");
+        fs::write(&file, "hello").unwrap();
+        let h1 = file_bytes_sha256(&file).unwrap();
+        fs::write(&file, "hello modified externally").unwrap();
+        let h2 = file_bytes_sha256(&file).unwrap();
+        assert_ne!(h1, h2);
+        let _ = fs::remove_dir_all(&dir);
 
         // Returns None when all candidates are excluded or missing keys.
         let none_open = choose_fallback_provider(

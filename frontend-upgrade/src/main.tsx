@@ -702,6 +702,27 @@ function App() {
           return (
             <>
               <div className="sidebar-premium-divider" role="separator" aria-hidden="true" />
+              {chatSessions.length >= 4 && (
+                <div style={{ padding: '4px 8px 6px' }}>
+                  <input
+                    type="search"
+                    aria-label="Filter chats"
+                    placeholder="Filter chats…"
+                    value={sessionQuery}
+                    onChange={e => setSessionQuery(e.target.value)}
+                    onKeyDown={e => { if (e.key === 'Escape') setSessionQuery(''); }}
+                    style={{
+                      width: '100%',
+                      padding: '4px 8px',
+                      fontSize: 12,
+                      borderRadius: 6,
+                      border: '1px solid var(--border, rgba(255,255,255,0.1))',
+                      background: 'var(--surface-2, rgba(255,255,255,0.04))',
+                      color: 'inherit',
+                    }}
+                  />
+                </div>
+              )}
               <section className="sidebar-sessions" aria-label="Pinned threads">
                 <div className="sidebar-sessions-head">
                   <button type="button" className="sidebar-section-toggle" aria-expanded={pinnedOpen} onClick={() => setPinnedOpen(v => !v)}>
