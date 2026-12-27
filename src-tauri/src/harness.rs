@@ -1622,5 +1622,11 @@ src/other.ts:9:2 - error TS2304: Cannot find name 'bar'.";
         assert_eq!(health.modified, 1);
         assert_eq!(health.untracked, 1);
         assert!(!health.clean);
+
+        let clean = parse_worktree_porcelain_health("");
+        assert!(clean.clean);
+        assert_eq!(clean.staged, 0);
+        assert_eq!(clean.modified, 0);
+        assert_eq!(clean.untracked, 0);
     }
 }

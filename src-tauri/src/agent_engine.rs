@@ -14735,4 +14735,25 @@ mod tests {
         let r_ds = parse_turn_response(ApiProtocol::OpenAiCompat, &ds.to_string()).unwrap();
         assert_eq!(r_ds.cache_read_tokens, 64);
     }
+
+    #[test]
+    fn apply_patch_refuses_binary_files() {
+        let dir = temp_repo("patch-binary-guard");
+        let bin = dir.join("blob.bin");
+        fs::write(&bin, b"ELF\0\x01\x02hello").unwrap();
+        let call = ToolCall {
+            id: "p1".into(),
+            name: "apply_patch".into(),
+            args: json!({
+                "files": [{
+                    "path": "blob.bin",
+                    "hunks": [{ "target": "hello", "replacement": "world" }]
+                }]
+            }),
+        };
+        let out = execute_tool(&dir, "ws", None, &call);
+        assert!(!out.ok, "expected binary patch refusal, got ok: {}", out.output);
+        assert!(out.output.contains("binary"), "unexpected output: {}", out.output);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
