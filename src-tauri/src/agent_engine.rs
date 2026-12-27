@@ -7432,6 +7432,13 @@ where
         .map(|a| a.load(Ordering::Relaxed))
         .filter(|&s| s > 0);
     let fallback_from = opts.fallback_from.map(str::to_string);
+    let model_profile = opts
+        .pricing
+        .map(|(prov, mdl)| resolve_model_harness_profile(prov, mdl));
+    let ctx_budget = model_profile
+        .as_ref()
+        .map(|p| context_budget_bytes_for_profile(p, MAX_MESSAGES_CONTEXT_BYTES))
+        .unwrap_or(MAX_MESSAGES_CONTEXT_BYTES);
 
     if !opts.skip_initial_user_prompt_event {
         if let Some(st) = store {
@@ -7527,7 +7534,7 @@ where
             }
         }
 
-        compact_messages_to_budget(protocol, &mut messages, MAX_MESSAGES_CONTEXT_BYTES);
+        compact_messages_to_budget(protocol, &mut messages, ctx_budget);
 
         let mut resp = {
             let mut transient_retries = 0usize;
@@ -7709,6 +7716,9 @@ where
             });
         }
 
+        if let Some(ref prof) = model_profile {
+            let _ = cap_turn_tool_calls_for_profile(&mut resp.tool_calls, prof);
+        }
         if resp.tool_calls.len() > MAX_TOOL_CALLS_PER_TURN {
             return Err(format!(
                 "Loop brake triggered: model emitted {} tool calls in one turn (max {MAX_TOOL_CALLS_PER_TURN})",
@@ -10166,7 +10176,6 @@ pub(crate) fn effective_turn_tool_cap(profile: &ModelHarnessProfile, hard_cap: u
     profile.max_tools_per_turn.clamp(1, hard_cap.max(1))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn cap_turn_tool_calls_for_profile(
     calls: &mut Vec<ToolCall>,
     profile: &ModelHarnessProfile,
@@ -10184,7 +10193,6 @@ pub(crate) fn cap_turn_tool_calls_for_profile(
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn context_budget_bytes_for_profile(
     profile: &ModelHarnessProfile,
     default_bytes: usize,
@@ -10193,6 +10201,27 @@ pub(crate) fn context_budget_bytes_for_profile(
         default_bytes.min(48_000)
     } else {
         default_bytes
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn is_transient_free_model_error(err: &str) -> bool {
+    let e = err.to_ascii_lowercase();
+    e.contains("429")
+        || e.contains("rate limit")
+        || e.contains("503")
+        || e.contains("529")
+        || e.contains("overloaded")
+        || e.contains("temporarily unavailable")
+        || e.contains("upstream")
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn free_model_retry_delay_ms(attempt: usize) -> u64 {
+    match attempt {
+        0 => 1500,
+        1 => 3500,
+        _ => 6000,
     }
 }
 
@@ -14135,5 +14164,17 @@ mod tests {
         assert!(out.ok, "{}", out.output);
         assert_eq!(fs::read_to_string(&file).unwrap(), "one\nTWO\nTHREE\nfour\n");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn free_model_transient_error_detection_and_backoff_work() {
+        assert!(is_transient_free_model_error("HTTP 429 rate limit exceeded"));
+        assert!(is_transient_free_model_error("503 upstream overloaded"));
+        assert!(is_transient_free_model_error("temporarily unavailable"));
+        assert!(!is_transient_free_model_error("HTTP 401 unauthorized"));
+        assert_eq!(free_model_retry_delay_ms(0), 1500);
+        assert_eq!(free_model_retry_delay_ms(1), 3500);
+        assert_eq!(free_model_retry_delay_ms(2), 6000);
+        assert_eq!(free_model_retry_delay_ms(5), 6000);
     }
 }
