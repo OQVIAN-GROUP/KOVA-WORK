@@ -185,6 +185,7 @@ function App() {
     ['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(savedModel.modelKey) ? 'cli' : 'engine'
   ));
   const [homePermissionMode,setHomePermissionMode] = useState<'plan'|'manual'|'ask'|'accept_edits'|'bypass'>('ask');
+  const [homeSessionUsage,setHomeSessionUsage] = useState<{ used: number; max: number }>({ used: 0, max: 250_000 });
   const [availableUpdate,setAvailableUpdate] = useState<{ version: string; url: string } | null>(null);
   const [updateDismissed,setUpdateDismissed] = useState(false);
 
@@ -862,6 +863,8 @@ function App() {
           runMode={homeRunMode}
           permissionMode={homePermissionMode}
           onPermissionModeChange={setHomePermissionMode}
+          onUsageChange={(used, max) => setHomeSessionUsage({ used, max })}
+          onOpenChanges={() => { setWorkbenchOpen(true); setWorkbenchView('changes'); }}
           engineProviderId={homeEngineProviderId}
           engineModel={homeEngineModel}
           engineEffort={homeEffort}
@@ -913,6 +916,7 @@ function App() {
           onPersistModel={persistLastModel}
           permissionMode={homePermissionMode}
           onPermissionModeChange={setHomePermissionMode}
+          sessionUsage={homeSessionUsage}
           onOpenRepos={() => openSettingsSection('repos')}
           externalBusy={homeRunBusy}
           onExternalStop={() => setHomeStopSignal(s => s + 1)}

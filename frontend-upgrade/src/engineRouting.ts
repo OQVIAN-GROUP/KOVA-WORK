@@ -145,3 +145,41 @@ export function extractReleaseUpdate(
   if (!url.startsWith('https://github.com/OQVIAN-GROUP/KOVA-WORK/releases/')) return null;
   return { version: tag.replace(/^v/, ''), url };
 }
+
+export type CyclePermissionMode = 'plan' | 'manual' | 'ask' | 'accept_edits' | 'bypass';
+
+export function nextPermissionMode(current: CyclePermissionMode): CyclePermissionMode {
+  switch (current) {
+    case 'plan':
+      return 'ask';
+    case 'manual':
+      return 'ask';
+    case 'ask':
+      return 'accept_edits';
+    case 'accept_edits':
+      return 'bypass';
+    case 'bypass':
+      return 'plan';
+  }
+}
+
+function fmtShortTok(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n < 1000) return `${Math.round(n)}`;
+  if (n < 100_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
+  return `${Math.round(n / 1000)}k`;
+}
+
+export function formatContextMeter(
+  usedTokens: number,
+  maxTokens: number,
+): { label: string; pct: number; warn: boolean } {
+  const safeMax = Number.isFinite(maxTokens) && maxTokens > 0 ? maxTokens : 250_000;
+  const safeUsed = Number.isFinite(usedTokens) && usedTokens > 0 ? usedTokens : 0;
+  const pct = Math.min(100, Math.round((safeUsed / safeMax) * 100));
+  return {
+    label: `${fmtShortTok(safeUsed)} / ${fmtShortTok(safeMax)} · ${pct}%`,
+    pct,
+    warn: pct >= 75,
+  };
+}

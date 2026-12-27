@@ -237,6 +237,8 @@ export default function KovaWorkRun({
   runMode = 'engine',
   permissionMode = 'ask',
   onPermissionModeChange,
+  onOpenChanges,
+  onUsageChange,
   engineProviderId: controlledProviderId,
   engineModel: controlledModel,
   engineEffort,
@@ -262,6 +264,8 @@ export default function KovaWorkRun({
   runMode?: 'engine' | 'cli';
   permissionMode?: PermissionMode;
   onPermissionModeChange?: (mode: PermissionMode) => void;
+  onOpenChanges?: () => void;
+  onUsageChange?: (used: number, max: number) => void;
   engineProviderId?: string;
   engineModel?: string;
   engineEffort?: string;
@@ -1207,6 +1211,11 @@ export default function KovaWorkRun({
   }, [hasContent, onActiveChange]);
 
   useEffect(() => {
+    const latest = [...turns].reverse().find(t => t.usage && t.usage.totalTokens > 0);
+    onUsageChange?.(latest?.usage?.totalTokens ?? 0, latest?.maxTokensBudget ?? DEFAULT_MAX_TOKENS_BUDGET);
+  }, [turns, onUsageChange]);
+
+  useEffect(() => {
     if (!hasContent || !runScrollRef.current || !nearBottomRef.current) return;
     runScrollRef.current.scrollTop = runScrollRef.current.scrollHeight;
   }, [hasContent, turns]);
@@ -1637,6 +1646,16 @@ export default function KovaWorkRun({
                                     Undo edits
                                   </button>
                                 )
+                              )}
+                              {onOpenChanges && (
+                                <button
+                                  type="button"
+                                  className="kova-run-link"
+                                  style={{ marginLeft: 10 }}
+                                  onClick={e => { e.preventDefault(); onOpenChanges(); }}
+                                >
+                                  Open in Changes ›
+                                </button>
                               )}
                             </summary>
                             {turn.toolCalls?.filter(tc => tc.change).map(tc => (

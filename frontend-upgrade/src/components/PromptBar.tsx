@@ -102,6 +102,7 @@ export interface PromptBarProps {
   tilt?: number;
   pressScale?: number;
   className?: string;
+  onRecallLastPrompt?: () => void;
 }
 
 type Row = {
@@ -281,6 +282,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onSteer,
   onAttach,
   onDetach,
+  onRecallLastPrompt,
   onDictate,
   background = '#19191b',
   color = '#fafafa',
@@ -740,6 +742,11 @@ const PromptBar: React.FC<PromptBarProps> = ({
         return;
       }
     }
+    if (e.key === 'ArrowUp' && !open && !(value ?? '').trim() && onRecallLastPrompt) {
+      e.preventDefault();
+      onRecallLastPrompt();
+      return;
+    }
     if (e.key === 'Escape') {
       if (open) {
         e.preventDefault();
@@ -862,7 +869,12 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   value={modelSearch}
                   onChange={e => { setModelSearch(e.target.value); setActive(0); }}
                   onKeyDown={e => {
-                    if (e.key === 'Escape') {
+                    if (e.key === 'ArrowUp' && !open && !(value ?? '').trim() && onRecallLastPrompt) {
+      e.preventDefault();
+      onRecallLastPrompt();
+      return;
+    }
+    if (e.key === 'Escape') {
                       e.stopPropagation();
                       setModelOpen(false);
                       setModelSearch('');

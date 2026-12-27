@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildResumePrompt, detectRunTarget, engineSnapshotKey, extractReleaseUpdate, isNewerSemver, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession } from '../src/engineRouting.ts';
+import { buildResumePrompt, detectRunTarget, engineSnapshotKey, extractReleaseUpdate, formatContextMeter, isNewerSemver, nextPermissionMode, parseDiffLines, resolveSessionLaunch, selectRecoverableEngineSession } from '../src/engineRouting.ts';
 
 test('parseDiffLines classifies diff prefixes and enforces maxLines', () => {
   const sample = ['--- a/x.ts', '+++ b/x.ts', '@@ -1,2 +1,2 @@', ' keep', '-old', '+new', '+extra'].join('\n');
@@ -109,4 +109,18 @@ test('isNewerSemver and extractReleaseUpdate validate version and repo URL', () 
     extractReleaseUpdate({ tag_name: 'v0.9.4', html_url: 'https://github.com/OQVIAN-GROUP/KOVA-WORK/releases/tag/v0.9.4' }, '0.9.4'),
     null,
   );
+});
+
+test('nextPermissionMode cycles plan -> ask -> accept_edits -> bypass -> plan', () => {
+  assert.equal(nextPermissionMode('plan'), 'ask');
+  assert.equal(nextPermissionMode('manual'), 'ask');
+  assert.equal(nextPermissionMode('ask'), 'accept_edits');
+  assert.equal(nextPermissionMode('accept_edits'), 'bypass');
+  assert.equal(nextPermissionMode('bypass'), 'plan');
+});
+
+test('formatContextMeter formats compact label and warns at 75%', () => {
+  assert.deepEqual(formatContextMeter(14_200, 250_000), { label: '14.2k / 250k · 6%', pct: 6, warn: false });
+  assert.deepEqual(formatContextMeter(200_000, 250_000), { label: '200k / 250k · 80%', pct: 80, warn: true });
+  assert.deepEqual(formatContextMeter(0, 250_000), { label: '0 / 250k · 0%', pct: 0, warn: false });
 });

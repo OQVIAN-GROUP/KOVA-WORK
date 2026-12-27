@@ -1,3 +1,4 @@
+import { formatContextMeter, nextPermissionMode } from './engineRouting';
 import { modelEfforts } from './lastModel';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -201,6 +202,7 @@ export default function HomeComposer({
   onEffortChange,
   permissionMode = 'ask',
   onPermissionModeChange,
+  sessionUsage,
   onOpenRepos,
   workspaceId = null,
   externalBusy = false,
@@ -228,6 +230,7 @@ export default function HomeComposer({
   onEffortChange?: (effort: string) => void;
   permissionMode?: PermissionOptionId;
   onPermissionModeChange?: (mode: PermissionOptionId) => void;
+  sessionUsage?: { used: number; max: number };
   onOpenRepos?: () => void;
   workspaceId?: string | null;
   externalBusy?: boolean;
@@ -248,6 +251,23 @@ export default function HomeComposer({
   const contents = useRef(new Map<string, string>());
   const speech = useRef<SpeechInput | null>(null);
   const startSeqRef = useRef(0);
+  const lastSentPromptRef = useRef('');
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.shiftKey && e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        onPermissionModeChange?.(nextPermissionMode(permissionMode));
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        onNewSession?.();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [permissionMode, onPermissionModeChange, onNewSession]);
   const runRef = useRef<AgentRunViewState | null>(null);
   const draftRef = useRef(draft);
   draftRef.current = draft;
@@ -800,6 +820,7 @@ export default function HomeComposer({
     for (const name of attachments) contents.current.delete(name);
     setNotice('');
     if (onStartSession) {
+      lastSentPromptRef.current = message;
       onStartSession(message, effort);
       setDraft('');
       return true;
@@ -817,11 +838,10 @@ export default function HomeComposer({
       busy={running || cancelling || externalBusy}
       onSend={(text, detail) => send(text, detail.attachments, detail.model, detail.effort)}
       onQueue={externalBusy ? (text, detail) => send(text, detail.attachments, detail.model, detail.effort) : undefined}
-      onSteer={externalBusy ? (text, detail) => {
-        const accepted = send(text, detail.attachments, detail.model, detail.effort);
-        if (accepted) onExternalStop?.();
-        return accepted;
-      } : undefined}
+      onSteer={externalBusy ? (text, detail) => send(text, detail.attachments, detail.model, detail.effort) : undefined}
+      onRecallLastPrompt={() => {
+        if (!draft.trim() && lastSentPromptRef.current) setDraft(lastSentPromptRef.current);
+      }}
       onCommandSelect={cmd => executeSlashCommand(cmd.name)}
       onStop={() => {
         if (running || cancelling) void cancelRun();
@@ -901,6 +921,32 @@ export default function HomeComposer({
           <span>{pickingFolder ? 'Opening…' : activeFolderLabel}</span>
         </button>
       </div>
+      {sessionUsage && sessionUsage.used > 0 && (() => {
+        const meter = formatContextMeter(sessionUsage.used, sessionUsage.max);
+        return (
+          <span
+            className="kova-context-meter"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              marginLeft: 'auto',
+              marginRight: 10,
+              fontSize: 11,
+              opacity: meter.warn ? 1 : 0.72,
+              color: meter.warn ? 'var(--warn, #f59e0b)' : undefined,
+            }}
+            title="Session context usage"
+          >
+            <span>{meter.label}</span>
+            {meter.warn && onCompactSession && (
+              <button type="button" className="kova-run-link" onClick={onCompactSession}>
+                Compact
+              </button>
+            )}
+          </span>
+        );
+      })()}
       <span className="kova-meta-hint">↵ send · ⇧↵ newline</span>
     </div>
     {selectedDirectRoute && (
