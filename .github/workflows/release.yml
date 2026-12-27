@@ -73,7 +73,7 @@ jobs:
       - name: Install Tauri CLI (prebuilt)
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-tauri
+          tool: tauri-cli
 
       - name: Build native installers
         run: cargo tauri build ${{ matrix.args }}
