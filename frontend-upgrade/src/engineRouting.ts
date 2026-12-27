@@ -1,3 +1,22 @@
+export type DiffLine = { kind: 'add' | 'del' | 'meta' | 'ctx'; text: string };
+
+export function parseDiffLines(
+  diff: string,
+  maxLines = 80,
+): { lines: DiffLine[]; truncatedCount: number } {
+  const raw = diff.replace(/\r\n/g, '\n').split('\n');
+  const slice = raw.slice(0, maxLines);
+  const lines: DiffLine[] = slice.map(line => {
+    if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@')) {
+      return { kind: 'meta', text: line };
+    }
+    if (line.startsWith('+')) return { kind: 'add', text: line };
+    if (line.startsWith('-')) return { kind: 'del', text: line };
+    return { kind: 'ctx', text: line };
+  });
+  return { lines, truncatedCount: Math.max(0, raw.length - slice.length) };
+}
+
 export function engineSnapshotKey(res: {
   status: string;
   done: boolean;

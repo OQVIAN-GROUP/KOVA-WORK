@@ -1135,6 +1135,41 @@
 .change-added { color: #299668; }
 .change-removed { color: #d65e56; }
 
+.kova-inline-diff {
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  padding: 4px 0;
+}
+.kova-diff-line {
+  padding: 0 10px;
+  white-space: pre;
+  color: var(--muted);
+}
+.kova-diff-line--add {
+  background: rgba(41, 150, 104, 0.12);
+  color: #299668;
+}
+.kova-diff-line--del {
+  background: rgba(214, 94, 86, 0.12);
+  color: #d65e56;
+}
+.kova-diff-line--meta {
+  color: var(--muted);
+  opacity: 0.78;
+}
+.kova-diff-more {
+  padding: 4px 10px 2px;
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.75;
+}
+
 .kova-activity-item summary > span:first-child { display: inline-flex; width: 16px; align-items: center; vertical-align: middle; }
 .kova-activity-item { margin: 0; }
 .kova-activity-item summary {

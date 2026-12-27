@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { buildResumePrompt, detectRunTarget, engineSnapshotKey, resolveSessionLaunch, type InterruptedRun } from './engineRouting';
+import { buildResumePrompt, detectRunTarget, engineSnapshotKey, parseDiffLines, resolveSessionLaunch, type InterruptedRun } from './engineRouting';
 import { runPollDelay } from './agentRun';
 import { isOpenCodeFreeModel } from './lastModel';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
@@ -1380,7 +1380,21 @@ export default function KovaWorkRun({
                                         {' '}{label}{' '}{display && display !== tc.name && <span className={tc.change ? 'kova-activity-file' : 'kova-activity-text'}>{display}</span>}
                                         {tc.change && <><b className="change-added"> +{tc.change.added}</b><b className="change-removed"> -{tc.change.removed}</b></>}
                                       </summary>
-                                      {tc.output && <pre>{tc.output}</pre>}
+                                      {tc.change?.diff ? (() => {
+                                        const parsedDiff = parseDiffLines(tc.change.diff, 80);
+                                        return (
+                                          <div className="kova-inline-diff" role="region" aria-label={`Diff for ${tc.change.path}`}>
+                                            {parsedDiff.lines.map((line, li) => (
+                                              <div key={li} className={`kova-diff-line kova-diff-line--${line.kind}`}>
+                                                {line.text || ' '}
+                                              </div>
+                                            ))}
+                                            {parsedDiff.truncatedCount > 0 && (
+                                              <div className="kova-diff-more">… {parsedDiff.truncatedCount} more lines</div>
+                                            )}
+                                          </div>
+                                        );
+                                      })() : tc.output ? <pre>{tc.output}</pre> : null}
                                     </details>
                                   );
                                 })}

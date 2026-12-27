@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { buildResumePrompt, detectRunTarget, engineSnapshotKey, resolveSessionLaunch } from '../src/engineRouting.ts';
+import { buildResumePrompt, detectRunTarget, engineSnapshotKey, parseDiffLines, resolveSessionLaunch } from '../src/engineRouting.ts';
+
+test('parseDiffLines classifies diff prefixes and enforces maxLines', () => {
+  const sample = ['--- a/x.ts', '+++ b/x.ts', '@@ -1,2 +1,2 @@', ' keep', '-old', '+new', '+extra'].join('\n');
+  const parsed = parseDiffLines(sample, 6);
+  assert.equal(parsed.truncatedCount, 1);
+  assert.deepEqual(
+    parsed.lines.map(l => l.kind),
+    ['meta', 'meta', 'meta', 'ctx', 'del', 'add'],
+  );
+});
 
 test('engineSnapshotKey detects text growth, tool changes, approvals, and done transitions', () => {
   const base = {
