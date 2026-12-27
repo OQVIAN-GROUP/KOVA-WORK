@@ -237,6 +237,8 @@ pub fn run() {
             agent_store::engine_session_verify,
             agent_store::engine_session_fork,
             agent_store::engine_session_revert,
+            agent_store::engine_interrupted_runs,
+            agent_store::engine_interrupted_run_dismiss,
             agent_store::engine_memory_save,
             agent_store::engine_memory_search,
             agent_store::engine_memory_delete,

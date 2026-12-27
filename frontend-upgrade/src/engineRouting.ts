@@ -1,3 +1,26 @@
+export interface InterruptedRun {
+  sessionId: string;
+  workspaceId: string;
+  title: string;
+  repoCwd: string;
+  providerId: string;
+  model: string;
+  lastPrompt: string;
+  headSeq: number;
+  toolCallsCompleted: number;
+  updatedAtMs: number;
+}
+
+export function buildResumePrompt(
+  run: Pick<InterruptedRun, 'lastPrompt' | 'toolCallsCompleted'>,
+): string {
+  const clean = run.lastPrompt.trim().slice(0, 400);
+  if (run.toolCallsCompleted > 0) {
+    return `Continue the interrupted task from where it stopped (${run.toolCallsCompleted} tool calls already completed — do not redo finished work). Original request: ${clean}`;
+  }
+  return `Continue the interrupted task from where it stopped. Original request: ${clean}`;
+}
+
 export function resolveSessionLaunch(repoCwd: string): {
   requiresFolder: boolean;
   targetRepo: string;

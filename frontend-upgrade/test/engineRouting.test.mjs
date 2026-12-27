@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { detectRunTarget, resolveSessionLaunch } from '../src/engineRouting.ts';
+import { buildResumePrompt, detectRunTarget, resolveSessionLaunch } from '../src/engineRouting.ts';
+
+test('buildResumePrompt formats continuation prompt with and without completed tool calls', () => {
+  assert.equal(
+    buildResumePrompt({ lastPrompt: 'fix tests', toolCallsCompleted: 0 }),
+    'Continue the interrupted task from where it stopped. Original request: fix tests',
+  );
+  assert.equal(
+    buildResumePrompt({ lastPrompt: 'refactor auth', toolCallsCompleted: 3 }),
+    'Continue the interrupted task from where it stopped (3 tool calls already completed — do not redo finished work). Original request: refactor auth',
+  );
+});
 
 test('resolveSessionLaunch requires a working directory before starting a session', () => {
   assert.deepEqual(resolveSessionLaunch(''), {

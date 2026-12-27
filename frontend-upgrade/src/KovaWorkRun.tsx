@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { detectRunTarget, resolveSessionLaunch } from './engineRouting';
+import { buildResumePrompt, detectRunTarget, resolveSessionLaunch, type InterruptedRun } from './engineRouting';
 import { runPollDelay } from './agentRun';
 import { isOpenCodeFreeModel } from './lastModel';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
@@ -269,6 +269,8 @@ export default function KovaWorkRun({
   const available = isTauri();
   const [repoCwd, setRepoCwd] = useState('');
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
+  const [interruptedRun, setInterruptedRun] = useState<InterruptedRun | null>(null);
+  const [resumeBusy, setResumeBusy] = useState(false);
   const [trustCandidate, setTrustCandidate] = useState('');
   const [trustPrompt, setTrustPrompt] = useState<string | null>(null);
   const [trustError, setTrustError] = useState('');
@@ -575,6 +577,50 @@ export default function KovaWorkRun({
       window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, refresh);
     };
   }, [available]);
+
+  useEffect(() => {
+    if (!available) return;
+    let alive = true;
+    invoke<InterruptedRun[]>('engine_interrupted_runs', { workspaceId: scopeKey }).then(
+      list => {
+        if (!alive) return;
+        setInterruptedRun(Array.isArray(list) && list.length > 0 ? list[0] : null);
+      },
+      () => {},
+    );
+    return () => {
+      alive = false;
+    };
+  }, [available, scopeKey]);
+
+  function resumeInterruptedRun() {
+    if (!interruptedRun || resumeBusy || !available) return;
+    const prompt = buildResumePrompt(interruptedRun);
+    const savedRepo = interruptedRun.repoCwd.trim();
+    const target = savedRepo || repoCwd.trim();
+    sessionIdRef.current = interruptedRun.sessionId;
+    if (savedRepo) setRepoCwd(savedRepo);
+    setInterruptedRun(null);
+    if (!target) {
+      setTrustError('');
+      setTrustPrompt(prompt);
+      return;
+    }
+    startPromptWithRepo(prompt, target);
+  }
+
+  async function dismissInterruptedRun() {
+    if (!interruptedRun || resumeBusy || !available) return;
+    setResumeBusy(true);
+    try {
+      await invoke('engine_interrupted_run_dismiss', { sessionId: interruptedRun.sessionId });
+      setInterruptedRun(null);
+    } catch {
+      setInterruptedRun(null);
+    } finally {
+      setResumeBusy(false);
+    }
+  }
 
   function startPromptWithRepo(prompt: string, targetRepo: string) {
     const seq = ++startSeqRef.current;
@@ -1082,6 +1128,28 @@ export default function KovaWorkRun({
 
   return (
     <section ref={runScrollRef} onScroll={handleRunScroll} className="kova-run" aria-label="Live agent output">
+      {interruptedRun && turns.length === 0 && !running && !trustPrompt && (
+        <div className="kova-trust-card" role="status" aria-label="Interrupted run">
+          <strong className="kova-trust-title">Interrupted run detected</strong>
+          <p className="kova-trust-desc">
+            {interruptedRun.title || interruptedRun.lastPrompt}
+            {interruptedRun.repoCwd.trim()
+              ? ` · ${interruptedRun.repoCwd.trim().replace(/[\\/]+$/, '').split(/[\\/]/).pop()}`
+              : ''}
+            {interruptedRun.toolCallsCompleted > 0
+              ? ` · ${interruptedRun.toolCallsCompleted} tool calls completed`
+              : ''}
+          </p>
+          <div className="kova-trust-actions">
+            <button type="button" className="kova-trust-btn-primary" disabled={resumeBusy} onClick={() => resumeInterruptedRun()}>
+              Resume run
+            </button>
+            <button type="button" className="kova-trust-btn" disabled={resumeBusy} onClick={() => void dismissInterruptedRun()}>
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
       {trustPrompt && (
         <div className="kova-trust-card" role="dialog" aria-label="Trust this folder">
           <strong className="kova-trust-title">Select a working directory</strong>

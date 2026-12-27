@@ -734,6 +734,83 @@ pub fn engine_session_fork(
     fork_session(&conn, &session_id, at_seq, title.as_deref())
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InterruptedRun {
+    pub session_id: String,
+    pub workspace_id: String,
+    pub title: String,
+    pub repo_cwd: String,
+    pub provider_id: String,
+    pub model: String,
+    pub last_prompt: String,
+    pub head_seq: i64,
+    pub tool_calls_completed: usize,
+    pub updated_at_ms: i64,
+}
+
+pub fn list_interrupted_runs(
+    conn: &Connection,
+    workspace_id: &str,
+    limit: usize,
+) -> Result<Vec<InterruptedRun>, String> {
+    let sessions = list_sessions(conn, workspace_id)?;
+    let max_check = limit.clamp(1, 20);
+    let mut out = Vec::new();
+    for s in sessions.into_iter().take(max_check) {
+        let events = list_events(conn, &s.id)?;
+        let mut latest_prompt_seq = 0i64;
+        let mut latest_prompt = String::new();
+        let mut latest_terminal_seq = 0i64;
+        for ev in &events {
+            match ev.event_type.as_str() {
+                "user_prompt" => {
+                    latest_prompt_seq = ev.seq;
+                    latest_prompt = serde_json::from_str::<serde_json::Value>(&ev.payload_json)
+                        .ok()
+                        .and_then(|v| v.get("text").and_then(|t| t.as_str()).map(str::to_string))
+                        .unwrap_or_default();
+                }
+                "run_completed" | "run_cancelled" | "run_dismissed" => {
+                    latest_terminal_seq = ev.seq;
+                }
+                _ => {}
+            }
+        }
+        if latest_prompt_seq > latest_terminal_seq {
+            let tool_calls_completed = events
+                .iter()
+                .filter(|ev| ev.seq > latest_prompt_seq && ev.event_type == "tool_result")
+                .count();
+            out.push(InterruptedRun {
+                session_id: s.id,
+                workspace_id: s.workspace_id,
+                title: s.title,
+                repo_cwd: s.repo_cwd,
+                provider_id: s.provider_id,
+                model: s.model,
+                last_prompt: latest_prompt,
+                head_seq: s.head_seq,
+                tool_calls_completed,
+                updated_at_ms: s.updated_at_ms,
+            });
+        }
+    }
+    Ok(out)
+}
+
+pub fn dismiss_interrupted_run(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<SessionEvent, String> {
+    append_event(
+        conn,
+        session_id,
+        "run_dismissed",
+        r#"{"reason":"user_dismissed"}"#,
+    )
+}
+
 #[tauri::command]
 pub fn engine_session_revert(
     store: State<'_, AgentStoreState>,
@@ -742,6 +819,25 @@ pub fn engine_session_revert(
 ) -> Result<SessionSummary, String> {
     let conn = store.0.lock().map_err(|_| "agent store lock poisoned")?;
     revert_session(&conn, &session_id, to_seq)
+}
+
+#[tauri::command]
+pub fn engine_interrupted_runs(
+    store: State<'_, AgentStoreState>,
+    workspace_id: String,
+) -> Result<Vec<InterruptedRun>, String> {
+    let conn = store.0.lock().map_err(|_| "agent store lock poisoned")?;
+    list_interrupted_runs(&conn, &workspace_id, 5)
+}
+
+#[tauri::command]
+pub fn engine_interrupted_run_dismiss(
+    store: State<'_, AgentStoreState>,
+    session_id: String,
+) -> Result<bool, String> {
+    let conn = store.0.lock().map_err(|_| "agent store lock poisoned")?;
+    dismiss_interrupted_run(&conn, &session_id)?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -789,6 +885,44 @@ pub fn engine_memory_delete(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_runs_detects_crashed_sessions_ignores_completed_and_clears_on_dismiss() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let conn = store.0.lock().unwrap();
+
+        let crashed = create_session(&conn, "company", "Crashed run", "/repo", "openai", "gpt-4.1").unwrap();
+        append_event(&conn, &crashed.id, "user_prompt", r#"{"text":"refactor auth"}"#).unwrap();
+        append_event(&conn, &crashed.id, "tool_call", r#"{"tool":"read_file"}"#).unwrap();
+        append_event(&conn, &crashed.id, "tool_result", r#"{"ok":true}"#).unwrap();
+
+        let incomplete = create_session(&conn, "company", "Incomplete run", "/repo", "openai", "gpt-4.1").unwrap();
+        append_event(&conn, &incomplete.id, "user_prompt", r#"{"text":"fix tests"}"#).unwrap();
+        append_event(&conn, &incomplete.id, "run_incomplete", r#"{"error":"network"}"#).unwrap();
+
+        let done = create_session(&conn, "company", "Done run", "/repo", "openai", "gpt-4.1").unwrap();
+        append_event(&conn, &done.id, "user_prompt", r#"{"text":"hi"}"#).unwrap();
+        append_event(&conn, &done.id, "run_completed", r#"{"turns":1}"#).unwrap();
+
+        let cancelled = create_session(&conn, "company", "Cancelled run", "/repo", "openai", "gpt-4.1").unwrap();
+        append_event(&conn, &cancelled.id, "user_prompt", r#"{"text":"bye"}"#).unwrap();
+        append_event(&conn, &cancelled.id, "run_cancelled", r#"{"turn":1}"#).unwrap();
+
+        let found = list_interrupted_runs(&conn, "company", 10).unwrap();
+        assert_eq!(found.len(), 2);
+        let c = found.iter().find(|r| r.session_id == crashed.id).unwrap();
+        assert_eq!(c.last_prompt, "refactor auth");
+        assert_eq!(c.tool_calls_completed, 1);
+        let inc = found.iter().find(|r| r.session_id == incomplete.id).unwrap();
+        assert_eq!(inc.last_prompt, "fix tests");
+        assert_eq!(inc.tool_calls_completed, 0);
+
+        dismiss_interrupted_run(&conn, &crashed.id).unwrap();
+        let after = list_interrupted_runs(&conn, "company", 10).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].session_id, incomplete.id);
+        assert!(verify_session_chain(&conn, &crashed.id).unwrap().ok);
+    }
 
     #[test]
     fn event_chain_verifies_detects_tamper_forks_and_reverts() {
