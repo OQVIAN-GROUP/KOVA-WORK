@@ -179,9 +179,28 @@ export function parseMarkdownBlocks(input: string): MdBlock[] {
 
     if (/^[-*+]\s+/.test(raw.trimStart())) {
       const items: string[] = [];
-      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trimStart())) {
-        items.push(lines[i].trimStart().replace(/^[-*+]\s+/, ''));
-        i += 1;
+      while (i < lines.length) {
+        const cur = lines[i];
+        const trimmedStart = cur.trimStart();
+        if (/^[-*+]\s+/.test(trimmedStart)) {
+          items.push(trimmedStart.replace(/^[-*+]\s+/, ''));
+          i += 1;
+          continue;
+        }
+        if (items.length > 0 && /^\s{2,}\S/.test(cur)) {
+          items[items.length - 1] += ` ${cur.trim()}`;
+          i += 1;
+          continue;
+        }
+        if (!cur.trim()) {
+          let j = i + 1;
+          while (j < lines.length && !lines[j].trim()) j += 1;
+          if (j < lines.length && /^[-*+]\s+/.test(lines[j].trimStart())) {
+            i = j;
+            continue;
+          }
+        }
+        break;
       }
       blocks.push({ kind: 'ul', items });
       continue;
@@ -189,9 +208,28 @@ export function parseMarkdownBlocks(input: string): MdBlock[] {
 
     if (/^\d+[.)]\s+/.test(raw.trimStart())) {
       const items: string[] = [];
-      while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trimStart())) {
-        items.push(lines[i].trimStart().replace(/^\d+[.)]\s+/, ''));
-        i += 1;
+      while (i < lines.length) {
+        const cur = lines[i];
+        const trimmedStart = cur.trimStart();
+        if (/^\d+[.)]\s+/.test(trimmedStart)) {
+          items.push(trimmedStart.replace(/^\d+[.)]\s+/, ''));
+          i += 1;
+          continue;
+        }
+        if (items.length > 0 && /^\s{2,}\S/.test(cur)) {
+          items[items.length - 1] += ` ${cur.trim()}`;
+          i += 1;
+          continue;
+        }
+        if (!cur.trim()) {
+          let j = i + 1;
+          while (j < lines.length && !lines[j].trim()) j += 1;
+          if (j < lines.length && /^\d+[.)]\s+/.test(lines[j].trimStart())) {
+            i = j;
+            continue;
+          }
+        }
+        break;
       }
       blocks.push({ kind: 'ol', items });
       continue;

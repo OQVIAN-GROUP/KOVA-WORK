@@ -30,7 +30,7 @@ type RunPoll = {
   cliSession?: string | null;
 };
 
-type PermissionMode = 'manual' | 'ask' | 'accept_edits' | 'bypass';
+type PermissionMode = 'plan' | 'manual' | 'ask' | 'accept_edits' | 'bypass';
 type PendingApproval = {
   callId: string;
   toolName: string;
@@ -47,16 +47,25 @@ type EnginePoll = {
   status: 'running' | 'awaiting_approval' | 'completed' | 'limited' | 'incomplete' | 'failed' | 'cancelled';
   turns: number;
   text: string;
+  thinking?: string;
   plan?: string;
   toolCalls: EngineToolOutcome[];
   usage: EngineUsage;
   pendingApproval: PendingApproval | null;
+  pendingQuestion?: PendingQuestion | null;
+  steeredMessages?: string[];
   permissionMode: PermissionMode;
   fallbackFrom?: string | null;
   maxTokensBudget?: number;
   lastEventSeq?: number | null;
   error: string | null;
   done: boolean;
+};
+
+type PendingQuestion = {
+  callId: string;
+  question: string;
+  options: string[];
 };
 
 type ActiveRun = { runId: string; turnId: string; mode: 'cli' | 'engine' };
@@ -88,6 +97,7 @@ type MessageTurn = {
   mode: 'cli' | 'engine';
   prompt: string;
   output: string;
+  thinking?: string;
   error: string;
   bin: string;
   sessionId?: string;
@@ -97,6 +107,7 @@ type MessageTurn = {
   toolCalls?: EngineToolOutcome[];
   plan?: string;
   usage?: EngineUsage;
+  steeredMessages?: string[];
   chainStatus?: 'ok' | 'broken' | 'error';
   startedAt?: number;
   durationMs?: number;
@@ -270,6 +281,8 @@ export default function KovaWorkRun({
   const available = isTauri();
   const [repoCwd, setRepoCwd] = useState('');
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
+  const [pendingQuestion, setPendingQuestion] = useState<PendingQuestion | null>(null);
+  const [questionDraft, setQuestionDraft] = useState('');
   const [interruptedRun, setInterruptedRun] = useState<InterruptedRun | null>(null);
   const [resumeBusy, setResumeBusy] = useState(false);
   const [trustCandidate, setTrustCandidate] = useState('');
@@ -806,7 +819,18 @@ export default function KovaWorkRun({
     const prompt = pendingPrompt.trim();
     onClearPending();
     if (activeRunRef.current || startingTurnIdRef.current) {
-      setQueuedPrompts(previous => [...previous, prompt]);
+      const current = activeRunRef.current;
+      if (available && current?.mode === 'engine') {
+        void invoke('engine_run_steer', { runId: current.runId, message: prompt })
+          .then(() => {
+            emitToast({ category: 'question_permission', title: 'Steered active run', body: prompt.slice(0, 80) });
+          })
+          .catch(() => {
+            setQueuedPrompts(previous => [...previous, prompt]);
+          });
+      } else {
+        setQueuedPrompts(previous => [...previous, prompt]);
+      }
       return;
     }
     if (!available) {
@@ -879,14 +903,17 @@ export default function KovaWorkRun({
         lastSnapshot = snapshot;
         unchangedPolls = 0;
         setPendingApproval(res.done ? null : (res.pendingApproval ?? null));
+        setPendingQuestion(res.done ? null : (res.pendingQuestion ?? null));
         setTurns(prev => prev.map(t => (
           t.id === turnId
             ? {
               ...t,
               output: res.text,
+              thinking: res.thinking || t.thinking,
               plan: res.plan || t.plan,
               toolCalls: res.toolCalls,
               usage: res.usage,
+              steeredMessages: res.steeredMessages && res.steeredMessages.length > 0 ? res.steeredMessages : t.steeredMessages,
               sessionId: res.sessionId,
               fallbackFrom: typeof res.fallbackFrom === 'string' && res.fallbackFrom.trim()
                 ? res.fallbackFrom.trim()
@@ -1004,10 +1031,24 @@ export default function KovaWorkRun({
     }
   }
 
+  async function respondQuestion(answer: string) {
+    const current = activeRunRef.current;
+    if (!available || !current || !pendingQuestion) return;
+    const callId = pendingQuestion.callId;
+    setPendingQuestion(null);
+    setQuestionDraft('');
+    try {
+      await invoke('engine_run_answer', { runId: current.runId, callId, answer });
+    } catch {
+      // Poll loop surfaces errors.
+    }
+  }
+
   async function cancelRun() {
     const current = activeRunRef.current;
     if (!available || !current) return;
     setPendingApproval(null);
+    setPendingQuestion(null);
     try {
       const cmd = current.mode === 'engine' ? 'engine_run_cancel' : 'agent_run_cancel';
       await invoke(cmd, { runId: current.runId });
@@ -1165,6 +1206,52 @@ export default function KovaWorkRun({
         </div>
   ) : null;
 
+  const questionCard = !pendingApproval && pendingQuestion ? (
+        <div className="kova-trust-card" role="dialog" aria-label="Agent question">
+          <strong className="kova-trust-title">{pendingQuestion.question}</strong>
+          {pendingQuestion.options.length > 0 && (
+            <div className="kova-trust-actions" style={{ flexWrap: 'wrap' }}>
+              {pendingQuestion.options.map(opt => (
+                <button
+                  key={opt}
+                  type="button"
+                  className="kova-trust-btn"
+                  onClick={() => void respondQuestion(opt)}
+                >
+                  {opt}
+                </button>
+              ))}
+            </div>
+          )}
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <input
+              type="text"
+              className="kova-trust-input"
+              placeholder="Type a custom answer…"
+              value={questionDraft}
+              onChange={e => setQuestionDraft(e.target.value)}
+              onKeyDown={e => {
+                if (e.key === 'Enter' && questionDraft.trim()) {
+                  e.preventDefault();
+                  void respondQuestion(questionDraft.trim());
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="kova-trust-btn-primary"
+              disabled={!questionDraft.trim()}
+              onClick={() => void respondQuestion(questionDraft.trim())}
+            >
+              Send
+            </button>
+            <button type="button" className="kova-trust-btn" onClick={() => void respondQuestion('')}>
+              Skip
+            </button>
+          </div>
+        </div>
+  ) : null;
+
   return (
     <section ref={runScrollRef} onScroll={handleRunScroll} className="kova-run" aria-label="Live agent output">
       {interruptedRun && turns.length === 0 && !running && !trustPrompt && (
@@ -1223,6 +1310,7 @@ export default function KovaWorkRun({
         </div>
       )}
       {approvalCard && (approvalTarget ? createPortal(approvalCard, approvalTarget) : approvalCard)}
+      {questionCard && (approvalTarget ? createPortal(questionCard, approvalTarget) : questionCard)}
       {turns.length > 0 && (
         <div className="kova-turns">
           {turns.map((turn, idx) => {
@@ -1352,8 +1440,21 @@ export default function KovaWorkRun({
                             </button>
                             {stepsOpen && (
                               <div className="kova-steps-body">
+                                {turn.steeredMessages && turn.steeredMessages.length > 0 && (
+                                  <div className="kova-steered-list">
+                                    {turn.steeredMessages.map((msg, si) => (
+                                      <div key={si} className="kova-steered-chip">
+                                        <strong>Steered:</strong> {msg}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
                                 {turn.plan && <div><strong>Plan</strong><div>{turn.plan}</div></div>}
-                                {parsed.thinking && <div>{parsed.thinking}</div>}
+                                {(turn.thinking || parsed.thinking) && (
+                                  <div style={{ maxHeight: 220, overflowY: 'auto', whiteSpace: 'pre-wrap', opacity: 0.85 }}>
+                                    {[turn.thinking, parsed.thinking].filter(Boolean).join('\n\n')}
+                                  </div>
+                                )}
                                 {turn.toolCalls?.map(tc => {
                                   const labels: Record<string, string> = {
                                     read_file: tc.running ? 'Reading' : 'Read',

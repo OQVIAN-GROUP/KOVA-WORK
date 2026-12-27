@@ -183,7 +183,7 @@ function App() {
   const [homeRunMode,setHomeRunMode] = useState<'engine'|'cli'>(() => (
     ['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(savedModel.modelKey) ? 'cli' : 'engine'
   ));
-  const [homePermissionMode,setHomePermissionMode] = useState<'manual'|'ask'|'accept_edits'|'bypass'>('ask');
+  const [homePermissionMode,setHomePermissionMode] = useState<'plan'|'manual'|'ask'|'accept_edits'|'bypass'>('ask');
   const [workbenchOpen,setWorkbenchOpen] = useState(false);
   const [workbenchView,setWorkbenchView] = useState<WorkbenchView>('launcher');
   const [workbenchWidth,setWorkbenchWidth] = useState<WorkbenchWidthMode>('dock');

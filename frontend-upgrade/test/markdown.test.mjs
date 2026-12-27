@@ -118,6 +118,14 @@ test('suggestFollowUps and computeLineDiff return crisp deterministic output', (
 test('KOVA thinking verbs are distinct, non-empty, and rotate cleanly', () => {
   assert.ok(KOVA_THINKING_VERBS.length >= 8);
   assert.equal(new Set(KOVA_THINKING_VERBS).size, KOVA_THINKING_VERBS.length);
+});
+
+test('parseMarkdownBlocks keeps loose ordered lists in a single ol block', () => {
+  const md = '1. First item\n\n2. Second item\n\n3. Third item';
+  const blocks = parseMarkdownBlocks(md);
+  assert.equal(blocks.length, 1);
+  assert.equal(blocks[0].kind, 'ol');
+  assert.deepEqual(blocks[0].items, ['First item', 'Second item', 'Third item']);
   for (const verb of KOVA_THINKING_VERBS) {
     assert.ok(verb.length >= 4);
     assert.ok(!/gobbl|boogi|combobulat/i.test(verb));

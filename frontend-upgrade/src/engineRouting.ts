@@ -21,9 +21,12 @@ export function engineSnapshotKey(res: {
   status: string;
   done: boolean;
   text: string;
+  thinking?: string;
   plan?: string;
   toolCalls: ReadonlyArray<{ ok?: boolean; running?: boolean; output?: string }>;
   pendingApproval?: { callId: string } | null;
+  pendingQuestion?: { callId: string } | null;
+  steeredMessages?: ReadonlyArray<string>;
   usage?: { totalTokens?: number };
   error?: string | null;
 }): string {
@@ -32,10 +35,13 @@ export function engineSnapshotKey(res: {
     res.status,
     res.done ? 1 : 0,
     res.text.length,
+    res.thinking?.length ?? 0,
     res.plan?.length ?? 0,
     res.toolCalls.length,
     lastTool ? `${lastTool.ok ? 1 : 0}${lastTool.running ? 1 : 0}:${lastTool.output?.length ?? 0}` : '',
     res.pendingApproval?.callId ?? '',
+    res.pendingQuestion?.callId ?? '',
+    res.steeredMessages?.length ?? 0,
     res.usage?.totalTokens ?? 0,
     res.error ?? '',
   ].join('|');

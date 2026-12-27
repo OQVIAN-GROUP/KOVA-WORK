@@ -106,6 +106,7 @@ pub enum EngineRunStatus {
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionMode {
+    Plan,
     Manual,
     #[default]
     Ask,
@@ -136,6 +137,22 @@ struct ApprovalGate {
     decision: Mutex<Option<(String, ApprovalDecision)>>,
     cv: Condvar,
 }
+
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingQuestion {
+    pub call_id: String,
+    pub question: String,
+    pub options: Vec<String>,
+}
+
+#[derive(Default)]
+struct QuestionGate {
+    answer: Mutex<Option<(String, String)>>,
+    cv: Condvar,
+}
+
+type AskUserCallback<'a> = &'a (dyn Fn(&str, &str, &[String]) -> String + Sync);
 
 fn is_read_only_tool(name: &str) -> bool {
     matches!(
@@ -237,7 +254,7 @@ pub fn requires_approval_with_context(
     match mode {
         PermissionMode::Bypass => false,
         PermissionMode::AcceptEdits => !is_edit_tool(tool_name),
-        PermissionMode::Ask | PermissionMode::Manual => true,
+        PermissionMode::Plan | PermissionMode::Ask | PermissionMode::Manual => true,
     }
 }
 
@@ -492,10 +509,13 @@ pub struct EngineRunSnapshot {
     pub turns: usize,
     pub max_turns: usize,
     pub text: String,
+    pub thinking: String,
     pub plan: String,
     pub tool_calls: Vec<ToolOutcome>,
     pub usage: EngineUsage,
     pub pending_approval: Option<PendingApproval>,
+    pub pending_question: Option<PendingQuestion>,
+    pub steered_messages: Vec<String>,
     pub permission_mode: PermissionMode,
     pub error: Option<String>,
     pub done: bool,
@@ -515,6 +535,8 @@ struct EngineRunEntry {
     snap: Arc<Mutex<EngineRunSnapshot>>,
     cancelled: Arc<AtomicBool>,
     gate: Arc<ApprovalGate>,
+    question_gate: Arc<QuestionGate>,
+    steer_queue: Arc<Mutex<Vec<String>>>,
     active_child: Arc<Mutex<Option<Child>>>,
 }
 
@@ -535,6 +557,7 @@ impl AgentEngineState {
             r.cancelled.store(true, Ordering::Relaxed);
             kill_active_child(&r.active_child);
             r.gate.cv.notify_all();
+            r.question_gate.cv.notify_all();
         }
     }
 }
@@ -667,10 +690,11 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "start_preview",
-            "description": "Preview a static site on localhost for 30 minutes.",
+            "description": "Serve static site on localhost and open in browser.",
             "parameters": { "type": "object", "required": ["path"], "properties": {
                 "path": { "type": "string" },
-                "port": { "type": "integer", "minimum": 1024, "maximum": 65535 }
+                "port": { "type": "integer", "minimum": 1024, "maximum": 65535 },
+                "open_browser": { "type": "boolean" }
             }}
         }}),
         json!({ "type": "function", "function": {
@@ -750,6 +774,14 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
             "description": "Load a specialized skill's SKILL.md instructions on demand by skill ID.",
             "parameters": { "type": "object", "required": ["id"], "properties": {
                 "id": { "type": "string", "description": "Skill ID from the available skills list" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "ask_user",
+            "description": "Pause and ask the user a clarifying question with optional clickable choices when a requirement is ambiguous.",
+            "parameters": { "type": "object", "required": ["question"], "properties": {
+                "question": { "type": "string", "description": "Clear, concise question for the user" },
+                "options": { "type": "array", "items": { "type": "string" }, "description": "Optional short choices (up to 5)" }
             }}
         }}),
     ];
@@ -1162,7 +1194,7 @@ pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static st
              - Files & paths: read before editing, treat unfamiliar files as user work, keep edits minimal and idiomatic, and verify with tests/builds before claiming done.\n\
              - Memory & skills: check memory_recall when prior context matters, save durable user preferences/lessons with memory_save, and call load_skill(id) when a listed skill matches.\n\
              - Live info: use web_search/web_fetch proactively for current facts, docs, weather, or URLs; compute local times from Current UTC time below.\n\
-             - Honesty: never invent outputs, URLs, or results. When blocked, report the exact error clearly. Be concise, practical, and honest about the underlying model you are running."
+             - Honesty: never invent outputs, URLs, or results. When blocked, report the exact error clearly. Be concise, practical, and honest about the underlying model you are running. Use ask_user when a requirement is ambiguous."
         }
     }
 }
@@ -3937,49 +3969,110 @@ pub(crate) fn execute_tool_with_runtime(
             if !(1024..=65535).contains(&port) {
                 return Err("Preview port must be between 1024 and 65535".into());
             }
-            let mut child = no_window(Command::new("python3"))
-                .args(["-u", "-c", include_str!("preview_server.py")])
-                .arg(&dir)
-                .arg(port.to_string())
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(|e| format!("Could not start preview with python3: {e}"))?;
-            let stdout = child
-                .stdout
-                .take()
-                .ok_or("Could not read preview startup")?;
-            let (tx, rx) = mpsc::channel();
+            let open_browser = call
+                .args
+                .get("open_browser")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let listener = std::net::TcpListener::bind(("127.0.0.1", port as u16))
+                .or_else(|_| std::net::TcpListener::bind(("127.0.0.1", 0)))
+                .map_err(|e| format!("Could not bind local preview server: {e}"))?;
+            let bound_port = listener
+                .local_addr()
+                .map_err(|e| format!("Could not read preview port: {e}"))?
+                .port();
+            let _ = listener.set_nonblocking(true);
+            let canon_dir = fs::canonicalize(&dir).unwrap_or(dir);
             thread::spawn(move || {
-                let mut line = String::new();
-                let _ = BufReader::new(stdout).read_line(&mut line);
-                let _ = tx.send(line);
-            });
-            if !rx
-                .recv_timeout(Duration::from_secs(5))
-                .is_ok_and(|line| line.starts_with("Serving HTTP"))
-            {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "Preview failed to start on port {port}; try another port or check python3"
-                ));
-            }
-            thread::spawn(move || {
+                use std::io::Write;
                 let deadline = Instant::now() + Duration::from_secs(1800);
                 while Instant::now() < deadline {
-                    if !matches!(child.try_wait(), Ok(None)) {
-                        return;
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                            let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                            let mut buf = [0u8; 4096];
+                            let Ok(n) = stream.read(&mut buf) else {
+                                continue;
+                            };
+                            if n == 0 {
+                                continue;
+                            }
+                            let req_line = String::from_utf8_lossy(&buf[..n])
+                                .lines()
+                                .next()
+                                .unwrap_or("")
+                                .to_string();
+                            let mut parts = req_line.split_whitespace();
+                            let method = parts.next().unwrap_or("");
+                            let raw_target = parts.next().unwrap_or("/");
+                            if method != "GET" && method != "HEAD" {
+                                let _ = stream.write_all(
+                                    b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                );
+                                continue;
+                            }
+                            let path_only = raw_target
+                                .split(['?', '#'])
+                                .next()
+                                .unwrap_or("/")
+                                .trim_start_matches('/')
+                                .replace("%20", " ");
+                            let rel = if path_only.is_empty() {
+                                "index.html"
+                            } else {
+                                path_only.as_str()
+                            };
+                            let rel_path = Path::new(rel);
+                            let safe = !rel_path.is_absolute()
+                                && !rel_path
+                                    .components()
+                                    .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)));
+                            let resolved = if safe {
+                                fs::canonicalize(canon_dir.join(rel_path)).ok()
+                            } else {
+                                None
+                            };
+                            match resolved {
+                                Some(fp) if fp.starts_with(&canon_dir) && fp.is_file() => {
+                                    if let Ok(bytes) = fs::read(&fp) {
+                                        let mime = preview_mime_type(&fp);
+                                        let head = format!(
+                                            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+                                            bytes.len()
+                                        );
+                                        let _ = stream.write_all(head.as_bytes());
+                                        if method == "GET" {
+                                            let _ = stream.write_all(&bytes);
+                                        }
+                                    } else {
+                                        let _ = stream.write_all(
+                                            b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                        );
+                                    }
+                                }
+                                _ => {
+                                    let _ = stream.write_all(
+                                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found",
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(25));
+                        }
+                        Err(_) => break,
                     }
-                    thread::sleep(Duration::from_secs(1));
                 }
-                let _ = child.kill();
-                let _ = child.wait();
             });
-            Ok(format!(
-                "Preview running at http://127.0.0.1:{port}/ for up to 30 minutes."
-            ))
+            let url = format!("http://127.0.0.1:{bound_port}/");
+            let opened = open_browser && open_url_in_browser(&url);
+            let note = if opened {
+                "opened in your browser"
+            } else {
+                "open this URL in your browser"
+            };
+            Ok(format!("Preview running at {url} ({note}) for up to 30 minutes."))
         })(),
         "run_command" => (|| -> Result<String, String> {
             let raw_command = call
@@ -5560,6 +5653,117 @@ fn canonical_fallback_provider_id(raw: &str) -> String {
     }
 }
 
+fn preview_mime_type(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("html" | "htm") => "text/html; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("ico") => "image/x-icon",
+        Some("wasm") => "application/wasm",
+        Some("glb") => "model/gltf-binary",
+        Some("gltf") => "model/gltf+json",
+        Some("txt") => "text/plain; charset=utf-8",
+        _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+fn open_url_in_browser(_url: &str) -> bool {
+    false
+}
+
+#[cfg(not(test))]
+fn open_url_in_browser(url: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        no_window(Command::new("xdg-open"))
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        no_window(Command::new("open"))
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        no_window(Command::new("cmd"))
+            .args(["/C", "start", "", url])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+fn extract_sse_reasoning_delta(protocol: ApiProtocol, val: &Value) -> Option<String> {
+    match protocol {
+        ApiProtocol::OpenAiCompat => val
+            .get("choices")?
+            .as_array()?
+            .first()?
+            .get("delta")
+            .and_then(|d| d.get("reasoning").or_else(|| d.get("reasoning_content")))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        ApiProtocol::Anthropic => {
+            if val.get("type").and_then(Value::as_str) != Some("content_block_delta") {
+                return None;
+            }
+            let delta = val.get("delta")?;
+            if delta.get("type").and_then(Value::as_str) != Some("thinking_delta") {
+                return None;
+            }
+            delta
+                .get("thinking")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        }
+        ApiProtocol::Gemini => {
+            let parts = val
+                .get("candidates")?
+                .as_array()?
+                .first()?
+                .get("content")?
+                .get("parts")?
+                .as_array()?;
+            let mut out = String::new();
+            for p in parts {
+                if p.get("thought").and_then(Value::as_bool) == Some(true) {
+                    if let Some(t) = p.get("text").and_then(Value::as_str) {
+                        out.push_str(t);
+                    }
+                }
+            }
+            (!out.is_empty()).then_some(out)
+        }
+    }
+}
+
 fn is_free_model_id(model: &str) -> bool {
     let lower = model.trim().to_ascii_lowercase();
     lower == "kilo-auto/free" || lower.ends_with(":free") || lower.ends_with("/free")
@@ -5992,6 +6196,20 @@ fn execute_gated_tool(
     on_tool_chunk: Option<&ToolChunkCallback>,
     approve: &mut impl FnMut(&ToolCall, PermissionMode) -> ApprovalDecision,
 ) -> (ToolOutcome, bool) {
+    if *mode == PermissionMode::Plan && !is_read_only_tool(&tc.name) {
+        return (
+            ToolOutcome {
+                call_id: tc.id.clone(),
+                name: tc.name.clone(),
+                summary: summarize_tool_call(tc),
+                ok: false,
+                output: "Blocked: Plan mode is read-only. Inspect with read-only tools and present a step-by-step plan for the user to approve.".into(),
+                running: false,
+                change: None,
+            },
+            false,
+        );
+    }
     let contract_verdict = evaluate_intent_contract(contract, &tc.name, &tc.args, writes_so_far);
     if let PolicyVerdict::Deny(reason) = &contract_verdict {
         let outcome = ToolOutcome {
@@ -6129,6 +6347,65 @@ struct LoopOptions<'a> {
     fallback_from: Option<&'a str>,
     last_event_seq: Option<&'a AtomicI64>,
     on_tool_chunk: Option<ToolChunkCallback>,
+    steer_queue: Option<&'a Arc<Mutex<Vec<String>>>>,
+    ask_user: Option<AskUserCallback<'a>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn drain_steer_messages(
+    protocol: ApiProtocol,
+    steer_queue: Option<&Arc<Mutex<Vec<String>>>>,
+    messages: &mut Vec<Value>,
+    store: Option<&AgentStoreState>,
+    session_id: &str,
+    last_event_seq_atomic: Option<&AtomicI64>,
+    last_event_seq: &mut Option<i64>,
+) -> usize {
+    let Some(queue) = steer_queue else {
+        return 0;
+    };
+    let drained: Vec<String> = match queue.lock() {
+        Ok(mut q) => q.drain(..).collect(),
+        Err(_) => return 0,
+    };
+    let mut added = 0usize;
+    for raw in drained {
+        let clean = raw.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        let text = format!("[User steer]: {clean}");
+        let msg = match protocol {
+            ApiProtocol::Anthropic => json!({
+                "role": "user",
+                "content": [{ "type": "text", "text": text }]
+            }),
+            ApiProtocol::Gemini => json!({
+                "role": "user",
+                "parts": [{ "text": text }]
+            }),
+            ApiProtocol::OpenAiCompat => json!({
+                "role": "user",
+                "content": text
+            }),
+        };
+        messages.push(msg);
+        if let Some(st) = store {
+            if let Ok(conn) = st.0.lock() {
+                if let Ok(ev) = append_event(
+                    &conn,
+                    session_id,
+                    "user_steer",
+                    &json!({ "text": clean }).to_string(),
+                ) {
+                    *last_event_seq = Some(last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)));
+                    record_event_seq(last_event_seq_atomic, ev.seq);
+                }
+            }
+        }
+        added += 1;
+    }
+    added
 }
 
 fn load_prior_conversation_messages(
@@ -6249,6 +6526,8 @@ where
         fallback_from: None,
         last_event_seq: None,
         on_tool_chunk: None,
+        steer_queue: None,
+        ask_user: None,
     };
     run_agent_loop_with_options(
         protocol,
@@ -6346,6 +6625,17 @@ where
     }
 
     for turn in 1..=limit {
+        if turn > 1 {
+            drain_steer_messages(
+                protocol,
+                opts.steer_queue,
+                &mut messages,
+                store,
+                session_id,
+                opts.last_event_seq,
+                &mut last_event_seq,
+            );
+        }
         if halt_no_progress {
             limit_reason = "KOVA paused: model stopped making progress (repeated identical tool calls).".to_string();
             break;
@@ -6382,6 +6672,9 @@ where
                     cache_creation_tokens: 0,
                 },
                 pending_approval: None,
+                pending_question: None,
+                steered_messages: Vec::new(),
+                thinking: String::new(),
                 permission_mode,
                 error: None,
                 done: true,
@@ -6498,6 +6791,9 @@ where
                     cache_creation_tokens: 0,
                 },
                 pending_approval: None,
+                pending_question: None,
+                steered_messages: Vec::new(),
+                thinking: String::new(),
                 permission_mode,
                 error: Some(reason),
                 done: true,
@@ -6508,6 +6804,19 @@ where
         }
 
         if resp.tool_calls.is_empty() {
+            if turn < limit
+                && drain_steer_messages(
+                    protocol,
+                    opts.steer_queue,
+                    &mut messages,
+                    store,
+                    session_id,
+                    opts.last_event_seq,
+                    &mut last_event_seq,
+                ) > 0
+            {
+                continue;
+            }
             on_progress(turn, &final_text, &outcomes, total_in, total_out);
             if let Some(st) = store {
                 if let Ok(conn) = st.0.lock() {
@@ -6561,6 +6870,9 @@ where
                     cache_creation_tokens: 0,
                 },
                 pending_approval: None,
+                pending_question: None,
+                steered_messages: Vec::new(),
+                thinking: String::new(),
                 permission_mode,
                 error: None,
                 done: true,
@@ -6657,6 +6969,9 @@ where
                         cache_creation_tokens: 0,
                     },
                     pending_approval: None,
+                pending_question: None,
+                steered_messages: Vec::new(),
+                thinking: String::new(),
                     permission_mode,
                     error: None,
                     done: true,
@@ -6798,6 +7113,70 @@ where
                     }
                 }
                 (pre, true)
+            } else if tc.name == "ask_user" {
+                let question = cap_utf8(
+                    tc.args
+                        .get("question")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim(),
+                    400,
+                );
+                let options: Vec<String> = tc
+                    .args
+                    .get("options")
+                    .and_then(|v| v.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|x| x.as_str())
+                            .map(|s| cap_utf8(s.trim(), 120))
+                            .filter(|s| !s.is_empty())
+                            .take(5)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let outcome = if question.is_empty() {
+                    ToolOutcome {
+                        call_id: tc.id.clone(),
+                        name: tc.name.clone(),
+                        summary: "ask_user".into(),
+                        ok: false,
+                        output: "ask_user requires a non-empty 'question'".into(),
+                        running: false,
+                        change: None,
+                    }
+                } else {
+                    let ans = if let Some(cb) = opts.ask_user {
+                        cb(&tc.id, &question, &options)
+                    } else {
+                        String::new()
+                    };
+                    let out = if ans.trim().is_empty() {
+                        "Interactive user input unavailable; proceed with the safest default.".into()
+                    } else {
+                        format!("User answered: {}", cap_utf8(ans.trim(), 2000))
+                    };
+                    ToolOutcome {
+                        call_id: tc.id.clone(),
+                        name: tc.name.clone(),
+                        summary: cap_utf8(&question, 80),
+                        ok: true,
+                        output: out,
+                        running: false,
+                        change: None,
+                    }
+                };
+                if let Some(st) = store {
+                    if let Ok(conn) = st.0.lock() {
+                        if let Ok(ev) = append_event(&conn, session_id, "tool_call", &json!(tc).to_string()) {
+                            record_event_seq(opts.last_event_seq, ev.seq);
+                        }
+                        if let Ok(ev) = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string()) {
+                            record_event_seq(opts.last_event_seq, ev.seq);
+                        }
+                    }
+                }
+                (outcome, true)
             } else {
                 execute_gated_tool(
                     repo_root,
@@ -7030,6 +7409,9 @@ where
             cache_creation_tokens: 0,
         },
         pending_approval: None,
+        pending_question: None,
+        steered_messages: Vec::new(),
+        thinking: String::new(),
         permission_mode,
         error: None,
         done: true,
@@ -7266,6 +7648,16 @@ pub(crate) fn start_engine_run_inner(
             }
         }
     }
+    let mode = permission_mode.unwrap_or_default();
+    if mode == PermissionMode::Plan {
+        system_parts.push(
+            "Mode: PLAN (read-only). Research with read-only tools only and output a clear, actionable step-by-step plan. Do not edit files or run commands.".into(),
+        );
+    } else if mode == PermissionMode::Bypass {
+        system_parts.push(
+            "Mode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.".into(),
+        );
+    }
     let system_prompt = system_parts.join("\n\n");
     let (secret, expected_key_label, effective_secret_name) =
         resolve_provider_secret(&provider, secret_name.as_deref());
@@ -7302,6 +7694,9 @@ pub(crate) fn start_engine_run_inner(
             cache_creation_tokens: 0,
         },
         pending_approval: None,
+        pending_question: None,
+        steered_messages: Vec::new(),
+        thinking: String::new(),
         permission_mode: mode,
         error: None,
         done: false,
@@ -7327,12 +7722,16 @@ pub(crate) fn start_engine_run_inner(
                 }
             }
         }
+        let question_gate = Arc::new(QuestionGate::default());
+        let steer_queue = Arc::new(Mutex::new(Vec::new()));
         runs.insert(
             run_id.clone(),
             EngineRunEntry {
                 snap: Arc::clone(&snap),
                 cancelled: Arc::clone(&cancelled),
                 gate: Arc::clone(&gate),
+                question_gate: Arc::clone(&question_gate),
+                steer_queue: Arc::clone(&steer_queue),
                 active_child: Arc::clone(&active_child),
             },
         );
@@ -7341,6 +7740,13 @@ pub(crate) fn start_engine_run_inner(
     let snap_t = Arc::clone(&snap);
     let cancel_t = Arc::clone(&cancelled);
     let gate_t = Arc::clone(&gate);
+    let (question_gate_t, steer_queue_t) = {
+        let runs = engine_state.0.lock().map_err(|_| "engine lock poisoned")?;
+        let entry = runs
+            .get(&run_id)
+            .ok_or_else(|| format!("Unknown engine run_id: {run_id}"))?;
+        (Arc::clone(&entry.question_gate), Arc::clone(&entry.steer_queue))
+    };
     let child_t = Arc::clone(&active_child);
     let saw_untrusted_t = Arc::new(AtomicBool::new(false));
     let saw_untrusted_approve = Arc::clone(&saw_untrusted_t);
@@ -7474,6 +7880,57 @@ pub(crate) fn start_engine_run_inner(
                     }
                 }) as ToolChunkCallback
             });
+            let ask_user_cb = |call_id: &str, question: &str, options: &[String]| -> String {
+                let q_snap = if let Ok(mut g) = snap_t.lock() {
+                    g.status = EngineRunStatus::AwaitingApproval;
+                    g.pending_question = Some(PendingQuestion {
+                        call_id: call_id.to_string(),
+                        question: question.to_string(),
+                        options: options.to_vec(),
+                    });
+                    Some(g.clone())
+                } else {
+                    None
+                };
+                if let Some(ref s) = q_snap {
+                    emit_run_snapshot(&emitter, s, &last_emit_ms, true);
+                }
+                let ans = {
+                    let mut slot = match question_gate_t.answer.lock() {
+                        Ok(g) => g,
+                        Err(_) => return String::new(),
+                    };
+                    loop {
+                        if cancel_t.load(Ordering::Relaxed) {
+                            break String::new();
+                        }
+                        if let Some((cid, text)) = slot.take() {
+                            if cid == call_id {
+                                break text;
+                            }
+                        }
+                        let (next, _) = match question_gate_t
+                            .cv
+                            .wait_timeout(slot, Duration::from_millis(150))
+                        {
+                            Ok(pair) => pair,
+                            Err(_) => return String::new(),
+                        };
+                        slot = next;
+                    }
+                };
+                let cleared_snap = if let Ok(mut g) = snap_t.lock() {
+                    g.pending_question = None;
+                    g.status = EngineRunStatus::Running;
+                    Some(g.clone())
+                } else {
+                    None
+                };
+                if let Some(ref s) = cleared_snap {
+                    emit_run_snapshot(&emitter, s, &last_emit_ms, true);
+                }
+                ans
+            };
             let opts = LoopOptions {
                 active_child: &child_t,
                 max_total_tokens: MAX_RUN_TOTAL_TOKENS.saturating_sub(plan_usage.total_tokens),
@@ -7483,6 +7940,8 @@ pub(crate) fn start_engine_run_inner(
                 fallback_from,
                 last_event_seq: Some(&last_event_seq_t),
                 on_tool_chunk: tool_chunk_cb,
+                steer_queue: Some(&steer_queue_t),
+                ask_user: Some(&ask_user_cb),
             };
             run_agent_loop_with_options(
                 attempt_protocol,
@@ -7867,6 +8326,7 @@ pub(crate) fn cancel_engine_run_inner(
     entry.cancelled.store(true, Ordering::Relaxed);
     kill_active_child(&entry.active_child);
     entry.gate.cv.notify_all();
+    entry.question_gate.cv.notify_all();
     Ok(json!({ "cancelled": true, "runId": run_id }))
 }
 
@@ -7938,6 +8398,73 @@ pub async fn engine_run_start(
         )
     })
     .await
+}
+
+pub(crate) fn steer_engine_run_inner(
+    engine_state: &AgentEngineState,
+    run_id: &str,
+    message: &str,
+) -> Result<Value, String> {
+    let clean = cap_utf8(message.trim(), 4096);
+    if clean.is_empty() {
+        return Err("Steer message cannot be empty".into());
+    }
+    let (queue, snap) = {
+        let runs = engine_state.0.lock().map_err(|_| "engine lock poisoned")?;
+        let entry = runs
+            .get(run_id)
+            .ok_or_else(|| format!("Unknown engine run_id: {run_id}"))?;
+        (Arc::clone(&entry.steer_queue), Arc::clone(&entry.snap))
+    };
+    let mut q = queue.lock().map_err(|_| "steer queue lock poisoned")?;
+    if q.len() >= 8 {
+        return Err("Too many queued steer messages (max 8)".into());
+    }
+    q.push(clean.clone());
+    drop(q);
+    if let Ok(mut g) = snap.lock() {
+        g.steered_messages.push(clean.clone());
+    }
+    Ok(json!({ "ok": true, "runId": run_id, "message": clean }))
+}
+
+pub(crate) fn answer_engine_run_inner(
+    engine_state: &AgentEngineState,
+    run_id: &str,
+    call_id: &str,
+    answer: &str,
+) -> Result<Value, String> {
+    let qgate = {
+        let runs = engine_state.0.lock().map_err(|_| "engine lock poisoned")?;
+        let entry = runs
+            .get(run_id)
+            .ok_or_else(|| format!("Unknown engine run_id: {run_id}"))?;
+        Arc::clone(&entry.question_gate)
+    };
+    let clean = cap_utf8(answer.trim(), 2000);
+    let mut slot = qgate.answer.lock().map_err(|_| "question lock poisoned")?;
+    *slot = Some((call_id.to_string(), clean.clone()));
+    qgate.cv.notify_all();
+    Ok(json!({ "ok": true, "runId": run_id, "callId": call_id, "answer": clean }))
+}
+
+#[tauri::command]
+pub fn engine_run_steer(
+    engine_state: State<'_, AgentEngineState>,
+    run_id: String,
+    message: String,
+) -> Result<Value, String> {
+    steer_engine_run_inner(engine_state.inner(), &run_id, &message)
+}
+
+#[tauri::command]
+pub fn engine_run_answer(
+    engine_state: State<'_, AgentEngineState>,
+    run_id: String,
+    call_id: String,
+    answer: String,
+) -> Result<Value, String> {
+    answer_engine_run_inner(engine_state.inner(), &run_id, &call_id, &answer)
 }
 
 #[tauri::command]
@@ -8160,6 +8687,8 @@ mod tests {
                 fallback_from: None,
                 last_event_seq: None,
                 on_tool_chunk: None,
+                steer_queue: None,
+                ask_user: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -8437,8 +8966,8 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 26);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 27);
+        assert_eq!(base_tools.as_array().unwrap().len(), 27);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 28);
         for required in [
             "edit_file",
             "create_dir",
@@ -8877,6 +9406,8 @@ mod tests {
 
     #[test]
     fn permission_modes_gate_manual_ask_accept_edits_and_bypass() {
+        assert!(!requires_approval(PermissionMode::Plan, "read_file"));
+        assert!(requires_approval(PermissionMode::Plan, "write_file"));
         assert!(!requires_approval(PermissionMode::Manual, "read_file"));
         assert!(requires_approval(PermissionMode::Manual, "write_file"));
         assert!(requires_approval(PermissionMode::Ask, "edit_file"));
@@ -9276,6 +9807,8 @@ mod tests {
                 fallback_from: None,
                 last_event_seq: None,
                 on_tool_chunk: None,
+                steer_queue: None,
+                ask_user: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -9482,7 +10015,7 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 5);
-        assert_eq!(full_tools.as_array().unwrap().len(), 26);
+        assert_eq!(full_tools.as_array().unwrap().len(), 27);
         assert!(is_read_only_tool("load_skill") && is_untrusted_external_tool("load_skill"));
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(
@@ -9909,6 +10442,8 @@ mod tests {
                 fallback_from: None,
                 last_event_seq: None,
                 on_tool_chunk: None,
+                steer_queue: None,
+                ask_user: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -10381,6 +10916,236 @@ mod tests {
         assert!(is_free_model_id("z-ai/glm-5.3:free"));
         assert!(is_free_model_id("kilo-auto/free"));
         assert!(!is_free_model_id("anthropic/claude-sonnet-4"));
+    }
+
+    #[test]
+    fn sse_reasoning_delta_extracts_openai_anthropic_and_gemini_thinking() {
+        let oai = json!({ "choices": [{ "delta": { "reasoning": "step 1" } }] });
+        assert_eq!(
+            extract_sse_reasoning_delta(ApiProtocol::OpenAiCompat, &oai).as_deref(),
+            Some("step 1")
+        );
+        let oai_rc = json!({ "choices": [{ "delta": { "reasoning_content": "step 2" } }] });
+        assert_eq!(
+            extract_sse_reasoning_delta(ApiProtocol::OpenAiCompat, &oai_rc).as_deref(),
+            Some("step 2")
+        );
+        let anth = json!({
+            "type": "content_block_delta",
+            "delta": { "type": "thinking_delta", "thinking": "hmm" }
+        });
+        assert_eq!(
+            extract_sse_reasoning_delta(ApiProtocol::Anthropic, &anth).as_deref(),
+            Some("hmm")
+        );
+        let gem = json!({
+            "candidates": [{ "content": { "parts": [
+                { "thought": true, "text": "plan a" },
+                { "text": "visible" }
+            ]}}]
+        });
+        assert_eq!(
+            extract_sse_reasoning_delta(ApiProtocol::Gemini, &gem).as_deref(),
+            Some("plan a")
+        );
+    }
+
+    #[test]
+    fn start_preview_serves_index_html_without_python() {
+        use std::io::Write;
+        let dir = std::env::temp_dir().join(format!(
+            "kova_preview_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("index.html"), "<h1>Hello KOVA</h1>").unwrap();
+        let call = ToolCall {
+            id: "call-prev".into(),
+            name: "start_preview".into(),
+            args: json!({ "path": ".", "port": 0, "open_browser": false }),
+        };
+        // port 0 is rejected by range check; pick an ephemeral-range port via bind or use 18080
+        let call = ToolCall {
+            id: call.id,
+            name: call.name,
+            args: json!({ "path": ".", "port": 18432, "open_browser": false }),
+        };
+        let msg = execute_tool(&dir, "company", None, &call).output;
+        assert!(msg.starts_with("Preview running at http://127.0.0.1:"), "{msg}");
+        let url_part = msg.split_whitespace().nth(3).unwrap();
+        let port_str = url_part
+            .trim_start_matches("http://127.0.0.1:")
+            .trim_end_matches('/');
+        let port: u16 = port_str.parse().unwrap();
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .write_all(b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")
+            .unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "{resp}");
+        assert!(resp.contains("<h1>Hello KOVA</h1>"), "{resp}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn mid_run_steer_injects_user_message_into_active_loop() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova_steer_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let active_child = Arc::new(Mutex::new(None));
+        let steer_queue = Arc::new(Mutex::new(Vec::new()));
+        let cancelled = AtomicBool::new(false);
+        let mut turn_idx = 0usize;
+        let mut saw_steer = false;
+        let snap = run_agent_loop_with_options(
+            ApiProtocol::OpenAiCompat,
+            &dir,
+            "company",
+            "sess-steer",
+            None,
+            &[],
+            &[],
+            "start task",
+            4,
+            &cancelled,
+            false,
+            PermissionMode::Bypass,
+            LoopOptions {
+                active_child: &active_child,
+                max_total_tokens: MAX_RUN_TOTAL_TOKENS,
+                enforce_persisted_budget: false,
+                saw_untrusted_flag: None,
+                skip_initial_user_prompt_event: false,
+                fallback_from: None,
+                last_event_seq: None,
+                on_tool_chunk: None,
+                steer_queue: Some(&steer_queue),
+                ask_user: None,
+            },
+            |_, _| ApprovalDecision::Approve,
+            |msgs| {
+                turn_idx += 1;
+                if turn_idx == 1 {
+                    steer_queue.lock().unwrap().push("use Rust instead".into());
+                } else {
+                    saw_steer = msgs.iter().any(|m| {
+                        m.get("content")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| s.contains("[User steer]: use Rust instead"))
+                    });
+                }
+                Ok(TurnResponse {
+                    text: "done".into(),
+                    tool_calls: Vec::new(),
+                    input_tokens: 1,
+                    output_tokens: 1,
+                    cache_read_tokens: 0,
+                    cache_creation_tokens: 0,
+                    incomplete: None,
+                    tool_args_errors: Vec::new(),
+                })
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(snap.status, EngineRunStatus::Completed);
+        assert!(saw_steer, "turn 2 should see the injected steer message");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ask_user_tool_pauses_and_returns_user_answer() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova_ask_user_test_{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let active_child = Arc::new(Mutex::new(None));
+        let cancelled = AtomicBool::new(false);
+        let ask_cb = |_cid: &str, _q: &str, _opts: &[String]| "Use JWT".to_string();
+        let mut turn_idx = 0usize;
+        let snap = run_agent_loop_with_options(
+            ApiProtocol::OpenAiCompat,
+            &dir,
+            "company",
+            "sess-ask",
+            None,
+            &[],
+            &[],
+            "add auth",
+            4,
+            &cancelled,
+            false,
+            PermissionMode::Bypass,
+            LoopOptions {
+                active_child: &active_child,
+                max_total_tokens: MAX_RUN_TOTAL_TOKENS,
+                enforce_persisted_budget: false,
+                saw_untrusted_flag: None,
+                skip_initial_user_prompt_event: false,
+                fallback_from: None,
+                last_event_seq: None,
+                on_tool_chunk: None,
+                steer_queue: None,
+                ask_user: Some(&ask_cb),
+            },
+            |_, _| ApprovalDecision::Approve,
+            |_msgs| {
+                turn_idx += 1;
+                if turn_idx == 1 {
+                    Ok(TurnResponse {
+                        text: String::new(),
+                        tool_calls: vec![ToolCall {
+                            id: "call-q1".into(),
+                            name: "ask_user".into(),
+                            args: json!({
+                                "question": "Which auth?",
+                                "options": ["Use JWT", "Sessions"]
+                            }),
+                        }],
+                        input_tokens: 1,
+                        output_tokens: 1,
+                        cache_read_tokens: 0,
+                        cache_creation_tokens: 0,
+                        incomplete: None,
+                        tool_args_errors: Vec::new(),
+                    })
+                } else {
+                    Ok(TurnResponse {
+                        text: "ok".into(),
+                        tool_calls: Vec::new(),
+                        input_tokens: 1,
+                        output_tokens: 1,
+                        cache_read_tokens: 0,
+                        cache_creation_tokens: 0,
+                        incomplete: None,
+                        tool_args_errors: Vec::new(),
+                    })
+                }
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(snap.tool_calls.len(), 1);
+        assert!(snap.tool_calls[0].ok);
+        assert!(
+            snap.tool_calls[0].output.contains("User answered: Use JWT"),
+            "{}",
+            snap.tool_calls[0].output
+        );
+        let _ = fs::remove_dir_all(&dir);
 
         // Returns None when all candidates are excluded or missing keys.
         let none_open = choose_fallback_provider(
@@ -10470,6 +11235,8 @@ mod tests {
                 fallback_from: Some("kilocode-api"),
                 last_event_seq: Some(&last_seq),
                 on_tool_chunk: None,
+                steer_queue: None,
+                ask_user: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| Ok(plain_turn_response("hi".into(), vec![], 12, 8)),

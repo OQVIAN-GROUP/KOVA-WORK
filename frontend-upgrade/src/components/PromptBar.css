@@ -1101,6 +1101,7 @@
 
 .prompt-bar__perm-btn[data-mode='manual'] .prompt-bar__perm-dot { background: var(--muted); }
 .prompt-bar__perm-btn[data-mode='ask'] .prompt-bar__perm-dot { background: var(--info); }
+.prompt-bar__perm-btn[data-mode='plan'] .prompt-bar__perm-dot { background: var(--accent); }
 .prompt-bar__perm-btn[data-mode='accept_edits'] .prompt-bar__perm-dot { background: var(--success); }
 .prompt-bar__perm-btn[data-mode='bypass'] .prompt-bar__perm-dot { background: var(--warning); }
 

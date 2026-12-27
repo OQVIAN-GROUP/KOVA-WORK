@@ -229,6 +229,8 @@ pub fn run() {
             agent_engine::engine_run_poll,
             agent_engine::engine_run_cancel,
             agent_engine::engine_run_approve,
+            agent_engine::engine_run_steer,
+            agent_engine::engine_run_answer,
             daemon::daemon_status,
             daemon::daemon_start,
             daemon::daemon_stop,

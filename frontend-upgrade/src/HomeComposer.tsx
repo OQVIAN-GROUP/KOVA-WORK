@@ -172,9 +172,10 @@ const promptCommands: PromptBarCommand[] = SLASH_COMMANDS.map(item => ({
   description: item.target.description,
 }));
 
-type PermissionOptionId = 'manual' | 'ask' | 'accept_edits' | 'bypass';
+type PermissionOptionId = 'plan' | 'manual' | 'ask' | 'accept_edits' | 'bypass';
 
 const PERMISSION_OPTIONS: ReadonlyArray<{ id: PermissionOptionId; short: string; label: string; desc: string }> = [
+  { id: 'plan', short: 'Plan', label: 'Plan mode', desc: 'Read-only: inspect & propose a plan without editing' },
   { id: 'manual', short: 'Manual', label: 'Manual', desc: 'Confirm every edit, command & MCP call' },
   { id: 'ask', short: 'Ask', label: 'Ask for approval', desc: 'Read freely; confirm edits & commands' },
   { id: 'accept_edits', short: 'Accept edits', label: 'Accept edits', desc: 'Auto-apply edits; confirm deletes & commands' },
