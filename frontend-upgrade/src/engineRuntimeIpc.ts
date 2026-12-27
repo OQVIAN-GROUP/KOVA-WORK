@@ -77,6 +77,14 @@ export interface CodeSymbol {
   signature: string;
 }
 
+export interface RankedCodeHit {
+  file: string;
+  score: number;
+  line: number;
+  snippet: string;
+  matchedTerms: string[];
+}
+
 export interface ModelHarnessProfile {
   family: 'claude' | 'openAiCodex' | 'gemini' | 'openWeight' | string;
   preferParallelReads: boolean;
@@ -250,6 +258,18 @@ export function queryCodeSymbols(
     repoCwd,
     query,
     fileFilter,
+    limit,
+  });
+}
+
+export function searchCodebaseRanked(
+  repoCwd: string,
+  query: string,
+  limit?: number,
+): Promise<RankedCodeHit[]> {
+  return invoke<RankedCodeHit[]>('engine_code_search_ranked', {
+    repoCwd,
+    query,
     limit,
   });
 }
