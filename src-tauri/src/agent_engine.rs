@@ -534,8 +534,8 @@ pub struct EngineRunHandle {
     pub session_id: String,
 }
 
-struct EngineRunEntry {
-    snap: Arc<Mutex<EngineRunSnapshot>>,
+pub(crate) struct EngineRunEntry {
+    pub(crate) snap: Arc<Mutex<EngineRunSnapshot>>,
     deskdive_tools_mounted: Arc<Mutex<Option<bool>>>,
     cancelled: Arc<AtomicBool>,
     gate: Arc<ApprovalGate>,
@@ -552,7 +552,7 @@ fn kill_active_child(slot: &Arc<Mutex<Option<Child>>>) {
 }
 
 #[derive(Clone, Default)]
-pub struct AgentEngineState(Arc<Mutex<HashMap<String, EngineRunEntry>>>);
+pub struct AgentEngineState(pub(crate) Arc<Mutex<HashMap<String, EngineRunEntry>>>);
 
 impl AgentEngineState {
     pub fn cancel_all(&self) {
@@ -5026,6 +5026,16 @@ pub(crate) fn compute_tokens_per_sec(output_tokens: u64, duration_ms: u64) -> Op
     }
     let tps = (output_tokens as f64) / (duration_ms as f64 / 1000.0);
     Some((tps * 10.0).round() / 10.0)
+}
+
+#[allow(dead_code)]
+pub(crate) fn extract_retry_after_from_error(err: &str) -> Option<u64> {
+    let marker = "(retry-after: ";
+    let idx = err.find(marker)?;
+    let rest = &err[idx + marker.len()..];
+    let end = rest.find("ms)")?;
+    let ms: u64 = rest[..end].trim().parse().ok()?;
+    Some(ms.clamp(1_000, 30_000))
 }
 
 pub(crate) fn parse_retry_after_ms(header_val: Option<&str>) -> Option<u64> {
@@ -14600,6 +14610,10 @@ mod tests {
         assert_eq!(compute_tokens_per_sec(100, 0), None);
         assert_eq!(compute_tokens_per_sec(150, 2000), Some(75.0));
         assert_eq!(parse_retry_after_ms(Some("5")), Some(5_000));
+        assert_eq!(
+            extract_retry_after_from_error("HTTP 429 rate limited (retry-after: 4000ms)"),
+            Some(4_000)
+        );
         assert_eq!(parse_retry_after_ms(Some("999")), Some(30_000));
         assert_eq!(parse_retry_after_ms(Some("bad")), None);
         assert!(is_likely_binary_bytes(b"abc\0def"));

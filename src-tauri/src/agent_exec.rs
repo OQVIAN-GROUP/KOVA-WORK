@@ -410,6 +410,41 @@ pub fn build_cli_invocation(
     build_cli_invocation_with_model(provider_id, prompt, None)
 }
 
+fn valid_cli_resume_session(id: &str) -> bool {
+    let t = id.trim();
+    !t.is_empty()
+        && t.len() <= 128
+        && !t.starts_with('-')
+        && t.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+pub fn build_cli_invocation_with_session(
+    provider_id: &str,
+    prompt: &str,
+    model: Option<&str>,
+    cli_session: Option<&str>,
+) -> Result<(&'static str, Vec<String>), String> {
+    let (bin, mut args) = build_cli_invocation_with_model(provider_id, prompt, model)?;
+    if let Some(raw) = cli_session.map(str::trim).filter(|s| !s.is_empty()) {
+        if !valid_cli_resume_session(raw) {
+            return Err("Invalid CLI resume session ID".into());
+        }
+        match provider_id.trim().to_ascii_lowercase().as_str() {
+            "claude-sub" => {
+                args.insert(1, raw.to_string());
+                args.insert(1, "--resume".to_string());
+            }
+            "gemini-sub" => {
+                args.insert(0, raw.to_string());
+                args.insert(0, "--resume".to_string());
+            }
+            _ => {}
+        }
+    }
+    Ok((bin, args))
+}
+
 pub fn build_cli_invocation_with_model(
     provider_id: &str,
     prompt: &str,
@@ -1294,8 +1329,16 @@ fn start_cli_run(
         && model
             .as_deref()
             .is_some_and(crate::providers::is_opencode_cli_free_model);
-    let (bin, mut args) =
-        build_cli_invocation_with_model(&provider_id, &bound_prompt, model.as_deref())?;
+    let (bin, mut args) = if free_chat {
+        build_cli_invocation_with_model(&provider_id, &bound_prompt, model.as_deref())?
+    } else {
+        build_cli_invocation_with_session(
+            &provider_id,
+            &bound_prompt,
+            model.as_deref(),
+            cli_session.as_deref(),
+        )?
+    };
     let trusted_repo = if free_chat {
         // Free models require OpenCode itself. Keep this chat tool-disabled.
         let dir = crate::util::hive_root()?.join("opencode-chat");
@@ -2403,6 +2446,28 @@ mod tests {
             )
             .as_deref(),
             Some("gem_1")
+        );
+    }
+
+    #[test]
+    fn cli_resume_session_validates_and_injects_flag_safely() {
+        let (_, claude_args) =
+            build_cli_invocation_with_session("claude-sub", "hi", None, Some("sess_abc-123"))
+                .unwrap();
+        assert_eq!(claude_args[1], "--resume");
+        assert_eq!(claude_args[2], "sess_abc-123");
+
+        let (_, gem_args) =
+            build_cli_invocation_with_session("gemini-sub", "hi", None, Some("gem_1")).unwrap();
+        assert_eq!(gem_args[0], "--resume");
+        assert_eq!(gem_args[1], "gem_1");
+
+        assert!(
+            build_cli_invocation_with_session("claude-sub", "hi", None, Some("--evil")).is_err()
+        );
+        assert!(
+            build_cli_invocation_with_session("claude-sub", "hi", None, Some("a;rm -rf /"))
+                .is_err()
         );
     }
 }

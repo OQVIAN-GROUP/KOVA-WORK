@@ -568,6 +568,39 @@ fn handle_request(
 
     let (path, params) = split_target(&target);
     DAEMON_REQUESTS_TOTAL.fetch_add(1, Ordering::Relaxed);
+    if method == "GET" && path == "/runs" {
+        if !authorize_header(&headers, token) {
+            send_json(
+                stream,
+                "401 Unauthorized",
+                &json!({ "error": "unauthorized" }).to_string(),
+            );
+            return;
+        }
+        let runs: Vec<Value> = match engine_state.0.lock() {
+            Ok(map) => map
+                .values()
+                .filter_map(|entry| {
+                    entry.snap.lock().ok().map(|s| {
+                        json!({
+                            "runId": s.run_id,
+                            "sessionId": s.session_id,
+                            "status": s.status,
+                            "turns": s.turns,
+                            "done": s.done,
+                        })
+                    })
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        send_json(
+            stream,
+            "200 OK",
+            &json!({ "ok": true, "runs": runs }).to_string(),
+        );
+        return;
+    }
     if method == "GET" && path == "/metrics" {
         if !authorize_header(&headers, token) {
             send_json(

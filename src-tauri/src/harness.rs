@@ -128,9 +128,46 @@ fn parse_compiler_errors(raw: &str) -> Vec<StructuredError> {
                     line: ln,
                     message: msg,
                 });
+                continue;
             }
         }
-        if out.len() >= 25 {
+        // C/C++ GCC/Clang: path.cpp:12:4: error: ...
+        if [".cpp:", ".cc:", ".c:", ".hpp:", ".h:"]
+            .iter()
+            .any(|ext| t.contains(ext))
+            && t.contains(": error:")
+        {
+            let mut parts = t.splitn(4, ':');
+            let file = parts.next().unwrap_or("").to_string();
+            let ln = parts.next().and_then(|s| s.parse().ok());
+            let _col = parts.next();
+            let msg = parts.next().unwrap_or("c/c++ error").trim().to_string();
+            if !file.is_empty() && ln.is_some() {
+                out.push(StructuredError {
+                    file,
+                    line: ln,
+                    message: msg,
+                });
+                continue;
+            }
+        }
+        // Java compiler: Foo.java:12: error: ...
+        if let Some(java_idx) = t.find(".java:") {
+            let file = t[..java_idx + 5].to_string();
+            let rest = &t[java_idx + 6..];
+            let mut parts = rest.splitn(2, ':');
+            let ln = parts.next().and_then(|s| s.parse().ok());
+            let msg = parts.next().unwrap_or("java error").trim().to_string();
+            if ln.is_some() {
+                out.push(StructuredError {
+                    file,
+                    line: ln,
+                    message: msg,
+                });
+                continue;
+            }
+        }
+        if out.len() >= 200 {
             break;
         }
     }
@@ -710,6 +747,20 @@ fn remove_worktree_in_trusted_repo(
 }
 
 #[tauri::command]
+pub fn harness_worktree_health(repo_cwd: Option<String>) -> Result<WorktreeHealth, String> {
+    let dir = resolve_repo_dir(repo_cwd)?;
+    let out = no_window(Command::new("git"))
+        .args(["status", "--porcelain"])
+        .current_dir(&dir)
+        .output()
+        .map_err(|e| format!("git status failed: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(parse_worktree_porcelain_health(&String::from_utf8_lossy(&out.stdout)))
+}
+
+#[tauri::command]
 pub fn harness_worktree_list(repo_cwd: Option<String>) -> Result<Vec<WorktreeInfo>, String> {
     let dir = resolve_repo_dir(repo_cwd)?;
     let wt_dir = dir.join(".ox-worktrees");
@@ -828,17 +879,15 @@ pub(crate) fn prune_expired_leases(
         .collect()
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct WorktreeHealth {
+pub struct WorktreeHealth {
     pub modified: usize,
     pub staged: usize,
     pub untracked: usize,
     pub clean: bool,
 }
 
-#[allow(dead_code)]
 pub(crate) fn parse_worktree_porcelain_health(porcelain: &str) -> WorktreeHealth {
     let mut modified = 0usize;
     let mut staged = 0usize;
@@ -1529,13 +1578,17 @@ src/other.ts:9:2 - error TS2304: Cannot find name 'bar'.";
     #[test]
     fn harness_batch2_helpers_work() {
         let errs = parse_compiler_errors(
-            "File \"app/main.py\", line 42, in run\nsrc/server.go:19:7: undefined: handler",
+            "File \"app/main.py\", line 42, in run\nsrc/server.go:19:7: undefined: handler\nsrc/main.cpp:8:3: error: missing semicolon\nMain.java:14: error: cannot find symbol",
         );
-        assert_eq!(errs.len(), 2);
+        assert_eq!(errs.len(), 4);
         assert_eq!(errs[0].file, "app/main.py");
         assert_eq!(errs[0].line, Some(42));
         assert_eq!(errs[1].file, "src/server.go");
         assert_eq!(errs[1].line, Some(19));
+        assert_eq!(errs[2].file, "src/main.cpp");
+        assert_eq!(errs[2].line, Some(8));
+        assert_eq!(errs[3].file, "Main.java");
+        assert_eq!(errs[3].line, Some(14));
 
         let leases = vec![
             FileLease {

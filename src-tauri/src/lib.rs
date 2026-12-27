@@ -163,6 +163,7 @@ pub fn run() {
             harness::harness_trusted_repo_add,
             harness::harness_trusted_repo_remove,
             harness::harness_worktree_list,
+            harness::harness_worktree_health,
             harness::harness_worktree_create,
             harness::harness_worktree_remove,
             harness::harness_check_loop,
