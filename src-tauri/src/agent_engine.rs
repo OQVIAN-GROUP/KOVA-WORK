@@ -3545,6 +3545,59 @@ pub(crate) fn execute_tool_with_runtime(
             if rel.trim().is_empty() {
                 return Err("edit_file requires a non-empty 'path' argument".into());
             }
+            if let (Some(sl), Some(el)) = (
+                call.args.get("startLine").and_then(Value::as_u64),
+                call.args.get("endLine").and_then(Value::as_u64),
+            ) {
+                if sl < 1 || el < sl {
+                    return Err("edit_file line range requires 1 <= startLine <= endLine".into());
+                }
+                let replacement = call
+                    .args
+                    .get("replacement")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        "edit_file requires a string 'replacement' argument (use \"\" to delete)"
+                            .to_string()
+                    })?;
+                let path = resolve_contained_path(repo_root, rel, false)?;
+                let mut text = String::new();
+                File::open(&path)
+                    .map_err(|e| format!("open failed: {e}"))?
+                    .read_to_string(&mut text)
+                    .map_err(|e| format!("read failed: {e}"))?;
+                let trailing_nl = text.ends_with('\n');
+                let mut lines: Vec<String> = text.lines().map(ToString::to_string).collect();
+                if (el as usize) > lines.len() {
+                    return Err(format!(
+                        "edit_file endLine {el} exceeds file length ({} lines)",
+                        lines.len()
+                    ));
+                }
+                let rep_lines: Vec<String> = replacement.lines().map(ToString::to_string).collect();
+                lines.splice((sl as usize - 1)..(el as usize), rep_lines);
+                let mut updated = lines.join("\n");
+                if trailing_nl && !updated.is_empty() {
+                    updated.push('\n');
+                }
+                if updated.len() > MAX_WRITE_BYTES {
+                    return Err(format!("Edited file exceeds {MAX_WRITE_BYTES} byte limit"));
+                }
+                if call
+                    .args
+                    .get("dryRun")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+                {
+                    return Ok(format!("[dryRun] Would replace lines {sl}-{el} in {rel}"));
+                }
+                fs::write(&path, updated.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
+                let mut msg = format!("Replaced lines {sl}-{el} in {rel}");
+                if let Some(note) = post_edit_diagnostics_note(repo_root, rel) {
+                    msg.push_str(&note);
+                }
+                return Ok(msg);
+            }
             let target_str = call
                 .args
                 .get("target")
@@ -4940,6 +4993,49 @@ fn parse_tool_args_json(raw: &str) -> Result<Value, String> {
     Err(first_err)
 }
 
+pub(crate) fn extract_xml_tool_calls(text: &str) -> (String, Vec<ToolCall>) {
+    let mut calls = Vec::new();
+    let mut cleaned = String::with_capacity(text.len());
+    let mut rest = text;
+    let mut idx = 0usize;
+    while let Some(open_pos) = rest.find("<tool_call>") {
+        let after_open = &rest[open_pos + "<tool_call>".len()..];
+        let Some(close_pos) = after_open.find("</tool_call>") else {
+            break;
+        };
+        let inner = after_open[..close_pos].trim();
+        let parsed = parse_tool_args_json(inner).ok();
+        if let Some(val) = parsed {
+            let name = val
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            if !name.is_empty() && calls.len() < 8 {
+                idx += 1;
+                let args = match val.get("arguments").or_else(|| val.get("args")) {
+                    Some(Value::String(s)) => parse_tool_args_json(s).unwrap_or_else(|_| json!({})),
+                    Some(other) => other.clone(),
+                    None => json!({}),
+                };
+                calls.push(ToolCall {
+                    id: format!("xml_{idx}"),
+                    name,
+                    args,
+                });
+                cleaned.push_str(&rest[..open_pos]);
+                rest = &after_open[close_pos + "</tool_call>".len()..];
+                continue;
+            }
+        }
+        cleaned.push_str(&rest[..open_pos + "<tool_call>".len() + close_pos + "</tool_call>".len()]);
+        rest = &after_open[close_pos + "</tool_call>".len()..];
+    }
+    cleaned.push_str(rest);
+    (cleaned.trim().to_string(), calls)
+}
+
 fn find_unique_trimmed_line_span(text: &str, target: &str) -> Option<(usize, usize)> {
     let target_lines: Vec<&str> = target.lines().map(str::trim_end).collect();
     if target_lines.is_empty() {
@@ -5158,6 +5254,13 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     }
                 }
             }
+            if calls.is_empty() && text.contains("<tool_call>") {
+                let (cleaned, extracted) = extract_xml_tool_calls(&text);
+                if !extracted.is_empty() {
+                    text = cleaned;
+                    calls = extracted;
+                }
+            }
             let has_output = !text.trim().is_empty() || !calls.is_empty();
             check_finish_reason(
                 protocol,
@@ -5236,6 +5339,13 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     }
                 }
             }
+            if calls.is_empty() && text.contains("<tool_call>") {
+                let (cleaned, extracted) = extract_xml_tool_calls(&text);
+                if !extracted.is_empty() {
+                    text = cleaned;
+                    calls = extracted;
+                }
+            }
             let has_output = !text.trim().is_empty() || !calls.is_empty();
             check_finish_reason(
                 protocol,
@@ -5272,7 +5382,7 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
             let msg = choice
                 .get("message")
                 .ok_or_else(|| "Model response missing choices[0].message".to_string())?;
-            let text = msg
+            let mut text = msg
                 .get("content")
                 .and_then(Value::as_str)
                 .unwrap_or("")
@@ -5310,6 +5420,13 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                         };
                         calls.push(ToolCall { id, name, args });
                     }
+                }
+            }
+            if calls.is_empty() && text.contains("<tool_call>") {
+                let (cleaned, extracted) = extract_xml_tool_calls(&text);
+                if !extracted.is_empty() {
+                    text = cleaned;
+                    calls = extracted;
                 }
             }
             let has_output = !text.trim().is_empty() || !calls.is_empty();
@@ -10049,6 +10166,36 @@ pub(crate) fn effective_turn_tool_cap(profile: &ModelHarnessProfile, hard_cap: u
     profile.max_tools_per_turn.clamp(1, hard_cap.max(1))
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn cap_turn_tool_calls_for_profile(
+    calls: &mut Vec<ToolCall>,
+    profile: &ModelHarnessProfile,
+) -> usize {
+    if profile.family != ModelFamily::OpenWeight {
+        return 0;
+    }
+    let cap = effective_turn_tool_cap(profile, MAX_TOOL_CALLS_PER_TURN);
+    if calls.len() > cap {
+        let dropped = calls.len() - cap;
+        calls.truncate(cap);
+        dropped
+    } else {
+        0
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn context_budget_bytes_for_profile(
+    profile: &ModelHarnessProfile,
+    default_bytes: usize,
+) -> usize {
+    if profile.family == ModelFamily::OpenWeight {
+        default_bytes.min(48_000)
+    } else {
+        default_bytes
+    }
+}
+
 #[tauri::command]
 pub fn engine_model_profile(
     provider: String,
@@ -13922,6 +14069,71 @@ mod tests {
         );
         assert!(!out.ok);
         assert!(out.output.contains("Unknown tool"), "{}", out.output);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cap_turn_tool_calls_truncates_open_weight_only() {
+        let mk = || {
+            (0..6)
+                .map(|i| ToolCall {
+                    id: format!("c{i}"),
+                    name: "read_file".into(),
+                    args: json!({ "path": "a.rs" }),
+                })
+                .collect::<Vec<_>>()
+        };
+        let ow = resolve_model_harness_profile("kilocode-api", "qwen/qwen3-coder:free");
+        let mut ow_calls = mk();
+        assert_eq!(cap_turn_tool_calls_for_profile(&mut ow_calls, &ow), 2);
+        assert_eq!(ow_calls.len(), 4);
+
+        let claude = resolve_model_harness_profile("anthropic-api", "claude-sonnet-4-5");
+        let mut c_calls = mk();
+        assert_eq!(cap_turn_tool_calls_for_profile(&mut c_calls, &claude), 0);
+        assert_eq!(c_calls.len(), 6);
+    }
+
+    #[test]
+    fn extract_xml_tool_calls_parses_open_weight_text_calls() {
+        let raw = "Checking file now.\n<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"lib.rs\"}}</tool_call>\nDone.";
+        let (cleaned, calls) = extract_xml_tool_calls(raw);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].name, "read_file");
+        assert_eq!(calls[0].args["path"], "lib.rs");
+        assert!(!cleaned.contains("<tool_call>"));
+    }
+
+    #[test]
+    fn context_budget_bytes_tightens_for_open_weight() {
+        let ow = resolve_model_harness_profile("kilocode-api", "kilo-auto/free");
+        let claude = resolve_model_harness_profile("anthropic-api", "claude-sonnet-4-5");
+        assert_eq!(context_budget_bytes_for_profile(&ow, 120_000), 48_000);
+        assert_eq!(context_budget_bytes_for_profile(&claude, 120_000), 120_000);
+    }
+
+    #[test]
+    fn edit_file_line_range_replaces_exact_lines() {
+        let dir = temp_repo("edit_line_range");
+        let file = dir.join("lines.txt");
+        fs::write(&file, "one\ntwo\nthree\nfour\n").unwrap();
+        let out = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "lr1".into(),
+                name: "edit_file".into(),
+                args: json!({
+                    "path": "lines.txt",
+                    "startLine": 2,
+                    "endLine": 3,
+                    "replacement": "TWO\nTHREE"
+                }),
+            },
+        );
+        assert!(out.ok, "{}", out.output);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\nTWO\nTHREE\nfour\n");
         let _ = fs::remove_dir_all(&dir);
     }
 }
