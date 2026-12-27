@@ -582,3 +582,10 @@
 .ksp-group-meta[data-state="off"] {
   color: var(--muted);
 }
+
+.ksp-row.ksp-runtime-actions {
+  height: auto;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  gap: 4px;
+}
