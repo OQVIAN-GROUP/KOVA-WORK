@@ -588,6 +588,13 @@ fn handle_request(
                             "status": s.status,
                             "turns": s.turns,
                             "done": s.done,
+                            "error": s.error,
+                            "usage": {
+                                "inputTokens": s.usage.input_tokens,
+                                "outputTokens": s.usage.output_tokens,
+                                "cacheReadTokens": s.usage.cache_read_tokens,
+                                "cacheCreationTokens": s.usage.cache_creation_tokens,
+                            },
                         })
                     })
                 })
@@ -610,6 +617,17 @@ fn handle_request(
             );
             return;
         }
+        let (active_runs, total_runs) = match engine_state.0.lock() {
+            Ok(map) => {
+                let total = map.len();
+                let active = map
+                    .values()
+                    .filter(|entry| entry.snap.lock().map(|s| !s.done).unwrap_or(false))
+                    .count();
+                (active, total)
+            }
+            Err(_) => (0, 0),
+        };
         send_json(
             stream,
             "200 OK",
@@ -617,6 +635,8 @@ fn handle_request(
                 "ok": true,
                 "extensionConnected": extension_connected(),
                 "requestsTotal": DAEMON_REQUESTS_TOTAL.load(Ordering::Relaxed),
+                "activeRuns": active_runs,
+                "totalRuns": total_runs,
             })
             .to_string(),
         );
@@ -1070,6 +1090,8 @@ mod tests {
         let metrics_ok = http_get(port, "/metrics", Some(&token));
         assert!(metrics_ok.starts_with("HTTP/1.1 200 OK"));
         assert!(metrics_ok.contains("\"requestsTotal\""));
+        assert!(metrics_ok.contains("\"activeRuns\""));
+        assert!(metrics_ok.contains("\"totalRuns\""));
 
         state.stop();
     }
