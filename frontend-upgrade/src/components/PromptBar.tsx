@@ -29,6 +29,8 @@ import {
   PlusSignIcon,
   Tick02Icon
 } from '@hugeicons/core-free-icons';
+import { modelAuthMode, modelLogo } from '../modelPresentation';
+import { modelGroupLabel } from '../modelIdentity';
 import { parsePromptToken, type PromptToken } from '../promptTokens';
 import { safeGetItem, safeSetItem } from '../storage';
 import './PromptBar.css';
@@ -323,8 +325,10 @@ const PromptBar: React.FC<PromptBarProps> = ({
     if (defaultModel) setModelKey(defaultModel);
   }, [defaultModel]);
   const [plusOpen, setPlusOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
   const [modelOpen, setModelOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
+  const [modelMode, setModelMode] = useState<'subscription' | 'api'>('api');
   const [recentModelKeys, setRecentModelKeys] = useState<string[]>(() => {
     try {
       const raw = safeGetItem('kova-recent-models');
@@ -372,14 +376,26 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const open = plusOpen
     ? 'at'
     : (token?.kind ?? (modelOpen ? 'model' : effortOpen && efforts.length ? 'effort' : null));
+  useLayoutEffect(() => {
+    if (open !== 'model') return;
+    const fitMenu = () => {
+      const menu = menuRef.current;
+      if (menu?.parentElement) {
+        menu.style.maxHeight = `${Math.max(100, menu.parentElement.getBoundingClientRect().top - 16)}px`;
+      }
+    };
+    fitMenu();
+    window.addEventListener('resize', fitMenu);
+    return () => window.removeEventListener('resize', fitMenu);
+  }, [open]);
+
   const query = plusOpen ? '' : (token?.query ?? '');
   const list = useMemo<Row[]>(() => {
     if (open === 'at') return sources.filter(s => s.name.toLowerCase().includes(query));
     if (open === 'slash') return commands.filter(c => c.name.replace(/^\//, '').toLowerCase().startsWith(query));
     if (open === 'model') {
       const q = modelSearch.trim().toLowerCase();
-      if (!q) return models;
-      return models.filter(m =>
+      const matches = models.filter(m => modelAuthMode(m.key, m.group) === modelMode).filter(m => !q ||
         m.name.toLowerCase().includes(q)
         || (m.group ?? '').toLowerCase().includes(q)
         || (m.tag ?? '').toLowerCase().includes(q)
@@ -388,9 +404,17 @@ const PromptBar: React.FC<PromptBarProps> = ({
         || (m.execution === 'direct' ? 'direct completion no tools' : 'coding tools').includes(q)
         || m.key.toLowerCase().includes(q)
       );
+      const groups = new Map<string, PromptBarModel[]>();
+      for (const m of matches) {
+        const label = modelGroupLabel(m.key, m.name, m.group);
+        const group = groups.get(label);
+        if (group) group.push(m);
+        else groups.set(label, [m]);
+      }
+      return [...groups.values()].flat();
     }
     return [];
-  }, [open, query, modelSearch, sources, commands, models]);
+  }, [open, query, modelSearch, modelMode, sources, commands, models]);
 
   const modelGroups = useMemo(() => {
     if (open !== 'model') return [];
@@ -399,7 +423,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
     if (!q && recentModelKeys.length > 0) {
       const recentRows = recentModelKeys
         .map(k => models.find(m => m.key === k))
-        .filter((m): m is PromptBarModel => Boolean(m));
+        .filter((m): m is PromptBarModel => Boolean(m) && modelAuthMode(m!.key, m!.group) === modelMode);
       if (recentRows.length > 0) {
         groups.push({
           label: 'Recent',
@@ -409,7 +433,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
     }
     const byGroup = new Map<string, Row[]>();
     for (const m of list) {
-      const label = m.group?.trim() || 'Models';
+      const label = modelGroupLabel(m.key, m.name, m.group);
       const bucket = byGroup.get(label);
       if (bucket) bucket.push(m);
       else byGroup.set(label, [m]);
@@ -422,7 +446,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
       });
     }
     return groups;
-  }, [open, modelSearch, recentModelKeys, models, list]);
+  }, [open, modelSearch, modelMode, recentModelKeys, models, list]);
   const cursor = Math.min(active, Math.max(0, list.length - 1));
   const canSend = draft.trim().length > 0 || attachments.length > 0;
   const armed = busy || canSend;
@@ -805,9 +829,10 @@ const PromptBar: React.FC<PromptBarProps> = ({
       {open ? (
         <div
           className="prompt-bar__menu"
+          ref={menuRef}
           key={open}
           id={menuId}
-          role={open === 'effort' ? 'dialog' : list.length ? 'listbox' : 'status'}
+          role={open === 'effort' || open === 'model' ? 'dialog' : list.length ? 'listbox' : 'status'}
           aria-label={
             open === 'at' ? 'Sources' : open === 'slash' ? 'Commands' : open === 'model' ? 'Models' : 'Effort'
           }
@@ -858,12 +883,24 @@ const PromptBar: React.FC<PromptBarProps> = ({
             </>
           ) : open === 'model' ? (
             <div className="prompt-bar__model-panel">
+              <div className="prompt-bar__auth-tabs" role="group" aria-label="Model access method">
+                {(['subscription', 'api'] as const).map(mode => (
+                  <button key={mode} type="button" aria-pressed={modelMode === mode}
+                    onMouseDown={e => e.preventDefault()}
+                    onClick={() => { setModelMode(mode); setActive(0); setModelSearch(''); }}>
+                    {mode === 'subscription' ? 'Subscription' : 'API key'}
+                  </button>
+                ))}
+              </div>
               <div className="prompt-bar__search-wrap">
                 <input
                   type="text"
                   className="prompt-bar__search"
                   placeholder="Search models"
                   aria-label="Search models"
+                  role="combobox"
+                  aria-expanded="true"
+                  aria-controls={`${menuId}-models`}
                   aria-activedescendant={list.length > 0 ? `${menuId}-${cursor}` : undefined}
                   autoFocus
                   value={modelSearch}
@@ -893,7 +930,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   }}
                 />
               </div>
-              <div className="prompt-bar__model-scroll">
+              <div className="prompt-bar__model-scroll" role="listbox" id={`${menuId}-models`} aria-label="Models">
                 {modelGroups.map(group => (
                   <div key={group.label} className="prompt-bar__group">
                     <div className="prompt-bar__group-label">{group.label}</div>
@@ -901,6 +938,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                       const activeRow = row.key === model?.key;
                       const isMainGroup = group.label !== 'Recent';
                       const isCursorRow = isMainGroup && flatIndex === cursor;
+                      const logo = modelLogo(row.key, row.name, row.group);
                       const glyph = (row.group ?? row.name).trim().charAt(0).toUpperCase() || 'K';
                       return (
                         <button
@@ -920,7 +958,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                           onClick={() => pick(row)}
                         >
                           <span className="prompt-bar__model-glyph" aria-hidden="true">
-                            {row.icon ? renderIcon(row.icon, 13) : glyph}
+                            {row.icon ? renderIcon(row.icon, 13) : logo ? <img className="prompt-bar__brand-mark" src={logo} alt="" /> : glyph}
                           </span>
                           <span className="prompt-bar__row-name">{row.name}</span>
                           {row.execution ? (
@@ -1082,7 +1120,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 title={model.execution
                   ? `${model.name} — ${model.execution === 'direct' ? 'Direct completion · no tools' : 'Coding tools'}`
                   : model.name}
-                aria-haspopup="listbox"
+                aria-haspopup="dialog"
                 aria-expanded={modelOpen}
                 data-on={modelOpen ? '' : undefined}
                 onMouseDown={e => e.preventDefault()}
@@ -1091,7 +1129,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   setPlusOpen(false);
                   setEffortOpen(false);
                   setModelSearch('');
-                  setActive(Math.max(0, models.indexOf(model)));
+                  setModelMode(modelAuthMode(model.key, model.group));
+                  setActive(0);
                   setModelOpen(v => !v);
                 }}
               >
