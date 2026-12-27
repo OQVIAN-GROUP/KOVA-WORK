@@ -3588,6 +3588,19 @@ pub(crate) fn execute_tool_with_runtime(
             if updated.len() > MAX_WRITE_BYTES {
                 return Err(format!("Edited file exceeds {MAX_WRITE_BYTES} byte limit"));
             }
+            if call
+                .args
+                .get("dryRun")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+            {
+                let old_lines = text.lines().count() as isize;
+                let new_lines = updated.lines().count() as isize;
+                let delta = new_lines - old_lines;
+                return Ok(format!(
+                    "[dryRun] Would replace {count} occurrence(s) in {rel} (lines: {old_lines} -> {new_lines}, delta: {delta:+})"
+                ));
+            }
             fs::write(&path, updated.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
             let mut msg = format!("Replaced {count} occurrence(s) in {rel}");
             if let Some(note) = post_edit_diagnostics_note(repo_root, rel) {
@@ -9540,6 +9553,79 @@ pub async fn engine_subagent_worktree_merge(
         .await
 }
 
+#[derive(Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SubagentBatchSlice {
+    pub task_id: String,
+    pub prompt: String,
+}
+
+pub(crate) fn validate_subagent_batch_slices(slices: &[SubagentBatchSlice]) -> Result<(), String> {
+    if slices.is_empty() {
+        return Err("At least one subagent slice is required".into());
+    }
+    if slices.len() > 4 {
+        return Err("At most 4 parallel worktree subagents per batch".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    for s in slices {
+        let tid = s.task_id.trim();
+        if tid.is_empty() {
+            return Err("Subagent slice taskId cannot be empty".into());
+        }
+        if s.prompt.trim().is_empty() {
+            return Err(format!("Subagent slice '{tid}' prompt cannot be empty"));
+        }
+        if !seen.insert(tid.to_ascii_lowercase()) {
+            return Err(format!("Duplicate subagent taskId: {tid}"));
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn engine_subagent_worktree_batch(
+    app: tauri::AppHandle,
+    workspace_id: String,
+    provider: String,
+    model: String,
+    repo_cwd: String,
+    slices: Vec<SubagentBatchSlice>,
+    secret_name: Option<String>,
+    max_turns: Option<usize>,
+    permission_mode: Option<PermissionMode>,
+    system_prompt: Option<String>,
+    effort: Option<String>,
+) -> Result<Value, String> {
+    validate_subagent_batch_slices(&slices)?;
+    let mut started = Vec::new();
+    let mut errors = Vec::new();
+    for slice in slices {
+        let tid = slice.task_id.trim().to_string();
+        match engine_subagent_worktree_start(
+            app.clone(),
+            workspace_id.clone(),
+            tid.clone(),
+            provider.clone(),
+            model.clone(),
+            repo_cwd.clone(),
+            slice.prompt,
+            secret_name.clone(),
+            max_turns,
+            permission_mode,
+            system_prompt.clone(),
+            effort.clone(),
+        )
+        .await
+        {
+            Ok(h) => started.push(h),
+            Err(e) => errors.push(json!({ "taskId": tid, "error": e })),
+        }
+    }
+    Ok(json!({ "started": started, "errors": errors }))
+}
+
 #[tauri::command]
 pub fn engine_code_symbols(
     repo_cwd: String,
@@ -12987,5 +13073,53 @@ mod tests {
         assert_eq!(res["merged"], true);
         assert!(dir.join("sub.txt").is_file());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_file_dry_run_validates_without_modifying_file() {
+        let dir = temp_repo("edit_dry_run");
+        let file = dir.join("sample.txt");
+        fs::write(&file, "line1\nline2\n").unwrap();
+        let out = execute_tool(
+            &dir,
+            "company",
+            None,
+            &ToolCall {
+                id: "dr1".into(),
+                name: "edit_file".into(),
+                args: json!({
+                    "path": "sample.txt",
+                    "target": "line2",
+                    "replacement": "line2\nline3",
+                    "dryRun": true
+                }),
+            },
+        );
+        assert!(out.ok, "{}", out.output);
+        assert!(out.output.contains("[dryRun]"), "{}", out.output);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "line1\nline2\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validate_subagent_batch_slices_caps_and_rejects_duplicates() {
+        assert!(validate_subagent_batch_slices(&[]).is_err());
+        let dup = vec![
+            SubagentBatchSlice { task_id: "t-1".into(), prompt: "a".into() },
+            SubagentBatchSlice { task_id: "T-1".into(), prompt: "b".into() },
+        ];
+        assert!(validate_subagent_batch_slices(&dup).is_err());
+        let too_many: Vec<SubagentBatchSlice> = (1..=5)
+            .map(|i| SubagentBatchSlice {
+                task_id: format!("t-{i}"),
+                prompt: "work".into(),
+            })
+            .collect();
+        assert!(validate_subagent_batch_slices(&too_many).is_err());
+        let ok = vec![
+            SubagentBatchSlice { task_id: "t-1".into(), prompt: "a".into() },
+            SubagentBatchSlice { task_id: "t-2".into(), prompt: "b".into() },
+        ];
+        assert!(validate_subagent_batch_slices(&ok).is_ok());
     }
 }

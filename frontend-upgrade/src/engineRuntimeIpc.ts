@@ -265,3 +265,21 @@ export function mergeWorktreeSubagent(
     squash,
   });
 }
+
+export function startWorktreeSubagentBatch(params: {
+  workspaceId: string;
+  provider: string;
+  model: string;
+  repoCwd: string;
+  slices: Array<{ taskId: string; prompt: string }>;
+  secretName?: string;
+  maxTurns?: number;
+  permissionMode?: string;
+  systemPrompt?: string;
+  effort?: string;
+}): Promise<{
+  started: WorktreeSubagentHandle[];
+  errors: Array<{ taskId: string; error: string }>;
+}> {
+  return invoke('engine_subagent_worktree_batch', params);
+}

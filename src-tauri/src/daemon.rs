@@ -575,6 +575,7 @@ fn handle_request(
                 "version": env!("CARGO_PKG_VERSION"),
                 "warmMcpSessions": crate::extensions::warm_mcp_pool_count(),
                 "openBreakers": crate::governor::open_breaker_ids().len(),
+                "sandbox": crate::governor::sandbox_status_info(),
             })
             .to_string(),
         );
