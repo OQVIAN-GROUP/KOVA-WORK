@@ -331,7 +331,6 @@ mod git_diff_summary_tests {
 
         let _ = fs::remove_dir_all(dir);
     }
-
     #[test]
     fn git_diff_summary_skips_untracked_symlinks() {
         let dir = temp_repo("diff-symlink");
