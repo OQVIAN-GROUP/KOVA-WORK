@@ -886,7 +886,7 @@ pub fn update_memory(
         Some(s) if !s.trim().is_empty() => s.trim().to_string(),
         _ => existing.scope_tag,
     };
-    let new_salience = salience.unwrap_or(existing.salience).clamp(0.0, 1.0);
+    let new_salience = salience.map(|value| value.clamp(0.1, 10.0)).unwrap_or(existing.salience);
     let now = now_epoch_ms() as i64;
 
     conn.execute(
@@ -1312,6 +1312,20 @@ mod tests {
         let ctx = recall_memories_context(&conn, "company", "JWT issuer", 3, 512).unwrap();
         assert!(ctx.contains("Auth middleware rule"));
         assert!(!ctx.contains("Personal oauth"));
+    }
+
+    #[test]
+    fn memory_update_preserves_and_clamps_salience_like_creation() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let conn = store.0.lock().unwrap();
+        let memory = save_memory(&conn, "company", "Title", "Content", None, Some(7.5)).unwrap();
+        let updated = update_memory(&conn, "company", &memory.id, Some("New title"), None, None, None).unwrap();
+        assert_eq!(updated.salience, 7.5);
+        let updated = update_memory(&conn, "company", &memory.id, None, None, None, Some(20.0)).unwrap();
+        assert_eq!(updated.salience, 10.0);
+        let updated = update_memory(&conn, "company", &memory.id, None, None, None, Some(0.0)).unwrap();
+        assert_eq!(updated.salience, 0.1);
+        assert_eq!(list_memories(&conn, "company", 10).unwrap()[0].salience, 0.1);
     }
 
     #[test]
