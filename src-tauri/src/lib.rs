@@ -246,6 +246,7 @@ pub fn run() {
             agent_engine::engine_session_stats,
             agent_engine::engine_memory_list,
             agent_engine::engine_repo_overview,
+            agent_engine::engine_repo_git_summary,
             agent_engine::engine_runtime_health,
             agent_engine::engine_doctor_report,
             agent_engine::engine_active_runs_list,

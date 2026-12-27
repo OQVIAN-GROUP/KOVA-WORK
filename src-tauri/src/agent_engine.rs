@@ -10061,6 +10061,108 @@ pub fn engine_repo_overview(repo_cwd: String) -> Result<Value, String> {
     repo_overview_inner(Path::new(clean))
 }
 
+pub(crate) fn repo_git_summary_inner(repo_root: &Path) -> Result<Value, String> {
+    if !repo_root.is_dir() {
+        return Err("Working directory does not exist".into());
+    }
+    let branch_out = crate::util::no_window(Command::new("git"))
+        .args(["rev-parse", "--abbrev-ref", "HEAD"])
+        .current_dir(repo_root)
+        .output();
+    let Ok(branch_out) = branch_out else {
+        return Ok(json!({
+            "isGitRepo": false,
+            "branch": "",
+            "staged": 0,
+            "unstaged": 0,
+            "untracked": 0,
+            "clean": true,
+        }));
+    };
+    if !branch_out.status.success() {
+        return Ok(json!({
+            "isGitRepo": false,
+            "branch": "",
+            "staged": 0,
+            "unstaged": 0,
+            "untracked": 0,
+            "clean": true,
+        }));
+    }
+    let branch = String::from_utf8_lossy(&branch_out.stdout)
+        .trim()
+        .to_string();
+    let status_out = crate::util::no_window(Command::new("git"))
+        .args(["status", "--porcelain"])
+        .current_dir(repo_root)
+        .output()
+        .map_err(|e| format!("git status failed: {e}"))?;
+    let mut staged = 0usize;
+    let mut unstaged = 0usize;
+    let mut untracked = 0usize;
+    for line in String::from_utf8_lossy(&status_out.stdout).lines() {
+        if line.len() < 2 {
+            continue;
+        }
+        if line.starts_with("??") {
+            untracked += 1;
+            continue;
+        }
+        let mut chars = line.chars();
+        let x = chars.next().unwrap_or(' ');
+        let y = chars.next().unwrap_or(' ');
+        if x != ' ' && x != '?' {
+            staged += 1;
+        }
+        if y != ' ' && y != '?' {
+            unstaged += 1;
+        }
+    }
+    Ok(json!({
+        "isGitRepo": true,
+        "branch": branch,
+        "staged": staged,
+        "unstaged": unstaged,
+        "untracked": untracked,
+        "clean": staged == 0 && unstaged == 0 && untracked == 0,
+    }))
+}
+
+#[tauri::command]
+pub async fn engine_repo_git_summary(repo_cwd: String) -> Result<Value, String> {
+    let clean = repo_cwd.trim();
+    if clean.is_empty() {
+        return Err("Working directory is required".into());
+    }
+    let p = PathBuf::from(clean);
+    crate::util::run_blocking(move || repo_git_summary_inner(&p)).await
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn classify_provider_error_hint(raw_err: &str) -> Option<&'static str> {
+    let e = raw_err.to_ascii_lowercase();
+    if e.contains("401") || e.contains("unauthorized") || e.contains("invalid api key") {
+        Some("Check your API key or subscription token in Settings -> Providers.")
+    } else if e.contains("402")
+        || e.contains("insufficient")
+        || e.contains("credit")
+        || e.contains("billing")
+    {
+        Some("Account has insufficient credits; switch to a free model or top up billing.")
+    } else if e.contains("404")
+        || e.contains("model_not_found")
+        || e.contains("no longer available")
+    {
+        Some("Model ID not found or deprecated; pick another model from the selector.")
+    } else if e.contains("429") || e.contains("rate limit") || e.contains("quota") {
+        Some("Provider rate limit reached; wait briefly or switch to another provider.")
+    } else if e.contains("529") || e.contains("overloaded") || e.contains("503") {
+        Some("Provider is temporarily overloaded; retry shortly or switch models.")
+    } else {
+        None
+    }
+}
+
 #[tauri::command]
 pub fn engine_session_compact(
     store: State<'_, AgentStoreState>,
@@ -13671,5 +13773,46 @@ mod tests {
         fs::write(dir.join("new2.txt"), "2").unwrap();
         assert_eq!(worktree_dirty_count(&dir), 2);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn repo_git_summary_inner_reports_branch_and_counts() {
+        let dir = temp_repo("repo_git_sum");
+        let git = |args: &[&str]| {
+            let out = crate::util::no_window(Command::new("git"))
+                .args(args)
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "git {:?} failed", args);
+        };
+        git(&["init"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git(&["add", "a.txt"]);
+        git(&["commit", "-m", "init"]);
+
+        let clean = repo_git_summary_inner(&dir).unwrap();
+        assert_eq!(clean["isGitRepo"], true);
+        assert_eq!(clean["clean"], true);
+
+        fs::write(dir.join("a.txt"), "two\n").unwrap();
+        fs::write(dir.join("b.txt"), "new\n").unwrap();
+        let dirty = repo_git_summary_inner(&dir).unwrap();
+        assert_eq!(dirty["clean"], false);
+        assert_eq!(dirty["unstaged"], 1);
+        assert_eq!(dirty["untracked"], 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn classify_provider_error_hint_maps_common_http_codes() {
+        assert!(classify_provider_error_hint("HTTP 401 unauthorized").unwrap().contains("API key"));
+        assert!(classify_provider_error_hint("HTTP 402 insufficient credits").unwrap().contains("credits"));
+        assert!(classify_provider_error_hint("HTTP 404 model_not_found").unwrap().contains("deprecated"));
+        assert!(classify_provider_error_hint("HTTP 429 rate limit exceeded").unwrap().contains("rate limit"));
+        assert!(classify_provider_error_hint("HTTP 529 overloaded").unwrap().contains("overloaded"));
+        assert!(classify_provider_error_hint("some unrelated error").is_none());
     }
 }
