@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { PROVIDERS_CHANGED_EVENT } from '../connectProviderLogic';
 import { createRequestGate } from '../governorEvals';
 import './diagnostics.css';
 import './ops.css';
@@ -86,7 +87,11 @@ export default function Vault() {
         <form className="kova-ops-form" onSubmit={event => {
           event.preventDefault();
           if (!window.confirm(`Save secret ${name}? An existing value with this name will be replaced.`)) return;
-          void run(async () => { await invoke('secrets_set', { name, value }); setValue(''); });
+          void run(async () => {
+            await invoke('secrets_set', { name, value });
+            setValue('');
+            window.dispatchEvent(new CustomEvent(PROVIDERS_CHANGED_EVENT, { detail: { secret: name } }));
+          });
         }}>
           <div className="kova-ops-fields">
             <div className="kova-ops-field"><label>Secret name</label><input required disabled={busy} value={name} onChange={event => setName(event.target.value)} autoComplete="off" /></div>
@@ -94,7 +99,7 @@ export default function Vault() {
           </div>
           <div className="kova-ops-row"><button className="kova-ops-primary" disabled={busy} type="submit">Save secret</button></div>
         </form>
-        {secrets === null ? <p className="kova-ops-meta" role="status">{error ? 'Secret list unavailable.' : 'Loading secrets…'}</p> : secrets.length ? <ul className="kova-ops-list">{secrets.map(secret => <li key={secret.name} className="kova-ops-card-head"><strong>{secret.name}</strong> <button type="button" className="ops-btn ops-btn--sm" disabled={busy} onClick={() => { if (window.confirm(`Delete secret ${secret.name}?`)) void run(() => invoke('secrets_delete', { name: secret.name })); }}>Delete</button></li>)}</ul> : <p className="kova-ops-meta">No saved secrets</p>}
+        {secrets === null ? <p className="kova-ops-meta" role="status">{error ? 'Secret list unavailable.' : 'Loading secrets…'}</p> : secrets.length ? <ul className="kova-ops-list">{secrets.map(secret => <li key={secret.name} className="kova-ops-card-head"><strong>{secret.name}</strong> <button type="button" className="ops-btn ops-btn--sm" disabled={busy} onClick={() => { if (window.confirm(`Delete secret ${secret.name}?`)) void run(async () => { await invoke('secrets_delete', { name: secret.name }); window.dispatchEvent(new CustomEvent(PROVIDERS_CHANGED_EVENT, { detail: { secret: secret.name } })); }); }}>Delete</button></li>)}</ul> : <p className="kova-ops-meta">No saved secrets</p>}
       </section>
       <section className="kova-ops-panel">
         <div className="kova-ops-head"><h2>Context cache</h2>{cache && <span className="kova-ops-meta">{cache.files} files · {cache.bytes} bytes</span>}</div>

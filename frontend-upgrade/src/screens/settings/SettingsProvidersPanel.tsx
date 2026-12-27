@@ -88,6 +88,7 @@ export default function SettingsProvidersPanel() {
     try {
       const updated = await invoke<ProviderStatus>('providers_toggle', { id: item.id, enabled: !item.enabled });
       replaceProvider(updated);
+      window.dispatchEvent(new CustomEvent(PROVIDERS_CHANGED_EVENT, { detail: { id: updated.id } }));
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -117,6 +118,7 @@ export default function SettingsProvidersPanel() {
     try {
       await invoke<boolean>('providers_remove_custom', { id: item.id });
       setProviders((prev) => prev.filter((p) => p.id !== item.id));
+      window.dispatchEvent(new CustomEvent(PROVIDERS_CHANGED_EVENT, { detail: { id: item.id } }));
       setNotice(`Removed custom provider ${item.label}`);
     } catch (reason) {
       setError(String(reason));
@@ -152,6 +154,7 @@ export default function SettingsProvidersPanel() {
         },
       });
       replaceProvider(updated);
+      window.dispatchEvent(new CustomEvent(PROVIDERS_CHANGED_EVENT, { detail: { id: updated.id } }));
       setNewId('');
       setNewLabel('');
       setNewBaseUrl('');

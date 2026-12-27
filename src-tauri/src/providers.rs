@@ -1464,7 +1464,9 @@ fn is_zero_price(val: Option<&Value>) -> bool {
 
 fn models_url_for_provider(provider_id: &str, base: &str) -> String {
     let key_lower = provider_id.to_ascii_lowercase();
-    if base == "https://opencode.ai/inference/openai/v1" {
+    if base.ends_with("/models") {
+        base.to_string()
+    } else if base == "https://opencode.ai/inference/openai/v1" {
         "https://opencode.ai/inference/v1/models".into()
     } else if base == "https://opencode.ai/inference/go/openai/v1" {
         "https://opencode.ai/inference/go/v1/models".into()
@@ -1523,8 +1525,12 @@ fn parse_models_response_with_pricing(
 
     let (entries, is_models_shape) = if let Some(arr) = val.get("data").and_then(Value::as_array) {
         (Some(arr), false)
+    } else if let Some(arr) = val.pointer("/data/models").and_then(Value::as_array) {
+        (Some(arr), true)
     } else if let Some(arr) = val.get("models").and_then(Value::as_array) {
         (Some(arr), true)
+    } else if let Some(arr) = val.get("items").and_then(Value::as_array) {
+        (Some(arr), false)
     } else if let Some(arr) = val.as_array() {
         (Some(arr), false)
     } else {
@@ -1694,11 +1700,30 @@ fn fetch_models_for_provider(
         let msg = format!("Model fetch failed: {e}");
         secret.map(|s| msg.replace(s, "[REDACTED]")).unwrap_or(msg)
     })?;
-    let status = resp.status();
+    let mut status = resp.status();
+    let final_resp = if status == reqwest::StatusCode::NOT_FOUND
+        && !base.ends_with("/v1")
+        && !url.ends_with("/v1/models")
+        && !matches!(cfg.id.as_str(), "ollama-local" | "opencode-zen" | "opencode-go")
+    {
+        let fallback_url = format!("{base}/v1/models");
+        let mut retry_req = client.get(&fallback_url).header("Accept", "application/json");
+        for (name, value) in models_auth_headers(&cfg.id, secret)? {
+            retry_req = retry_req.header(name, value);
+        }
+        let r2 = retry_req.send().map_err(|e| {
+            let msg = format!("Model fetch failed: {e}");
+            secret.map(|s| msg.replace(s, "[REDACTED]")).unwrap_or(msg)
+        })?;
+        status = r2.status();
+        r2
+    } else {
+        resp
+    };
     if !status.is_success() {
         return Err(models_http_error_message(&cfg.label, status));
     }
-    let body = resp
+    let body = final_resp
         .text()
         .map_err(|e| format!("Failed reading models body: {e}"))?;
     parse_models_response_with_pricing(&cfg.id, &cfg.label, &body)
@@ -1838,11 +1863,33 @@ pub async fn providers_fetch_catalog(
     .await
 }
 
+fn is_optional_global_catalog_skip(is_local: bool, err: &str) -> bool {
+    is_local
+        || err.contains("CLI not found on PATH")
+        || err.contains("does not expose a supported non-interactive model catalog")
+        || err.contains("Signed-in session or provider environment authentication is unavailable")
+}
+
+fn model_hint_fallback_item(cfg: &ProviderConfig) -> Option<RemoteModelItem> {
+    let hint = cfg.model_hint.as_deref()?.trim();
+    if hint.is_empty() {
+        return None;
+    }
+    let free = hint.ends_with(":free") || hint.contains("/free") || hint.ends_with("-free");
+    Some(RemoteModelItem {
+        provider_id: cfg.id.clone(),
+        provider_label: cfg.label.clone(),
+        id: hint.to_string(),
+        name: hint.to_string(),
+        free,
+    })
+}
+
 fn providers_fetch_catalog_blocking(
     lock: State<'_, ProvidersLock>,
     provider_id: Option<String>,
 ) -> Result<ModelCatalogResult, String> {
-    let targets: Vec<(ProviderConfig, Option<String>)> = {
+    let mut targets: Vec<(ProviderConfig, Option<String>)> = {
         let _guard = lock.0.lock().map_err(|_| "providers lock poisoned")?;
         let store = load_store();
         let configs: Vec<ProviderConfig> = if let Some(ref pid) = provider_id {
@@ -1876,6 +1923,11 @@ fn providers_fetch_catalog_blocking(
             })
             .collect()
     };
+    // Prioritize custom and keyed providers ahead of public catalogs so MAX_MODELS_TOTAL never drops them.
+    targets.sort_by_key(|(cfg, sec)| {
+        let priority = if cfg.custom || sec.is_some() { 0u8 } else { 1u8 };
+        (priority, cfg.id.clone())
+    });
 
     let mut statuses: Vec<ProviderCatalogStatus> = Vec::new();
     let mut all_models: Vec<RemoteModelItem> = Vec::new();
@@ -1917,10 +1969,14 @@ fn providers_fetch_catalog_blocking(
                     model_count: count, error: None, truncated,
                 });
             }
-            Err(error) => statuses.push(ProviderCatalogStatus {
-                provider_id: cfg.id, provider_label: cfg.label, ok: false,
-                model_count: 0, error: Some(error), truncated: false,
-            }),
+            Err(error) => {
+                if provider_id.is_some() || !is_optional_global_catalog_skip(false, &error) {
+                    statuses.push(ProviderCatalogStatus {
+                        provider_id: cfg.id, provider_label: cfg.label, ok: false,
+                        model_count: 0, error: Some(error), truncated: false,
+                    });
+                }
+            }
         }
     }
 
@@ -1930,14 +1986,23 @@ fn providers_fetch_catalog_blocking(
             .map(|(cfg, sec)| {
                 let id = cfg.id.clone();
                 let label = cfg.label.clone();
+                let is_local = cfg.auth_method == AuthMethod::Local;
+                let fallback = (sec.is_some() || cfg.custom)
+                    .then(|| model_hint_fallback_item(cfg))
+                    .flatten();
                 let h = s.spawn(move || fetch_models_for_provider(cfg, sec.as_deref()));
-                (id, label, h)
+                (id, label, is_local, fallback, h)
             })
             .collect();
-        for (id, label, h) in handles {
+        for (id, label, is_local, fallback, h) in handles {
             match h.join() {
                 Ok(Ok((mut list, pricing, truncated))) => {
                     fresh_pricing.extend(pricing);
+                    if list.is_empty() {
+                        if let Some(fb) = fallback {
+                            list.push(fb);
+                        }
+                    }
                     let count = list.len();
                     all_models.append(&mut list);
                     statuses.push(ProviderCatalogStatus {
@@ -1950,14 +2015,19 @@ fn providers_fetch_catalog_blocking(
                     });
                 }
                 Ok(Err(err)) => {
-                    statuses.push(ProviderCatalogStatus {
-                        provider_id: id,
-                        provider_label: label,
-                        ok: false,
-                        model_count: 0,
-                        error: Some(err),
-                        truncated: false,
-                    });
+                    if let Some(fb) = fallback {
+                        all_models.push(fb);
+                    }
+                    if provider_id.is_some() || !is_optional_global_catalog_skip(is_local, &err) {
+                        statuses.push(ProviderCatalogStatus {
+                            provider_id: id,
+                            provider_label: label,
+                            ok: false,
+                            model_count: 0,
+                            error: Some(err),
+                            truncated: false,
+                        });
+                    }
                 }
                 Err(_) => {
                     statuses.push(ProviderCatalogStatus {
@@ -2553,5 +2623,50 @@ mod tests {
             "HTTP model list failed (401 Unauthorized)"
         );
         assert_eq!(MAX_MODELS_TOTAL / MAX_MODELS_PER_PROVIDER, 4);
+    }
+
+    #[test]
+    fn custom_and_tokenharbor_catalog_parsing_and_hint_fallback_work() {
+        assert_eq!(
+            models_url_for_provider("tokenrouter", "https://api.tokenrouter.example/v1/models"),
+            "https://api.tokenrouter.example/v1/models"
+        );
+        let nested = r#"{"data":{"models":[{"id":"router/model-a:free","name":"Model A Free"}]}}"#;
+        let parsed = parse_models_response("tokenrouter", "TokenRouter", nested).unwrap();
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed[0].free);
+
+        let items_shape = r#"{"items":[{"id":"th-gpt-4.1","name":"TH GPT 4.1"}]}"#;
+        let parsed2 = parse_models_response("tokenharbor-api", "Token Harbor", items_shape).unwrap();
+        assert_eq!(parsed2.len(), 1);
+
+        let cfg = ProviderConfig {
+            id: "tokenharbor-api".into(),
+            label: "Token Harbor".into(),
+            auth_method: AuthMethod::ApiKey,
+            base_url: Some("https://tokenharbor.ai/v1".into()),
+            cli_bin: None,
+            secret_name: Some("tokenharbor_api_key".into()),
+            env_var: None,
+            login_command: None,
+            model_hint: Some("gpt-4.1".into()),
+            enabled: true,
+            custom: false,
+        };
+        let fb = model_hint_fallback_item(&cfg).unwrap();
+        assert_eq!(fb.provider_id, "tokenharbor-api");
+        assert_eq!(fb.id, "gpt-4.1");
+    }
+
+    #[test]
+    fn optional_local_and_cli_catalog_noise_predicate_works() {
+        assert!(is_optional_global_catalog_skip(true, "connection refused"));
+        assert!(is_optional_global_catalog_skip(false, "CLI not found on PATH"));
+        assert!(is_optional_global_catalog_skip(
+            false,
+            "This provider does not expose a supported non-interactive model catalog"
+        ));
+        assert!(!is_optional_global_catalog_skip(false, "Missing API key"));
+        assert!(!is_optional_global_catalog_skip(false, "Token Harbor model list failed (401 Unauthorized)"));
     }
 }
