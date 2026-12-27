@@ -90,7 +90,6 @@ pub struct HarnessSettings {
     pub worktree_non_force_default: bool,
 }
 
-#[allow(dead_code)]
 pub(crate) fn clamp_settings_ranges(settings: &mut AppSettings) -> Vec<String> {
     let mut adjusted = Vec::new();
     let turns = settings.harness.max_turns.clamp(1, MAX_TURNS_LIMIT);
@@ -660,7 +659,9 @@ fn apply_settings_patch(current: &mut AppSettings, patch: &Value) -> Result<(), 
 
 fn get_settings_from(path: &Path) -> Result<AppSettings, String> {
     let root = read_config_from(path)?;
-    parse_settings_from_root(&root)
+    let mut settings = parse_settings_from_root(&root)?;
+    let _ = clamp_settings_ranges(&mut settings);
+    Ok(settings)
 }
 
 fn update_settings_at(path: &Path, patch: &Value) -> Result<AppSettings, String> {
@@ -1057,5 +1058,18 @@ mod tests {
         let raw = read_config_from(&path).unwrap();
         assert_eq!(raw["keep"], true);
         cleanup(&path);
+    }
+
+    #[test]
+    fn clamp_settings_ranges_heals_out_of_bounds_values() {
+        let mut s = AppSettings::default();
+        s.harness.max_turns = 0;
+        s.harness.max_minutes = 999_999;
+        s.harness.max_cost_usd = -5.0;
+        let adjusted = clamp_settings_ranges(&mut s);
+        assert_eq!(adjusted.len(), 3);
+        assert_eq!(s.harness.max_turns, 1);
+        assert_eq!(s.harness.max_minutes, MAX_MINUTES_LIMIT);
+        assert_eq!(s.harness.max_cost_usd, 0.01);
     }
 }

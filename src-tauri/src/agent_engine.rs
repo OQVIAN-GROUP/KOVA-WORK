@@ -3643,11 +3643,15 @@ pub(crate) fn execute_tool_with_runtime(
                     "File exceeds {MAX_WRITE_BYTES} byte edit limit; refusing to truncate"
                 ));
             }
-            let mut text = String::new();
+            let mut raw = Vec::new();
             File::open(&path)
                 .map_err(|e| format!("open failed: {e}"))?
-                .read_to_string(&mut text)
+                .read_to_end(&mut raw)
                 .map_err(|e| format!("read failed: {e}"))?;
+            if is_likely_binary_bytes(&raw) {
+                return Err(format!("Refusing to edit binary file: {rel}"));
+            }
+            let text = String::from_utf8(raw).map_err(|e| format!("read failed: {e}"))?;
             let count = text.matches(target_str).count();
             let mut matched_fuzzy = false;
             let updated = if count == 0 && !replace_all {
@@ -3746,11 +3750,15 @@ pub(crate) fn execute_tool_with_runtime(
                     if meta.len() > MAX_WRITE_BYTES as u64 {
                         return Err(format!("File exceeds {MAX_WRITE_BYTES} byte limit: {rel}"));
                     }
-                    let mut text = String::new();
+                    let mut raw = Vec::new();
                     File::open(&abs)
                         .map_err(|e| format!("open failed ({rel}): {e}"))?
-                        .read_to_string(&mut text)
+                        .read_to_end(&mut raw)
                         .map_err(|e| format!("read failed ({rel}): {e}"))?;
+                    if is_likely_binary_bytes(&raw) {
+                        return Err(format!("Refusing to patch binary file: {rel}"));
+                    }
+                    let text = String::from_utf8(raw).map_err(|e| format!("read failed ({rel}): {e}"))?;
                     order.push(abs.clone());
                     staged.insert(abs.clone(), (rel.to_string(), text));
                 }
@@ -5028,7 +5036,6 @@ pub(crate) fn compute_tokens_per_sec(output_tokens: u64, duration_ms: u64) -> Op
     Some((tps * 10.0).round() / 10.0)
 }
 
-#[allow(dead_code)]
 pub(crate) fn extract_retry_after_from_error(err: &str) -> Option<u64> {
     let marker = "(retry-after: ";
     let idx = err.find(marker)?;
@@ -5036,6 +5043,18 @@ pub(crate) fn extract_retry_after_from_error(err: &str) -> Option<u64> {
     let end = rest.find("ms)")?;
     let ms: u64 = rest[..end].trim().parse().ok()?;
     Some(ms.clamp(1_000, 30_000))
+}
+
+#[allow(dead_code)]
+pub(crate) fn compute_transient_retry_delay_ms(attempt_idx: usize, is_open_weight: bool, err: &str) -> u64 {
+    if let Some(ms) = extract_retry_after_from_error(err) {
+        return ms;
+    }
+    if is_open_weight {
+        free_model_retry_delay_ms(attempt_idx)
+    } else {
+        1000 * (1u64 << attempt_idx.min(5))
+    }
 }
 
 pub(crate) fn parse_retry_after_ms(header_val: Option<&str>) -> Option<u64> {
@@ -7819,24 +7838,25 @@ where
                             compact_messages_to_budget(protocol, &mut messages, target);
                             continue;
                         }
+                        #[cfg_attr(test, allow(unused_variables))]
                         let is_open_weight = model_profile
                             .as_ref()
                             .map(|p| p.family == ModelFamily::OpenWeight)
                             .unwrap_or(false);
                         if transient_retries < MAX_TRANSIENT_TURN_RETRIES
                             && (is_transient_turn_retryable(&err)
-                                || (is_open_weight && is_transient_free_model_error(&err)))
+                                || is_transient_free_model_error(&err))
                             && !cancelled.load(Ordering::Relaxed)
                         {
                             transient_retries += 1;
                             #[cfg(test)]
                             let delay = Duration::from_millis(5);
                             #[cfg(not(test))]
-                            let delay = if is_open_weight {
-                                Duration::from_millis(free_model_retry_delay_ms(transient_retries - 1))
-                            } else {
-                                Duration::from_millis(1000 * (1u64 << (transient_retries - 1)))
-                            };
+                            let delay = Duration::from_millis(compute_transient_retry_delay_ms(
+                                transient_retries - 1,
+                                is_open_weight,
+                                &err,
+                            ));
                             if !sleep_cancellable(delay, cancelled) {
                                 return Err("Run cancelled".into());
                             }
@@ -14624,5 +14644,35 @@ mod tests {
         assert!(py["note"].is_null());
         let ctrl = parse_tool_args_json("{\"path\":\"a.rs\"\x07}").unwrap();
         assert_eq!(ctrl["path"], json!("a.rs"));
+    }
+
+    #[test]
+    fn compute_transient_retry_delay_prefers_retry_after_and_backs_off() {
+        assert_eq!(
+            compute_transient_retry_delay_ms(0, false, "HTTP 429 (retry-after: 4000ms)"),
+            4_000
+        );
+        assert_eq!(compute_transient_retry_delay_ms(0, false, "HTTP 503"), 1_000);
+        assert_eq!(compute_transient_retry_delay_ms(2, false, "HTTP 503"), 4_000);
+        assert_eq!(
+            compute_transient_retry_delay_ms(0, true, "HTTP 503"),
+            free_model_retry_delay_ms(0)
+        );
+    }
+
+    #[test]
+    fn edit_file_refuses_binary_files() {
+        let dir = temp_repo("edit-binary-guard");
+        let bin = dir.join("blob.bin");
+        fs::write(&bin, b"PNG\0\x01\x02hello").unwrap();
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "edit_file".into(),
+            args: json!({ "path": "blob.bin", "target": "hello", "replacement": "world" }),
+        };
+        let out = execute_tool(&dir, "ws", None, &call);
+        assert!(!out.ok, "expected binary edit refusal, got ok: {}", out.output);
+        assert!(out.output.contains("binary"), "unexpected output: {}", out.output);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
