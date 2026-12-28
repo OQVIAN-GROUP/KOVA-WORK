@@ -14,6 +14,11 @@ import {
   type ProviderStatus,
   type RemoteModelItem,
 } from '../../providersCatalog';
+import {
+  fetchLocalDiscoveredModels,
+  localDiscoveryStatus,
+  type LocalDiscoveredModel,
+} from '../../providersLocalDiscovery';
 
 interface ProviderProbeResult {
   id: string;
@@ -31,21 +36,21 @@ export default function SettingsProvidersPanel() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
-const [probeNotes, setProbeNotes] = useState<Record<string, { ok: boolean; text: string }>>({});
-const [showAdd, setShowAdd] = useState(false);
-const [showQuickConnect, setShowQuickConnect] = useState(false);
-
-const [models, setModels] = useState<RemoteModelItem[]>([]);
-const [modelsLoading, setModelsLoading] = useState(false);
-const [modelsError, setModelsError] = useState('');
-const [modelsNotice, setModelsNotice] = useState('');
-
+  const [probeNotes, setProbeNotes] = useState<Record<string, { ok: boolean; text: string }>>({});
+  const [showAdd, setShowAdd] = useState(false);
+  const [showQuickConnect, setShowQuickConnect] = useState(false);
+  const [models, setModels] = useState<RemoteModelItem[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsError, setModelsError] = useState('');
+  const [modelsNotice, setModelsNotice] = useState('');
   const [newId, setNewId] = useState('');
   const [newLabel, setNewLabel] = useState('');
   const [newMethod, setNewMethod] = useState<ProviderAuthMethod>('api_key');
   const [newBaseUrl, setNewBaseUrl] = useState('');
   const [newCliBin, setNewCliBin] = useState('');
   const [newModelHint, setNewModelHint] = useState('');
+  const [localModels, setLocalModels] = useState<LocalDiscoveredModel[]>([]);
+  const [localDiscoveryLoading, setLocalDiscoveryLoading] = useState(false);
 
   const loadProviders = useCallback(async () => {
     if (!available) return;
@@ -61,8 +66,29 @@ const [modelsNotice, setModelsNotice] = useState('');
     }
   }, [available]);
 
+  async function loadLocalDiscovery() {
+    if (!available) {
+      setLocalDiscoveryLoading(false);
+      setLocalModels([]);
+      return;
+    }
+    setLocalDiscoveryLoading(true);
+    try {
+      const models = await fetchLocalDiscoveredModels();
+      setLocalModels(models);
+    } catch (reason) {
+      setLocalModels([]);
+    } finally {
+      setLocalDiscoveryLoading(false);
+    }
+  }
+
   useEffect(() => {
-    if (available) void loadProviders();
+    if (available) {
+      void loadProviders();
+      void loadLocalDiscovery();
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [available, loadProviders]);
   useEffect(() => {
     void fetchProviderCapabilities().then(setCapabilities);
@@ -513,6 +539,40 @@ const [modelsNotice, setModelsNotice] = useState('');
             'Local endpoints (No key)',
             'Loopback OpenAI-compatible servers probed over TCP with zero cloud credentials',
             grouped.local,
+          )}
+          {available && (
+            <>
+              <div className="sp-inline-pad">
+                <div className="sp-cap-row">
+                  <span className="sp-cap-chip">Local discovery</span>
+                  {localDiscoveryLoading ? (
+                    <span className="sp-cap-chip">Scanning…</span>
+                  ) : localModels.length > 0 ? (
+                    <>
+                      <span className="sp-cap-chip">{localModels.length} found</span>
+                      {localModels.map((m) => (
+                        <span className="sp-cap-chip" key={m.providerId + '::' + m.id}>
+                          {m.label}
+                        </span>
+                      ))}
+                    </>
+                  ) : (
+                    <span className="sp-cap-chip">Offline</span>
+                  )}
+                  <button
+                    type="button"
+                    className="sp-btn sp-btn--quiet"
+                    disabled={localDiscoveryLoading}
+                    onClick={() => void loadLocalDiscovery()}
+                  >
+                    {localDiscoveryLoading ? 'Scanning' : 'Refresh'}
+                  </button>
+                </div>
+                <p className="sp-caption">
+                  Detected local Ollama / LM Studio servers on loopback. Click Refresh to re-scan.
+                </p>
+              </div>
+            </>
           )}
         </>
       )}
