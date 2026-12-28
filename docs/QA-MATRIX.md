@@ -393,3 +393,107 @@ $ uninstall.exe /S -> exit 0, install dir/shortcuts/registry removed; original a
 # Linux AppImage (static inspection only; not executed on this Windows host)
 ELF64 x86-64 ET_DYN | AppImage magic AI\x02 (type 2) | squashfs 4.0 (zstd) at offset 944632, 531 inodes, 86174699 bytes
 ```
+
+## `/` prompt/nav, `@` mentions & `e2e-smoke` smoke (`#361`, 2026-12-28, @hsaif2208-a11y)
+
+Live smoke of the new `/` slash menu, `@` context mentions and `scripts/e2e-smoke.mjs` on
+`origin/main` `6e97451` (`feat(ui): wire Repo Map, Symbol Search & Call Graph in ContextExplorer (#384) (#397)`),
+app version `0.9.7`. Evidence: `automations/evidence/issue361-prompt-nav-smoke.json`; screenshots
+`automations/evidence/issue361-{slash-root,at-repo-files,at-run-reply,connect-modal,palette}.png`;
+PR before/after `issue361-pr-before.png` / `issue361-pr-after.png`.
+
+Host: Windows 11 Home 10.0.26300 x64, Node 24.20.0. Harness: release `kova-agent.exe` rebuilt from
+`6e97451` (17,894,912 B) plus freshly built `frontend-upgrade/dist`; driven over WebView2 CDP
+(`--remote-debugging-port=9361`) in the real Tauri window (IPC/invoke work; `app_info` = `KOVA AGENT`
+0.9.7 / `rust-tauri-v2`). `Cargo.toml` has no `tauri/custom-protocol` feature, so the plain
+`cargo build --release` binary loads the configured `devUrl`; `dist` was served on
+`http://127.0.0.1:5173` by a local static server for the run. App data
+(`%APPDATA%\kova-agent`, `%LOCALAPPDATA%\kova-agent`, `%LOCALAPPDATA%\com.oqvian.kova-agent`,
+`~/.kova-agent`) was backed up before launch and restored byte-for-byte after shutdown. Model turns
+used a loopback OpenAI-compatible mock (`qa361-mock` / `mock-coder`, 127.0.0.1:48061) because no
+cloud provider credentials exist on this host. Scratch trusted repo: `src/App.tsx`, `README.md`,
+`Makefile`, `dir with space/Note File.md` (`src/App.tsx` does not exist in KOVA-WORK itself).
+
+| Area | Check | Result | Notes |
+| --- | --- | --- | --- |
+| `/` menu | Root list, groups, default selection | **PASS** | 75 rows in 3 groups: Claude Code 40, ChatGPT/Codex 9, Navigation 26. First row selected = `/connect`. |
+| `/` menu | Type-to-filter, arrow keys, Escape | **PASS** | `/p` -> 5 rows (`/plan` selected; `/pin`, `/permissions`, `/pr`, `/plugins`); `/ca` -> 1 row `/canvas`; Down/Up keep the single match; Esc closes the menu and keeps draft `/ca`. |
+| Prompt commands | `/summarize` and `/CODE` with args | **PASS** | `/summarize hello world from qa361` sent `Provide a concise, bulleted summary...\n\nhello world from qa361`; `/CODE add a helper` sent `Write clean, minimal, production-ready code...\n\nadd a helper`; mock replied, reply rendered, draft cleared. All 17 `PROMPT_SLASH_PREFIXES` match 17 prompt rows in `SLASH_COMMANDS`. |
+| Prompt commands | Menu pick of `/fix` | **PARTIAL** | Enter on the menu row inserts `/fix ` only (a second Enter is needed); prefix + args typed directly sends in one Enter (F4). |
+| Mode commands | `/plan`, `/bypass`, `/ask` | **PASS** | Each prevents send, updates the permission label to Plan / Bypass / Ask and clears the draft. `/bypass` applies with no confirm (F13). |
+| Workbench commands | `/diff` `/review` `/browser` `/term` `/kits` `/canvas` `/files` `/computer` | **PASS** | 8/8 clear the draft and open the target: `/diff` and `/review` -> Review (scratch repo is not a git repo, pane shows `fatal: not a git repository`), `/browser` -> Browser, the other five -> Tools workbench (Kits/Terminal/Files/Computer; `/canvas` = Kits). |
+| Action commands | `/help` `/search` `/connect` `/connect github` `/clear` `/hidebot` `/new` `/fork` | **PASS** (with F2) | `/help` -> Keyboard shortcuts dialog; `/search` -> palette dialog (Esc closes); `/connect` -> provider dialog with empty filter; `/connect github` -> dialog prefilled `github`; `/clear` clears the draft; `/hidebot` hides the floating bot; `/new` and `/fork` open a blank chat. `/fork` does not branch a thread (F2). |
+| Navigation commands | 35 nav commands | **PASS** | 35/35 leave chat, clear the draft and land on the named screen/tab (Operations tabs confirmed via `aria-selected`: `/doctor` Diagnostics, `/permissions` & `/approvals` Governor, `/status` & `/operations` & `/livedashboard` Live, `/governor`, `/evals`, `/checkpoints`, `/audit`, `/diagnostics`, `/context` Dependency graph, ...). `/memory` lands on AI Team, not the Memory browser (F3). |
+| `/` edge | Slash token mid-sentence | **FAIL** | `please run /b` + Enter: menu opens with `/bypass` highlighted, Enter switches permissions to Bypass, draft becomes `please run`, 0 model requests (F1). |
+| `@` menu | Bare `@` and keyword filters | **PASS** | Bare `@` lists 31 Sources (files, browser, terminal, computer, git, docs, code, web, mcp, kits, skills, plugins, tasks, aiteam, meetings, metrics, file, folder, diff, branch, commit, pr, errors, tests, memory, canvas, search, agent, workspace, symbol, url). `@web` -> `web`; `@git` -> `git`. |
+| `@` repo files | `@src/App.t` -> Repo files -> Tab | **PASS** | Scratch repo: `@src/App.t` shows `Repo files: src/App.tsx`; Tab yields `@src/App.tsx ` and closes the menu. Also `@Note` -> `dir with space/Note File.md`, `@Make` -> `Makefile`, `@./src` -> `src/App.tsx`. `@/` shows `No matches for "/"`; bare `@` lists repo files only after a non-empty query (F10). |
+| `@` send | Hint expansion on the wire | **PASS** | `@src/App.tsx Summarize this file` -> mock request user message `@src/App.tsx Summarize this file\n\n[Workspace context hints: Read the referenced file 'src/App.tsx' before answering.]`; reply rendered; hint block not shown in the reply/thread UI. `@web @git @docs` -> all three hints on the wire. |
+| `@` send | Hint edge cases | **PARTIAL** | Paths with spaces lose the file hint (F5); a trailing period is captured into the path (F6); root files without slash + allow-listed extension and `@aiteam/@meetings/@metrics/@files` give no hint (F7); `+` with an existing draft appends `@web ` with no separator -> `hello@web` (F8). |
+| Repo file list | `engine_workspace_files` on the real repo | **PARTIAL** | `repoCwd` `X:\` (KOVA-AGENT), `limit: 400`: 400 files in 33 ms. Arbitrary traversal-order subset: `frontend-upgrade` 245, `src-tauri` 52, `tools` 24, `resources` 23, `relay` 11, `skills` 11, `hires` 10, `scripts` 7 plus root files; no `docs/`, `automations/`, `evals/` entries. Probes: `frontend-upgrade/src/main.tsx` true, `HomeComposer.tsx` true, `promptTokens.ts` true, `scripts/e2e-smoke.mjs` true, `frontend-upgrade/src/components/PromptBar.tsx` false, `src/App.tsx` false (F9). |
+| `scripts/e2e-smoke.mjs` | `node scripts/e2e-smoke.mjs` on Windows | **FAIL -> PASS** | Before (main, unfixed): all 8 CLIs `[--]` including `git` (`D:\Git\cmd\git.exe`) and `rg`, because `hasCli()` ran `which` on Windows. After: `where` on win32 / `which` elsewhere -> `git [OK]`, `rg [OK]`; Ollama OFFLINE, LM Studio OFFLINE; env keys `[--]`; exit 0. The script is a probe only: no `/` or `@` checks, always exits 0. |
+| Live cloud model | Real provider turn | **BLOCKED** | No cloud provider credentials on this host; every model call went to the loopback mock. No cloud score is claimed. |
+| Static audit | Capability filter, floating bot, folder hydration | **INFO** | F11, F12, F14. |
+| Tests/build | `npm --prefix frontend-upgrade test`, `run build`, `cargo build --release` | **PASS** | 445/445 frontend tests pass (includes 19/19 prompt token/autocomplete/key-binding tests); `tsc --noEmit && vite build` exit 0; release exe rebuilt from `6e97451`. |
+
+### Broken / UX edge cases (`#361`)
+
+| ID | Severity | Area | Finding | Refs |
+| --- | --- | --- | --- | --- |
+| F1 | High | `/` menu | A slash token after any whitespace opens the menu and Enter executes the highlighted command instead of sending the prompt: `please run /b` + Enter switched to Bypass permissions, rewrote the draft to `please run` and sent nothing. | `frontend-upgrade/src/promptTokens.ts:20`, `components/PromptBar.tsx:391-394,779-790`, `HomeComposer.tsx:947-959` |
+| F2 | Medium | `/fork` | `/fork` ("Start a fresh branched session") maps to the same `new` action as `/new`; it opens a blank thread and does not fork/branch. | `HomeComposer.tsx:93,131,906-907`, `main.tsx:1188` |
+| F3 | Medium | `/memory` | `/memory` ("Open workspace memory & learnings") is a nav command to `AI Team`; the Memory browser (`MemoryBrowser`) is never opened. | `HomeComposer.tsx:111`, `main.tsx:238,959,1225` |
+| F4 | Medium | Prompt commands | Picking a prompt command from the menu only inserts `/cmd ` and needs a second Enter. Static: a non-prompt command with trailing text (e.g. `/settings hello`) runs the command, then sends the remainder as a prompt. | `components/PromptBar.tsx:726-739`, `promptTokens.ts:94-99`, `HomeComposer.tsx:953-959` |
+| F5 | Medium | `@` mentions | Paths with spaces lose the file hint: `Look at @dir with space/Note File.md and summarize` sent only the directory hint (`@dir`), no "Read the referenced file". | `promptTokens.ts:56,124-132` |
+| F6 | Low | `@` mentions | A trailing sentence period is captured into the hinted path: `Check @src/App.tsx. please` -> `Read the referenced file 'src/App.tsx.'`. | `promptTokens.ts:125` |
+| F7 | Medium | `@` mentions | Root-level files without a slash and allow-listed extension (`@Makefile`) and `@aiteam`, `@meetings`, `@metrics`, `@files` send no hint block at all. | `promptTokens.ts:42-70,125` |
+| F8 | Medium | `+` button | With an existing draft, `+` -> pick a source appends at the end with no separator and ignores the caret: `hello` + `web` -> `hello@web `; the mention is not recognized and no hint is added (`hello@web` on the wire). | `components/PromptBar.tsx:431,731-733,755-758`, `promptTokens.ts:44` |
+| F9 | Medium | Repo files / `@` | `engine_workspace_files` stops at `limit.clamp(1, 400)` in traversal order and sorts afterwards, so `docs/`, `automations/`, `evals/` and `frontend-upgrade/src/components/PromptBar.tsx` never appear in `@` completions for this repo. | `src-tauri/src/agent_engine.rs:10565-10576`, `HomeComposer.tsx:559` |
+| F10 | Low | `@` menu | Bare `@` lists only the 31 sources (repo files need a non-empty query), and `@/` shows `No matches for "/"` while `@./src` works. | `components/PromptBar.tsx:439-447` |
+| F11 | Medium | Floating bot / attachments (static) | `FloatingAgent` passes no workbench/mode/new/clear/compact/export/pin/undo/help/search/connect handlers, so those slash commands clear the draft and do nothing there. In any host, non-prompt slash commands are skipped when attachments exist and the command text is sent literally. | `main.tsx:1224`, `FloatingAgent.tsx:40-52`, `HomeComposer.tsx:891-925,953-959` |
+| F12 | Low | Capability filter (static) | Only `/kits` is hidden when `capabilities.kits` is false; `/canvas` opens the same tab and `/browser`, `/term`, `/computer`, `/files`, `/diff`, `/review` stay listed regardless of capability flags; `main` silently clamps the workbench to the launcher. | `HomeComposer.tsx:643-645`, `main.tsx:657,1187` |
+| F13 | Low | `/bypass` | `/bypass` switches to Bypass permissions immediately with no confirmation. | `HomeComposer.tsx:84,904` |
+| F14 | Low | Folder hydration | Saved `kova-last-folder` is compared with `list.includes(saved)` against canonical trusted-repo paths (`\\?\C:\...`); a non-canonical stored path (`C:\...\scratch-repo`) did not hydrate and the chip stayed "Select folder". Saving the canonical path returned by `harness_trusted_repo_add` worked. | `HomeComposer.tsx:399-403`, `KovaWorkRun.tsx:699-702`, `pickFolder.ts:5-15` |
+
+### Command log (`#361`, Windows, `6e97451`, 2026-12-28)
+
+```text
+$ node --test frontend-upgrade/test/promptAutocomplete.test.mjs frontend-upgrade/test/promptTokens.test.mjs frontend-upgrade/test/promptKeyBindings.test.mjs  -> 19 pass / 0 fail
+$ npm --prefix frontend-upgrade test        -> 445 pass / 0 fail
+$ npm --prefix frontend-upgrade run build   -> exit 0 (tsc --noEmit + vite build)
+$ cargo build --release (6e97451)           -> kova-agent.exe 17,894,912 B
+
+$ node scripts/e2e-smoke.mjs   (before fix, main)
+  CLIs: [--] codex [--] claude [--] gemini [--] opencode [--] git [--] rg [--] bwrap [--] sandbox-exec
+  Ollama OFFLINE | LM Studio OFFLINE | env keys [--]        exit 0
+$ node scripts/e2e-smoke.mjs   (after fix)
+  CLIs: [--] codex [--] claude [--] gemini [--] opencode [OK] git [OK] rg [--] bwrap [--] sandbox-exec
+  Ollama OFFLINE | LM Studio OFFLINE | env keys [--]        exit 0
+
+$ kova-agent.exe (6e97451 build + rebuilt dist on 127.0.0.1:5173; CDP :9361; mock :48061; scratch trusted repo)
+  app_info = {"name":"KOVA AGENT","version":"0.9.7","runtime":"rust-tauri-v2","os":"windows","arch":"x86_64"}
+  `/` root  -> 75 rows: Claude Code 40, ChatGPT/Codex 9, Navigation 26 (selected /connect)
+  `/p` -> 5 rows | `/ca` -> 1 row | Esc closes menu, draft `/ca` kept | `/fix` pick -> draft `/fix ` (2nd Enter needed)
+  `/plan` `/bypass` `/ask` -> permission label Plan / Bypass / Ask, draft cleared
+  `/summarize hello world from qa361` -> mock POST /v1/chat/completions, user prompt = prefix + args
+  `/CODE add a helper`               -> mock POST /v1/chat/completions, user prompt = prefix + args
+  `please run /b` + Enter            -> menu picks /bypass, permission -> Bypass, draft `please run`, mock calls +0
+  workbench: diff review browser term kits canvas files computer -> 8/8 opened, draft cleared
+  actions: help -> shortcuts dialog | search -> palette dialog (Esc closes) | connect [github] -> provider dialog
+           clear | hidebot | new | fork -> ok (/fork == /new)
+  nav sweep: 35/35 left chat + cleared draft + expected marker seen (0 failures)
+  `@src/App.t` -> Repo files src/App.tsx; Tab -> `@src/App.tsx `; send -> hint block on the wire, hidden in UI reply
+  `@web @git @docs` -> 3 hints on the wire | `@src/App.tsx.` -> hint `'src/App.tsx.'` | `@dir with space/...` -> dir hint only
+  `Inspect @Makefile` / `@aiteam @meetings @metrics @files` -> no hint block
+  `hello` + `+` -> web -> draft `hello@web ` -> wire `hello@web`, no hint
+  engine_workspace_files X:\ limit 400 -> 400 files / 33 ms (docs, automations, evals absent; PromptBar.tsx probe false)
+  cleanup: custom provider + key + trusted repo removed; app data restored from backup (4 dirs, byte counts match)
+```
+
+**Result:** `/` menu, filtering, prompt expansion, mode commands, 8/8 workbench commands, 8 action
+invocations, 35/35 navigation commands, `@` source/file autocomplete and on-the-wire hint expansion
+**PASS** on `6e97451` (Windows, loopback mock). 14 defects/edge cases logged above - F1 (High):
+mid-sentence `/b` + Enter executes `/bypass`; `/fork` and `/memory` do not do what their labels say;
+paths with spaces, a trailing period, root no-extension files and `+` with an existing draft lose or
+corrupt `@` hints; the 400-file cap drops whole directories from `@` repo files.
+`scripts/e2e-smoke.mjs` Windows CLI detection fixed (`git`/`rg` now `[OK]`). Live cloud model turn
+**BLOCKED** (no provider credentials on host; loopback mock only).
