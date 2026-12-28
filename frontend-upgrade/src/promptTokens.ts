@@ -17,15 +17,17 @@ export function parsePromptToken(draft: string, caret?: number | null): PromptTo
       ? Math.max(0, Math.min(draft.length, caret))
       : draft.length;
   const before = draft.slice(0, end);
-  const m = /(^|\s)([@/])([\w:.-]*)$/.exec(before);
-  if (!m) return null;
-  const start = m.index + m[1].length;
-  return {
-    kind: m[2] === '@' ? 'at' : 'slash',
-    query: m[3].toLowerCase(),
-    start,
-    end,
-  };
+  const slashMatch = /(^|\s)(\/)([\w-]*)$/.exec(before);
+  if (slashMatch) {
+    const start = slashMatch.index + slashMatch[1].length;
+    return { kind: 'slash', query: slashMatch[3].toLowerCase(), start, end };
+  }
+  const atMatch = /(^|\s)(@)([\w:./-]*)$/.exec(before);
+  if (atMatch) {
+    const start = atMatch.index + atMatch[1].length;
+    return { kind: 'at', query: atMatch[3].toLowerCase(), start, end };
+  }
+  return null;
 }
 
 /** Splits a submitted slash command like `/browser https://example.com` into `[cmd, rest]`. */
@@ -50,7 +52,51 @@ const MENTION_HINTS: ReadonlyArray<[RegExp, string]> = [
   [/(^|\s)@plugins\b(?!:)/i, 'Check active workspace plugin bundles if applicable.'],
   [/(^|\s)@tasks\b/i, 'Consider active workspace tasks in your response.'],
   [/(^|\s)@kits\b/i, 'Format reusable outputs cleanly so they can be saved as Kits.'],
+  [/(^|\s)@file\b/i, 'Read and inspect the referenced workspace file(s) before answering.'],
+  [/(^|\s)@(folder|dir)\b/i, 'List and inspect the referenced directory in the trusted repository.'],
+  [/(^|\s)@diff\b/i, 'Inspect the current staged and unstaged git diff (git diff) before answering.'],
+  [/(^|\s)@branch\b/i, 'Inspect the current git branch, recent commits, and ahead/behind status before answering.'],
+  [/(^|\s)@commit\b/i, 'Inspect recent git commits (git log) and commit diffs before answering.'],
+  [/(^|\s)@pr\b/i, 'Inspect the current branch diff and pull request context before answering.'],
+  [/(^|\s)@(errors|diagnostics|problems)\b/i, 'Inspect compiler/LSP diagnostics and test errors in the workspace before answering.'],
+  [/(^|\s)@tests\b/i, 'Inspect and run relevant unit/integration tests in the workspace.'],
+  [/(^|\s)@memory\b/i, 'Consult saved workspace memory and prior learnings relevant to this request.'],
+  [/(^|\s)@canvas\b/i, 'Format the output cleanly as a structured document/artifact suitable for Kits / Canvas.'],
+  [/(^|\s)@search\b/i, 'Use live web search (web_search) to ground the answer in up-to-date sources.'],
+  [/(^|\s)@(agent|subagent)\b/i, 'Delegate independent subtasks to specialized workspace agents when helpful.'],
+  [/(^|\s)@(workspace|repo)\b/i, 'Inspect the repository layout, manifests, and architecture before answering.'],
+  [/(^|\s)@symbol\b/i, 'Locate and inspect the referenced symbol definition and references in the codebase.'],
+  [/(^|\s)@url\b/i, 'Fetch and read the referenced URL using web_fetch before answering.'],
 ];
+
+/** Prompt-driven Claude Code & ChatGPT/Codex slash commands. */
+export const PROMPT_SLASH_PREFIXES: Readonly<Record<string, string>> = {
+  '/init': 'Inspect this repository and create or update a concise AGENTS.md/CLAUDE.md guide covering project structure, build/test commands, and conventions.',
+  '/commit': 'Review the current git status and diff, then propose or create a clear, atomic git commit.',
+  '/pr': 'Review the current branch commits and diff, and draft a concise pull request title and summary with verification notes.',
+  '/test': 'Run the relevant test suite for the current changes, report results, and fix any failures.',
+  '/fix': 'Diagnose and fix the reported bug or error with the smallest safe change, then verify.',
+  '/explain': 'Explain clearly how the referenced code or concept works, step by step.',
+  '/refactor': 'Refactor the referenced code for clarity and maintainability without changing behavior, then verify.',
+  '/debug': 'Investigate the root cause systematically using evidence from logs, code, and tests before proposing or applying a fix.',
+  '/bugs': 'Audit the current changes or referenced code for real bugs, edge cases, and regressions.',
+  '/security-review': 'Perform a focused security review of the current diff or referenced code (auth, injection, secrets, path traversal, permissions).',
+  '/web': 'Use web search and web fetch to answer this using current, cited online sources.',
+  '/think': 'Reason carefully through the problem step by step before giving your answer.',
+  '/reason': 'Analyze the tradeoffs and edge cases thoroughly before recommending or implementing a solution.',
+  '/research': 'Research this topic thoroughly using repository files and/or web search, then synthesize findings with sources.',
+  '/deep-research': 'Conduct a comprehensive, multi-source investigation and produce a structured report with verified citations.',
+  '/code': 'Write clean, minimal, production-ready code matching the repository style and verify it.',
+  '/summarize': 'Provide a concise, bulleted summary of the key points, decisions, and next steps.',
+};
+
+/** Expands a prompt-driven slash command like `/fix login bug` into its full instruction. */
+export function expandSlashPrompt(cmd: string, rest: string): string | null {
+  const prefix = PROMPT_SLASH_PREFIXES[cmd.trim().toLowerCase()];
+  if (!prefix) return null;
+  const trimmed = rest.trim();
+  return trimmed ? `${prefix}\n\n${trimmed}` : prefix;
+}
 
 const TRAILING_CONTEXT_HINTS_RE = /(?:(?:\r?\n){1,2}\[Workspace context hints:[^\r\n\]]*\])+\s*$/;
 
@@ -73,6 +119,15 @@ export function expandAtMentions(text: string): string {
       hints.push(`Prefer enabled MCP server '${id}' tools for this request.`);
     } else {
       hints.push(`Apply enabled ${kind} '${id}' if relevant.`);
+    }
+  }
+  const filePathMatches = base.matchAll(
+    /(?:^|\s)@([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+|[A-Za-z0-9._-]+\.(?:ts|tsx|rs|py|js|jsx|json|md|css|go|java|cpp))/gi
+  );
+  for (const m of filePathMatches) {
+    const filePath = m[1];
+    if (!filePath.includes(':')) {
+      hints.push(`Read the referenced file '${filePath}' before answering.`);
     }
   }
   if (hints.length === 0) return base;

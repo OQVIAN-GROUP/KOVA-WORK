@@ -19,7 +19,7 @@ import {
   UserGroupIcon,
 } from '@hugeicons/core-free-icons';
 import PromptBar, { type PromptBarCommand, type PromptBarModel, type PromptBarSource } from './components/PromptBar';
-import { expandAtMentions, splitSlashCommand } from './promptTokens';
+import { expandAtMentions, expandSlashPrompt, splitSlashCommand } from './promptTokens';
 import { PREVIEW_PROVIDERS, catalogStatusSummary, type ModelCatalogResult } from './providersCatalog';
 import { PROVIDERS_CHANGED_EVENT } from './connectProviderLogic';
 import { DEFAULT_LAST_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
@@ -71,6 +71,7 @@ type SlashAction =
   | { kind: 'nav'; page: string; description: string }
   | { kind: 'workbench'; tab: WorkbenchTab; description: string }
   | { kind: 'mode'; mode: PermissionOptionId; description: string }
+  | { kind: 'prompt'; prefix: string; description: string }
   | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'compact' | 'export' | 'pin' | 'undo' | 'help' | 'search' | 'connect'; description: string };
 
 const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
@@ -122,6 +123,38 @@ const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
   { cmd: '/plugins', target: { kind: 'nav', page: 'Plugins', description: 'Open Plugins page' } },
   { cmd: '/skills', target: { kind: 'nav', page: 'Skills', description: 'Open Skills install page' } },
   { cmd: '/connectors', target: { kind: 'nav', page: 'Connectors', description: 'Open Connectors page' } },
+  // Claude Code & ChatGPT/Codex UI aliases
+  { cmd: '/doctor', target: { kind: 'nav', page: 'Diagnostics', description: 'Run system & environment diagnostics' } },
+  { cmd: '/cost', target: { kind: 'nav', page: 'Report', description: 'View token usage & cost report' } },
+  { cmd: '/usage', target: { kind: 'nav', page: 'Report', description: 'View token usage & metrics' } },
+  { cmd: '/permissions', target: { kind: 'nav', page: 'Governor', description: 'Manage permissions, policies & breakers' } },
+  { cmd: '/approvals', target: { kind: 'nav', page: 'Governor', description: 'Configure approval & sandbox policies' } },
+  { cmd: '/status', target: { kind: 'nav', page: 'Live dashboard', description: 'View active runs & workspace status' } },
+  { cmd: '/resume', target: { kind: 'nav', page: 'Recent', description: 'Resume a recent conversation' } },
+  { cmd: '/rewind', target: { kind: 'action', id: 'undo', description: 'Rewind to the latest git checkpoint' } },
+  { cmd: '/agents', target: { kind: 'nav', page: 'AI Team', description: 'Open AI Team & subagents' } },
+  { cmd: '/config', target: { kind: 'nav', page: 'Workspace settings', description: 'Open workspace configuration' } },
+  { cmd: '/memory', target: { kind: 'nav', page: 'AI Team', description: 'Open workspace memory & learnings' } },
+  { cmd: '/canvas', target: { kind: 'workbench', tab: 'kits', description: 'Open Canvas / Kits artifact panel' } },
+  { cmd: '/fork', target: { kind: 'action', id: 'new', description: 'Start a fresh branched session' } },
+  // Prompt commands (Claude Code & ChatGPT/Codex)
+  { cmd: '/init', target: { kind: 'prompt', prefix: '/init', description: 'Create/update AGENTS.md project guide' } },
+  { cmd: '/commit', target: { kind: 'prompt', prefix: '/commit', description: 'Review diff and create a git commit' } },
+  { cmd: '/pr', target: { kind: 'prompt', prefix: '/pr', description: 'Draft a pull request title & summary' } },
+  { cmd: '/test', target: { kind: 'prompt', prefix: '/test', description: 'Run relevant tests and fix failures' } },
+  { cmd: '/fix', target: { kind: 'prompt', prefix: '/fix', description: 'Diagnose and fix a bug or error' } },
+  { cmd: '/explain', target: { kind: 'prompt', prefix: '/explain', description: 'Explain code or a concept step by step' } },
+  { cmd: '/refactor', target: { kind: 'prompt', prefix: '/refactor', description: 'Refactor code without changing behavior' } },
+  { cmd: '/debug', target: { kind: 'prompt', prefix: '/debug', description: 'Investigate root cause systematically' } },
+  { cmd: '/bugs', target: { kind: 'prompt', prefix: '/bugs', description: 'Audit changes for bugs & regressions' } },
+  { cmd: '/security-review', target: { kind: 'prompt', prefix: '/security-review', description: 'Security audit of diff or code' } },
+  { cmd: '/web', target: { kind: 'prompt', prefix: '/web', description: 'Search the web with citations' } },
+  { cmd: '/think', target: { kind: 'prompt', prefix: '/think', description: 'Reason carefully step by step' } },
+  { cmd: '/reason', target: { kind: 'prompt', prefix: '/reason', description: 'Deep tradeoff & edge-case analysis' } },
+  { cmd: '/research', target: { kind: 'prompt', prefix: '/research', description: 'Multi-source research & synthesis' } },
+  { cmd: '/deep-research', target: { kind: 'prompt', prefix: '/deep-research', description: 'Comprehensive cited research report' } },
+  { cmd: '/code', target: { kind: 'prompt', prefix: '/code', description: 'Write clean production-ready code' } },
+  { cmd: '/summarize', target: { kind: 'prompt', prefix: '/summarize', description: 'Concise bulleted summary' } },
 ];
 
 const SLASH_MAP = new Map(SLASH_COMMANDS.map(item => [item.cmd, item.target]));
@@ -143,6 +176,21 @@ const BASE_SOURCES: PromptBarSource[] = [
   { key: 'aiteam', name: 'aiteam', description: 'Reference workspace AI agents', icon: UserGroupIcon },
   { key: 'meetings', name: 'meetings', description: 'Reference recent meeting notes', icon: Calendar03Icon },
   { key: 'metrics', name: 'metrics', description: 'Reference usage & eval metrics', icon: ChartLineData01Icon },
+  { key: 'file', name: 'file', description: 'Reference a specific workspace file', icon: File02Icon },
+  { key: 'folder', name: 'folder', description: 'Reference a directory in the repo', icon: File02Icon },
+  { key: 'diff', name: 'diff', description: 'Reference staged & unstaged git diff', icon: GitBranchIcon },
+  { key: 'branch', name: 'branch', description: 'Reference current git branch & status', icon: GitBranchIcon },
+  { key: 'commit', name: 'commit', description: 'Reference recent git commits', icon: GitBranchIcon },
+  { key: 'pr', name: 'pr', description: 'Reference branch diff / PR context', icon: GitBranchIcon },
+  { key: 'errors', name: 'errors', description: 'Reference compiler/LSP diagnostics', icon: CommandIcon },
+  { key: 'tests', name: 'tests', description: 'Reference & run relevant tests', icon: CommandIcon },
+  { key: 'memory', name: 'memory', description: 'Reference saved workspace memory', icon: SparklesIcon },
+  { key: 'canvas', name: 'canvas', description: 'Output as a Canvas / Kits document', icon: Layers01Icon },
+  { key: 'search', name: 'search', description: 'Search the live web for sources', icon: Globe02Icon },
+  { key: 'agent', name: 'agent', description: 'Delegate to a specialized agent', icon: UserGroupIcon },
+  { key: 'workspace', name: 'workspace', description: 'Reference full repo structure', icon: CodeIcon },
+  { key: 'symbol', name: 'symbol', description: 'Reference a symbol definition', icon: CodeIcon },
+  { key: 'url', name: 'url', description: 'Fetch and read a URL', icon: Globe02Icon },
 ];
 
 const ENGINE_CATALOG_MODELS: PromptBarModel[] = [
@@ -784,6 +832,7 @@ export default function HomeComposer({
     const target = SLASH_MAP.get(cmdName.trim().toLowerCase());
     if (!target) return false;
     setNotice('');
+    if (target.kind === 'prompt') return false;
     if (target.kind === 'nav') {
       onNavigate(target.page);
     } else if (target.kind === 'workbench') {
@@ -837,15 +886,20 @@ export default function HomeComposer({
   function send(text: string, attachments: string[], model?: PromptBarModel, effort?: string) {
     const modelKey = model?.key;
     const parsedSlash = splitSlashCommand(text);
-    if (parsedSlash && !attachments.length && SLASH_MAP.has(parsedSlash.cmd)) {
-      executeSlashCommand(parsedSlash.cmd, parsedSlash.rest);
-      if (parsedSlash.cmd === '/connect' || !parsedSlash.rest) {
-        setDraft('');
-        return true;
+    if (parsedSlash && SLASH_MAP.has(parsedSlash.cmd)) {
+      const target = SLASH_MAP.get(parsedSlash.cmd);
+      if (target?.kind === 'prompt') {
+        text = expandSlashPrompt(parsedSlash.cmd, parsedSlash.rest) ?? text;
+      } else if (!attachments.length) {
+        executeSlashCommand(parsedSlash.cmd, parsedSlash.rest);
+        if (parsedSlash.cmd === '/connect' || !parsedSlash.rest) {
+          setDraft('');
+          return true;
+        }
+        // If user supplied follow-up text (e.g. `/browser check this site`), open the target
+        // and continue sending the remaining prompt cleanly.
+        text = parsedSlash.rest;
       }
-      // If user supplied follow-up text (e.g. `/browser check this site`), open the target
-      // and continue sending the remaining prompt cleanly.
-      text = parsedSlash.rest;
     }
     const expanded = expandAtMentions(text);
     const message = [expanded, ...attachments.map(name => contents.current.get(name) ?? '')].filter(Boolean).join('\n');
