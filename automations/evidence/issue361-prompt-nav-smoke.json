@@ -1,0 +1,1684 @@
+{
+  "issue": 361,
+  "title": "[QA/Automations] Verify new Claude Code & ChatGPT / commands, @ mentions, and scripts/e2e-smoke.mjs",
+  "runDate": "2026-12-28",
+  "host": {
+    "os": "Windows 11 Home 10.0.26300 x64 (non-elevated user session)",
+    "node": "v24.20.0",
+    "repoPath": "C:\\Users\\User\\Documents\\important shiii\\KOVA-AGENT",
+    "issue": "https://github.com/OQVIAN-GROUP/KOVA-WORK/issues/361"
+  },
+  "testedBuild": {
+    "ref": "main",
+    "commit": "6e974518de89733c5baf5c4b23f9668b8c10750c",
+    "commitSubject": "feat(ui): wire Repo Map, Symbol Search & Call Graph in ContextExplorer (#384) (#397)",
+    "version": "0.9.7",
+    "appInfo": {
+      "ok": true,
+      "value": {
+        "name": "KOVA AGENT",
+        "version": "0.9.7",
+        "runtime": "rust-tauri-v2",
+        "os": "windows",
+        "arch": "x86_64"
+      },
+      "ms": 5
+    },
+    "exe": {
+      "path": "src-tauri/target/release/kova-agent.exe",
+      "bytes": 17894912,
+      "builtAtLocal": "2026-12-28 22:59:53"
+    },
+    "frontendDist": {
+      "path": "frontend-upgrade/dist",
+      "builtFromCommit": "6e97451",
+      "viteBuildSeconds": 6.68,
+      "indexMtimeLocal": "2026-12-28 22:48:10"
+    },
+    "howLaunched": "Release binary launched with WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9361 and driven over WebView2 CDP (a real Tauri window, real IPC). Cargo.toml has no tauri/custom-protocol feature, so a plain `cargo build --release` loads the configured devUrl; the freshly built frontend-upgrade/dist was served on http://127.0.0.1:5173 by a local static server for the run. `isTauri()` and invoke worked; app_info returned KOVA AGENT 0.9.7 rust-tauri-v2.",
+    "isolation": "App data dirs were copied to a backup before launch and restored byte-for-byte after shutdown: Roaming/kova-agent 7 files/86658 B, Local/kova-agent 53 files/1402004 B, Local/com.oqvian.kova-agent(EBWebView) 900 files/96071550 B, ~/.kova-agent 7 files/126554 B. The loopback custom provider qa361-mock and scratch trusted repo were removed before restore. No cloud credentials were used."
+  },
+  "setup": {
+    "trustedRepoAdd": {
+      "ok": true,
+      "error": null,
+      "returned": [
+        "\\\\?\\C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue361\\scratch-repo"
+      ]
+    },
+    "canonicalScratch": "\\\\?\\C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue361\\scratch-repo",
+    "upsertOk": true,
+    "keySetOk": true,
+    "model": {
+      "text": "mock-coder",
+      "exists": true
+    },
+    "folder": {
+      "text": "scratch-repo",
+      "title": "\\\\?\\C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue361\\scratch-repo — click to change folder"
+    },
+    "workspaceFilesForScratch": {
+      "ok": true,
+      "value": [
+        "Makefile",
+        "README.md",
+        "dir with space/Note File.md",
+        "src/App.tsx"
+      ],
+      "ms": 4
+    }
+  },
+  "realRepoWorkspaceFiles": {
+    "ok": true,
+    "count": 400,
+    "ms": 33,
+    "probes": {
+      "src/App.tsx": false,
+      "frontend-upgrade/src/main.tsx": true,
+      "frontend-upgrade/src/HomeComposer.tsx": true,
+      "frontend-upgrade/src/components/PromptBar.tsx": false,
+      "frontend-upgrade/src/promptTokens.ts": true,
+      "scripts/e2e-smoke.mjs": true
+    },
+    "prefixes": {
+      ".gitattributes": 1,
+      ".gitignore": 1,
+      ".nvmrc": 1,
+      "ANTIGRAVITY_NOTES.md": 1,
+      "CODE_OF_CONDUCT.md": 1,
+      "CONTRIBUTING.md": 1,
+      "CONTRIBUTORS.md": 1,
+      "GEMINI.md": 1,
+      "LICENSE": 1,
+      "LICENSE-ASSETS": 1,
+      "README.md": 1,
+      "RELEASE-CHECKLIST.md": 1,
+      "RELEASE.md": 1,
+      "SECURITY.md": 1,
+      "frontend-upgrade": 245,
+      "hires": 10,
+      "hive": 1,
+      "package-lock.json": 1,
+      "package.json": 1,
+      "relay": 11,
+      "resources": 23,
+      "scripts": 7,
+      "skills": 11,
+      "src-tauri": 52,
+      "tools": 24
+    },
+    "samples": [
+      ".gitattributes",
+      ".gitignore",
+      ".nvmrc",
+      "ANTIGRAVITY_NOTES.md",
+      "CODE_OF_CONDUCT.md",
+      "CONTRIBUTING.md",
+      "CONTRIBUTORS.md",
+      "GEMINI.md"
+    ]
+  },
+  "slash": {
+    "rootMenu": {
+      "kind": "slash",
+      "role": "listbox",
+      "ariaLabel": "Commands",
+      "selected": [
+        "/connect"
+      ],
+      "groupLabels": [
+        "Claude Code",
+        "ChatGPT/Codex",
+        "Navigation"
+      ],
+      "rowCount": 75,
+      "groups": [
+        {
+          "label": "Claude Code",
+          "rows": [
+            "/connect",
+            "/plan",
+            "/bypass",
+            "/ask",
+            "/diff",
+            "/kits",
+            "/browser",
+            "/term",
+            "/computer",
+            "/files",
+            "/review",
+            "/new",
+            "/clear",
+            "/compact",
+            "/export",
+            "/pin",
+            "/undo",
+            "/help",
+            "/hidebot",
+            "/doctor",
+            "/cost",
+            "/usage",
+            "/permissions",
+            "/approvals",
+            "/status",
+            "/resume",
+            "/rewind",
+            "/agents",
+            "/config",
+            "/memory",
+            "/init",
+            "/commit",
+            "/pr",
+            "/test",
+            "/fix",
+            "/explain",
+            "/refactor",
+            "/debug",
+            "/bugs",
+            "/security-review"
+          ]
+        },
+        {
+          "label": "ChatGPT/Codex",
+          "rows": [
+            "/web",
+            "/think",
+            "/reason",
+            "/research",
+            "/deep-research",
+            "/code",
+            "/summarize",
+            "/canvas",
+            "/fork"
+          ]
+        },
+        {
+          "label": "Navigation",
+          "rows": [
+            "/search",
+            "/recent",
+            "/connected",
+            "/groups",
+            "/meetings",
+            "/tasks",
+            "/aiteam",
+            "/report",
+            "/operations",
+            "/livedashboard",
+            "/governor",
+            "/evals",
+            "/checkpoints",
+            "/audit",
+            "/diagnostics",
+            "/webhooks",
+            "/vault",
+            "/harness",
+            "/context",
+            "/terminal",
+            "/jobs",
+            "/settings",
+            "/mcp",
+            "/plugins",
+            "/skills",
+            "/connectors"
+          ]
+        }
+      ],
+      "empty": null
+    },
+    "rootDraft": "/",
+    "filterP": {
+      "kind": "slash",
+      "role": "listbox",
+      "ariaLabel": "Commands",
+      "selected": [
+        "/plan"
+      ],
+      "groupLabels": [
+        "Claude Code",
+        "Navigation"
+      ],
+      "rowCount": 5,
+      "groups": [
+        {
+          "label": "Claude Code",
+          "rows": [
+            "/plan",
+            "/pin",
+            "/permissions",
+            "/pr"
+          ]
+        },
+        {
+          "label": "Navigation",
+          "rows": [
+            "/plugins"
+          ]
+        }
+      ],
+      "empty": null
+    },
+    "filterCa": {
+      "kind": "slash",
+      "role": "listbox",
+      "ariaLabel": "Commands",
+      "selected": [
+        "/canvas"
+      ],
+      "groupLabels": [
+        "ChatGPT/Codex"
+      ],
+      "rowCount": 1,
+      "groups": [
+        {
+          "label": "ChatGPT/Codex",
+          "rows": [
+            "/canvas"
+          ]
+        }
+      ],
+      "empty": null
+    },
+    "filterCaAfterDown": {
+      "kind": "slash",
+      "role": "listbox",
+      "ariaLabel": "Commands",
+      "selected": [
+        "/canvas"
+      ],
+      "groupLabels": [
+        "ChatGPT/Codex"
+      ],
+      "rowCount": 1,
+      "groups": [
+        {
+          "label": "ChatGPT/Codex",
+          "rows": [
+            "/canvas"
+          ]
+        }
+      ],
+      "empty": null
+    },
+    "filterCaAfterUp": {
+      "kind": "slash",
+      "role": "listbox",
+      "ariaLabel": "Commands",
+      "selected": [
+        "/canvas"
+      ],
+      "groupLabels": [
+        "ChatGPT/Codex"
+      ],
+      "rowCount": 1,
+      "groups": [
+        {
+          "label": "ChatGPT/Codex",
+          "rows": [
+            "/canvas"
+          ]
+        }
+      ],
+      "empty": null
+    },
+    "afterEscapeMenu": null,
+    "afterEscapeDraft": "/ca",
+    "fixMenu": {
+      "kind": "slash",
+      "role": "listbox",
+      "ariaLabel": "Commands",
+      "selected": [
+        "/fix"
+      ],
+      "groupLabels": [
+        "Claude Code"
+      ],
+      "rowCount": 1,
+      "groups": [
+        {
+          "label": "Claude Code",
+          "rows": [
+            "/fix"
+          ]
+        }
+      ],
+      "empty": null
+    },
+    "fixAfterEnterDraft": "/fix ",
+    "fixAfterEnterMenu": null,
+    "promptSummarize": {
+      "prevented": true,
+      "requestCount": 1,
+      "visibleReply": true,
+      "visibleHasHints": false,
+      "expandedPrefixOk": true,
+      "containsArgs": true,
+      "userPromptSent": "Provide a concise, bulleted summary of the key points, decisions, and next steps.\n\nhello world from qa361"
+    },
+    "promptCodeUppercase": {
+      "prevented": true,
+      "requestCount": 2,
+      "visibleReply": true,
+      "visibleHasHints": false,
+      "expandedPrefixOk": true,
+      "userPromptSent": "Write clean, minimal, production-ready code matching the repository style and verify it.\n\nadd a helper"
+    },
+    "midSentence": {
+      "menu": {
+        "kind": "slash",
+        "role": "listbox",
+        "ariaLabel": "Commands",
+        "selected": [
+          "/bypass"
+        ],
+        "groupLabels": [
+          "Claude Code"
+        ],
+        "rowCount": 3,
+        "groups": [
+          {
+            "label": "Claude Code",
+            "rows": [
+              "/bypass",
+              "/browser",
+              "/bugs"
+            ]
+          }
+        ],
+        "empty": null
+      },
+      "afterEnter": {
+        "draft": "please run",
+        "perm": {
+          "text": "Bypass",
+          "aria": "Permission mode",
+          "title": "Permission mode (Shift+Tab to cycle)"
+        },
+        "newMockRequests": 0
+      }
+    },
+    "modes": {
+      "plan": {
+        "prevented": true,
+        "perm": {
+          "text": "Plan",
+          "aria": "Permission mode",
+          "title": "Permission mode (Shift+Tab to cycle)"
+        },
+        "draft": ""
+      },
+      "bypass": {
+        "prevented": true,
+        "perm": {
+          "text": "Bypass",
+          "aria": "Permission mode",
+          "title": "Permission mode (Shift+Tab to cycle)"
+        },
+        "draft": ""
+      },
+      "ask": {
+        "prevented": true,
+        "perm": {
+          "text": "Ask",
+          "aria": "Permission mode",
+          "title": "Permission mode (Shift+Tab to cycle)"
+        },
+        "draft": ""
+      }
+    },
+    "workbench": {
+      "diff": {
+        "expectedTab": "changes",
+        "draftAfter": "",
+        "nav": [
+          "Chat",
+          "Workspace",
+          "*Review"
+        ],
+        "ariaCurrent": [
+          "Review",
+          "General"
+        ],
+        "screenText": "Error: fatal: not a git repository (or any of the parent directories): .git \\\\?\\C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue361\\scratch-r"
+      },
+      "browser": {
+        "expectedTab": "browser",
+        "draftAfter": "",
+        "nav": [
+          "Chat",
+          "Workspace",
+          "*Browser"
+        ],
+        "ariaCurrent": [
+          "Browser",
+          "General"
+        ],
+        "screenText": "Go Built-in Browser Open any website or local dev server right inside KOVA WORK. oqviangroup.com localhost:3000 Provide a concise, bulleted "
+      },
+      "term": {
+        "expectedTab": "terminal",
+        "draftAfter": "",
+        "nav": [
+          "Chat",
+          "Workspace",
+          "*Tools"
+        ],
+        "ariaCurrent": [
+          "Tools",
+          "General"
+        ],
+        "screenText": "Kits Browser Terminal Computer Files Changes PowerShell scratch-repo ↻ Clear Provide a concise, bulleted summary of the key points, decision"
+      },
+      "kits": {
+        "expectedTab": "kits",
+        "draftAfter": "",
+        "nav": [
+          "Chat",
+          "Workspace",
+          "*Tools"
+        ],
+        "ariaCurrent": [
+          "Tools",
+          "General"
+        ],
+        "screenText": "Kits Browser Terminal Computer Files Changes Kits 0 saved · Docs, code, SVG, CSV, JSON & HTML + Note + Code No Kits yet Ask Kova Work to wri"
+      },
+      "canvas": {
+        "expectedTab": "kits",
+        "draftAfter": "",
+        "nav": [
+          "Chat",
+          "Workspace",
+          "*Tools"
+        ],
+        "ariaCurrent": [
+          "Tools",
+          "General"
+        ],
+        "screenText": "Kits Browser Terminal Computer Files Changes Kits 0 saved · Docs, code, SVG, CSV, JSON & HTML + Note + Code No Kits yet Ask Kova Work to wri"
+      },
+      "files": {
+        "expectedTab": "files",
+        "draftAfter": "",
+        "nav": [
+          "Chat",
+          "Workspace",
+          "*Tools"
+        ],
+        "ariaCurrent": [
+          "Tools",
+          "General"
+        ],
+        "screenText": "Kits Browser Terminal Computer Files Changes \\\\?\\C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue361\\scratch-repo Folder… Up dir with space s"
+      },
+      "computer": {
+        "expectedTab": "computer",
+        "draftAfter": "",
+        "nav": [
+          "Chat",
+          "Workspace",
+          "*Tools"
+        ],
+        "ariaCurrent": [
+          "Tools",
+          "General"
+        ],
+        "screenText": "Kits Browser Terminal Computer Files Changes Host runtime Desktop Platform windows / x86_64 Runtime rust-tauri-v2 Desktop control drivers Re"
+      },
+      "review": {
+        "expectedTab": "changes",
+        "draftAfter": "",
+        "nav": [
+          "Chat",
+          "Workspace",
+          "*Review"
+        ],
+        "ariaCurrent": [
+          "Review",
+          "General"
+        ],
+        "screenText": "Error: fatal: not a git repository (or any of the parent directories): .git \\\\?\\C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue361\\scratch-r"
+      }
+    },
+    "actions": {
+      "help": {
+        "draft": null,
+        "dialogs": [
+          "Keyboard shortcuts × Open the command palette ⌘/Ctrl K Show keyboard shortcuts (outside text fields) ? Show keyboard sho"
+        ],
+        "paletteOpen": false,
+        "screenText": "Provide a concise, bulleted summary of the key points, decisions, and next steps. hello world from qa361 QA361 mock reply: acknowledged. 24."
+      },
+      "search": {
+        "draft": null,
+        "dialogs": [],
+        "paletteOpen": true,
+        "screenText": "Provide a concise, bulleted summary of the key points, decisions, and next steps. hello world from qa361 QA361 mock reply: acknowledged. 24.",
+        "afterEscapePaletteOpen": false
+      },
+      "connectNoArg": {
+        "draft": null,
+        "dialogs": [
+          "Connect provider × Anthropic API ANTHROPIC_API_KEY API key OpenAI API OPENAI_API_KEY API key Google Gemini API GEMINI_AP"
+        ],
+        "paletteOpen": false,
+        "screenText": "Provide a concise, bulleted summary of the key points, decisions, and next steps. hello world from qa361 QA361 mock reply: acknowledged. 24.",
+        "dialogInputs": [
+          ""
+        ]
+      },
+      "connectArg": {
+        "draft": "",
+        "dialogs": [
+          "Connect provider × GitHub Models GITHUB_TOKEN API key 1 providers ↑↓ move · ↵ select · Esc close"
+        ],
+        "paletteOpen": false,
+        "screenText": "Provide a concise, bulleted summary of the key points, decisions, and next steps. hello world from qa361 QA361 mock reply: acknowledged. 24.",
+        "dialogInputs": [
+          "github"
+        ]
+      },
+      "hidebot": {
+        "draft": null,
+        "dialogs": [],
+        "paletteOpen": false,
+        "screenText": "Provide a concise, bulleted summary of the key points, decisions, and next steps. hello world from qa361 QA361 mock reply: acknowledged. 24.",
+        "floatingBot": false
+      },
+      "clear": {
+        "draft": null,
+        "dialogs": [],
+        "paletteOpen": null,
+        "screenText": "",
+        "draftAfter": ""
+      },
+      "newSession": {
+        "draft": "",
+        "dialogs": [],
+        "paletteOpen": false,
+        "screenText": "scratch-repo Ask mock-coder Local ↵ send · ⇧↵ newline Model catalog is partial (OpenCode CLI: OpenCode CLI catalog unavailable). Models show"
+      },
+      "fork": {
+        "draft": "",
+        "dialogs": [],
+        "paletteOpen": false,
+        "screenText": "scratch-repo Ask mock-coder Local ↵ send · ⇧↵ newline Model catalog is partial (OpenCode CLI: OpenCode CLI catalog unavailable). Models show"
+      }
+    },
+    "navSweep": [
+      {
+        "cmd": "/doctor",
+        "expected": "Diagnostics",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [
+          "Diagnostics"
+        ],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Live Governor Evals Audit Diagnostics Checkpoints Vault Webhooks Harness Operations · Diagnostics Diagnostics Inspect usage totals, audit records, and harness a"
+      },
+      {
+        "cmd": "/cost",
+        "expected": "Report",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Report",
+          "General"
+        ],
+        "screenText": "Workspace report All tasks To do In progress Ready for review Done Refresh 0 tasks 0 complete To do 0 In progress 0 In review 0 Done 0 Ready for review Open Tas"
+      },
+      {
+        "cmd": "/usage",
+        "expected": "Report",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Report",
+          "General"
+        ],
+        "screenText": "Workspace report All tasks To do In progress Ready for review Done Refresh 0 tasks 0 complete To do 0 In progress 0 In review 0 Done 0 Ready for review Open Tas"
+      },
+      {
+        "cmd": "/permissions",
+        "expected": "Governor",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [
+          "Governor"
+        ],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Live Governor Evals Audit Diagnostics Checkpoints Vault Webhooks Harness Operations · Governance Governor & CLI readiness Circuit breakers, model routing, agent"
+      },
+      {
+        "cmd": "/approvals",
+        "expected": "Governor",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [
+          "Governor"
+        ],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Live Governor Evals Audit Diagnostics Checkpoints Vault Webhooks Harness Operations · Governance Governor & CLI readiness Circuit breakers, model routing, agent"
+      },
+      {
+        "cmd": "/status",
+        "expected": "Live dashboard",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [
+          "Live"
+        ],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Live Governor Evals Audit Diagnostics Checkpoints Vault Webhooks Harness Operations · Global harness Live mission dashboard Global harness activity and file own"
+      },
+      {
+        "cmd": "/resume",
+        "expected": "Recent",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Chat",
+          "General"
+        ],
+        "screenText": "Chats Add contacts in Connected to start a conversation."
+      },
+      {
+        "cmd": "/agents",
+        "expected": "AI Team",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "AI Team",
+          "General"
+        ],
+        "screenText": "AI Team Department Engineering Product Design Operations No agents yet Create the first agent for this workspace. The roster is saved through the Rust backend. "
+      },
+      {
+        "cmd": "/config",
+        "expected": "Workspace settings",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "General"
+        ],
+        "screenText": "Back to app Settings General Updates Capabilities Model router Trusted repos Extensions Secret vault Advanced 11 Settings / App / General General Assistant visi"
+      },
+      {
+        "cmd": "/memory",
+        "expected": "AI Team",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "AI Team",
+          "General"
+        ],
+        "screenText": "AI Team Department Engineering Product Design Operations No agents yet Create the first agent for this workspace. The roster is saved through the Rust backend. "
+      },
+      {
+        "cmd": "/recent",
+        "expected": "Recent",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Chat",
+          "General"
+        ],
+        "screenText": "Chats Add contacts in Connected to start a conversation."
+      },
+      {
+        "cmd": "/connected",
+        "expected": "Connected",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Chat",
+          "General"
+        ],
+        "screenText": "Connected People in your workspace directory. Add contact No contacts in this workspace yet."
+      },
+      {
+        "cmd": "/groups",
+        "expected": "Groups",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Chat",
+          "General"
+        ],
+        "screenText": "Groups Conversations with people and AI agents. Create group Channels 0 No groups yet New group Start a group conversation Bring teammates and AI agents into on"
+      },
+      {
+        "cmd": "/meetings",
+        "expected": "Meetings",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Meetings Company workspace · company No meetings yet. Schedule one below. Schedule meeting Workspace-scoped Rust backend · 0 meetings Select or schedule a meeti"
+      },
+      {
+        "cmd": "/tasks",
+        "expected": "Tasks",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Tasks",
+          "General"
+        ],
+        "screenText": "Workspace tasks Board List Filter by department All departments Engineering Product Design Operations Filter by assignee All owners Refresh No tasks yet Create "
+      },
+      {
+        "cmd": "/aiteam",
+        "expected": "AI Team",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "AI Team",
+          "General"
+        ],
+        "screenText": "AI Team Department Engineering Product Design Operations No agents yet Create the first agent for this workspace. The roster is saved through the Rust backend. "
+      },
+      {
+        "cmd": "/report",
+        "expected": "Report",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Report",
+          "General"
+        ],
+        "screenText": "Workspace report All tasks To do In progress Ready for review Done Refresh 0 tasks 0 complete To do 0 In progress 0 In review 0 Done 0 Ready for review Open Tas"
+      },
+      {
+        "cmd": "/operations",
+        "expected": "Operations",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [
+          "Live"
+        ],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Live Governor Evals Audit Diagnostics Checkpoints Vault Webhooks Harness Operations · Global harness Live mission dashboard Global harness activity and file own"
+      },
+      {
+        "cmd": "/livedashboard",
+        "expected": "Live dashboard",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [
+          "Live"
+        ],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Live Governor Evals Audit Diagnostics Checkpoints Vault Webhooks Harness Operations · Global harness Live mission dashboard Global harness activity and file own"
+      },
+      {
+        "cmd": "/governor",
+        "expected": "Governor",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [
+          "Governor"
+        ],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Live Governor Evals Audit Diagnostics Checkpoints Vault Webhooks Harness Operations · Governance Governor & CLI readiness Circuit breakers, model routing, agent"
+      },
+      {
+        "cmd": "/evals",
+        "expected": "Evals",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [
+          "Evals"
+        ],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Live Governor Evals Audit Diagnostics Checkpoints Vault Webhooks Harness Operations · Evaluations Evals & context benchmark Run regression evals, benchmark cold"
+      },
+      {
+        "cmd": "/checkpoints",
+        "expected": "Checkpoints",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [
+          "Checkpoints"
+        ],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Live Governor Evals Audit Diagnostics Checkpoints Vault Webhooks Harness Operations · Checkpoints Checkpoints Save and restore tracked repository changes stored"
+      },
+      {
+        "cmd": "/audit",
+        "expected": "Audit log",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [
+          "Audit"
+        ],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Live Governor Evals Audit Diagnostics Checkpoints Vault Webhooks Harness Operations · Audit Audit log Review recorded audit events and export them as JSONL. Aud"
+      },
+      {
+        "cmd": "/diagnostics",
+        "expected": "Diagnostics",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [
+          "Diagnostics"
+        ],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Live Governor Evals Audit Diagnostics Checkpoints Vault Webhooks Harness Operations · Diagnostics Diagnostics Inspect usage totals, audit records, and harness a"
+      },
+      {
+        "cmd": "/webhooks",
+        "expected": "Webhook server",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Operations · Local ingress Webhook server Company workspace — local loopback webhook listener, hook secrets, and inbound events. Refresh Server status Unavailab"
+      },
+      {
+        "cmd": "/vault",
+        "expected": "Vault",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Operations · Storage Vault Manage write-only saved credentials and inspect the local context cache. Refresh Secret vault file-vault OS keychain unavailable. The"
+      },
+      {
+        "cmd": "/harness",
+        "expected": "Harness tools",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Operations · Harness Harness tools Manage trusted repositories, worktrees, orchestration, leases and handoffs. Trusted repositories Repository path Trust reposi"
+      },
+      {
+        "cmd": "/context",
+        "expected": "Context explorer",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [
+          "Dependency graph"
+        ],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Work · Local context Context explorer Inspect repository structure, syntax, project context and compiler diagnostics. Read-only · local files Dependency graph S"
+      },
+      {
+        "cmd": "/terminal",
+        "expected": "Terminal",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Terminal Local shell sessions powered by portable-pty Commands run on this computer with your OS permissions. Sessions stop automatically when the app exits. St"
+      },
+      {
+        "cmd": "/jobs",
+        "expected": "Jobs",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Operations · Job Queue Async Worker Jobs Priority-backed worker job queue with bounded retries. Jobs are routed to a model tier on enqueue and claimed by an ava"
+      },
+      {
+        "cmd": "/settings",
+        "expected": "Workspace settings",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "General"
+        ],
+        "screenText": "Back to app Settings General Updates Capabilities Model router Trusted repos Extensions Secret vault Advanced 11 Settings / App / General General Assistant visi"
+      },
+      {
+        "cmd": "/mcp",
+        "expected": "MCP",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Workspace · MCP MCP Servers Connect stdio binaries or HTTPS Model Context Protocol endpoints using Vault key references. Open Secret vault Refresh Warm MCP pool"
+      },
+      {
+        "cmd": "/plugins",
+        "expected": "Plugins",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Workspace · Plugins Plugins Inspect plugin.json manifests and install local plugin bundles with zero install scripts executed. + Install bundle Open Secret vaul"
+      },
+      {
+        "cmd": "/skills",
+        "expected": "Skills",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Workspace · Skills Skills Install SKILL.md playbooks from a local folder or promote winning auto-reflections into reusable skills. Open Secret vault Refresh Ins"
+      },
+      {
+        "cmd": "/connectors",
+        "expected": "Connectors",
+        "leftChat": true,
+        "draftCleared": true,
+        "expectedSeen": true,
+        "opsTabSelected": [],
+        "ariaCurrent": [
+          "Workspace",
+          "General"
+        ],
+        "screenText": "Workspace · Connectors Connectors Connect KOVA-WORK to external apps, docs, issue trackers, databases, and design tools via official MCP servers. Model provider"
+      }
+    ],
+    "navFailures": []
+  },
+  "at": {
+    "emptyQueryMenu": {
+      "kind": "at",
+      "role": "listbox",
+      "ariaLabel": "Sources",
+      "selected": [
+        "files"
+      ],
+      "groupLabels": [
+        "Sources"
+      ],
+      "rowCount": 31,
+      "groups": [
+        {
+          "label": "Sources",
+          "rows": [
+            "files",
+            "browser",
+            "terminal",
+            "computer",
+            "git",
+            "docs",
+            "code",
+            "web",
+            "mcp",
+            "kits",
+            "skills",
+            "plugins",
+            "tasks",
+            "aiteam",
+            "meetings",
+            "metrics",
+            "file",
+            "folder",
+            "diff",
+            "branch",
+            "commit",
+            "pr",
+            "errors",
+            "tests",
+            "memory",
+            "canvas",
+            "search",
+            "agent",
+            "workspace",
+            "symbol",
+            "url"
+          ]
+        }
+      ],
+      "empty": null
+    },
+    "filterWeb": {
+      "kind": "at",
+      "role": "listbox",
+      "ariaLabel": "Sources",
+      "selected": [
+        "web"
+      ],
+      "groupLabels": [
+        "Sources"
+      ],
+      "rowCount": 1,
+      "groups": [
+        {
+          "label": "Sources",
+          "rows": [
+            "web"
+          ]
+        }
+      ],
+      "empty": null
+    },
+    "filterGit": {
+      "kind": "at",
+      "role": "listbox",
+      "ariaLabel": "Sources",
+      "selected": [
+        "git"
+      ],
+      "groupLabels": [
+        "Sources"
+      ],
+      "rowCount": 1,
+      "groups": [
+        {
+          "label": "Sources",
+          "rows": [
+            "git"
+          ]
+        }
+      ],
+      "empty": null
+    },
+    "repoQuery": {
+      "kind": "at",
+      "role": "listbox",
+      "ariaLabel": "Sources",
+      "selected": [
+        "src/App.tsx"
+      ],
+      "groupLabels": [
+        "Repo files"
+      ],
+      "rowCount": 1,
+      "groups": [
+        {
+          "label": "Repo files",
+          "rows": [
+            "src/App.tsx"
+          ]
+        }
+      ],
+      "empty": null
+    },
+    "afterTabDraft": "@src/App.tsx ",
+    "afterTabMenu": null,
+    "appTsxSend": {
+      "prevented": true,
+      "requestCount": 3,
+      "newRequest": {
+        "model": "mock-coder",
+        "stream": true,
+        "authorization": "present",
+        "roles": [
+          "system",
+          "user"
+        ]
+      },
+      "userPromptSent": "@src/App.tsx Summarize this file\n\n[Workspace context hints: Read the referenced file 'src/App.tsx' before answering.]",
+      "visibleReply": true,
+      "visibleHasHints": false,
+      "expectHint": "Read the referenced file 'src/App.tsx' before answering.",
+      "hintPresent": true,
+      "strippedInUi": true
+    },
+    "multiMentions": {
+      "prevented": true,
+      "requestCount": 4,
+      "visibleReply": true,
+      "visibleHasHints": false,
+      "hintsPresent": {
+        "web": true,
+        "git": true
+      },
+      "userPromptSent": "Explain @web and @git and @docs for this repo\n\n[Workspace context hints: Use web_search and web_fetch to ground the answer in live web results. Inspect git status and git diff in the trusted repo before answering. Search and read project docs/markdown files in the trusted repo.]"
+    },
+    "silentSources": {
+      "prevented": true,
+      "requestCount": 5,
+      "visibleReply": true,
+      "visibleHasHints": false,
+      "hasHintBlock": false,
+      "userPromptSent": "Check @aiteam @meetings @metrics @files please"
+    },
+    "trailingPeriod": {
+      "prevented": true,
+      "requestCount": 6,
+      "visibleReply": true,
+      "visibleHasHints": false,
+      "hintWithPeriod": true,
+      "hintClean": false,
+      "userPromptSent": "Check @src/App.tsx. please\n\n[Workspace context hints: Read the referenced file 'src/App.tsx.' before answering.]"
+    },
+    "spaceQueryMenu": {
+      "kind": "at",
+      "role": "listbox",
+      "ariaLabel": "Sources",
+      "selected": [
+        "dir with space/Note File.md"
+      ],
+      "groupLabels": [
+        "Repo files"
+      ],
+      "rowCount": 1,
+      "groups": [
+        {
+          "label": "Repo files",
+          "rows": [
+            "dir with space/Note File.md"
+          ]
+        }
+      ],
+      "empty": null
+    },
+    "spaceAfterTabDraft": "Look at @dir with space/Note File.md ",
+    "pathWithSpace": {
+      "prevented": true,
+      "requestCount": 7,
+      "visibleReply": true,
+      "visibleHasHints": false,
+      "hasFileHint": false,
+      "userPromptSent": "Look at @dir with space/Note File.md and summarize\n\n[Workspace context hints: List and inspect the referenced directory in the trusted repository.]"
+    },
+    "makeQueryMenu": {
+      "kind": "at",
+      "role": "listbox",
+      "ariaLabel": "Sources",
+      "selected": [
+        "Makefile"
+      ],
+      "groupLabels": [
+        "Repo files"
+      ],
+      "rowCount": 1,
+      "groups": [
+        {
+          "label": "Repo files",
+          "rows": [
+            "Makefile"
+          ]
+        }
+      ],
+      "empty": null
+    },
+    "makeAfterTabDraft": "Inspect @Makefile ",
+    "rootNoExtFile": {
+      "prevented": true,
+      "requestCount": 8,
+      "visibleReply": true,
+      "visibleHasHints": false,
+      "hasFileHint": false,
+      "userPromptSent": "Inspect @Makefile for targets"
+    },
+    "plusMenuWithDraft": {
+      "kind": "at",
+      "role": "listbox",
+      "ariaLabel": "Sources",
+      "selected": [
+        "files"
+      ],
+      "groupLabels": [
+        "Sources"
+      ],
+      "rowCount": 31,
+      "groups": [
+        {
+          "label": "Sources",
+          "rows": [
+            "files",
+            "browser",
+            "terminal",
+            "computer",
+            "git",
+            "docs",
+            "code",
+            "web",
+            "mcp",
+            "kits",
+            "skills",
+            "plugins",
+            "tasks",
+            "aiteam",
+            "meetings",
+            "metrics",
+            "file",
+            "folder",
+            "diff",
+            "branch",
+            "commit",
+            "pr",
+            "errors",
+            "tests",
+            "memory",
+            "canvas",
+            "search",
+            "agent",
+            "workspace",
+            "symbol",
+            "url"
+          ]
+        }
+      ],
+      "empty": null
+    },
+    "plusClickRow": {
+      "clicked": true
+    },
+    "plusAfterEnterDraft": "hello@web ",
+    "plusMenuSend": {
+      "prevented": true,
+      "requestCount": 9,
+      "visibleReply": true,
+      "visibleHasHints": false,
+      "hasHintBlock": false,
+      "userPromptSent": "hello@web"
+    },
+    "slashInsideAt": {
+      "kind": "at",
+      "role": "status",
+      "ariaLabel": "Sources",
+      "selected": [],
+      "groupLabels": [],
+      "rowCount": 0,
+      "groups": [],
+      "empty": "No matches for “/”"
+    },
+    "dotSlashAt": {
+      "kind": "at",
+      "role": "listbox",
+      "ariaLabel": "Sources",
+      "selected": [
+        "src/App.tsx"
+      ],
+      "groupLabels": [
+        "Repo files"
+      ],
+      "rowCount": 1,
+      "groups": [
+        {
+          "label": "Repo files",
+          "rows": [
+            "src/App.tsx"
+          ]
+        }
+      ],
+      "empty": null
+    }
+  },
+  "mockProvider": {
+    "kind": "loopback OpenAI-compatible HTTP mock on 127.0.0.1:48061 (custom provider qa361-mock, model mock-coder, dummy key)",
+    "modelCallCount": 9,
+    "modelCalls": [
+      {
+        "at": "2026-12-28T17:11:10.007Z",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "model": "mock-coder",
+        "stream": true,
+        "authorization": "present",
+        "messageCount": 2,
+        "lastUserPrompt": "Provide a concise, bulleted summary of the key points, decisions, and next steps.\n\nhello world from qa361"
+      },
+      {
+        "at": "2026-12-28T17:11:10.791Z",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "model": "mock-coder",
+        "stream": true,
+        "authorization": "present",
+        "messageCount": 4,
+        "lastUserPrompt": "Write clean, minimal, production-ready code matching the repository style and verify it.\n\nadd a helper"
+      },
+      {
+        "at": "2026-12-28T17:12:21.299Z",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "model": "mock-coder",
+        "stream": true,
+        "authorization": "present",
+        "messageCount": 2,
+        "lastUserPrompt": "@src/App.tsx Summarize this file\n\n[Workspace context hints: Read the referenced file 'src/App.tsx' before answering.]"
+      },
+      {
+        "at": "2026-12-28T17:12:22.199Z",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "model": "mock-coder",
+        "stream": true,
+        "authorization": "present",
+        "messageCount": 4,
+        "lastUserPrompt": "Explain @web and @git and @docs for this repo\n\n[Workspace context hints: Use web_search and web_fetch to ground the answer in live web results. Inspect git status and git diff in the trusted repo before answering. Search and read project docs/markdown files in the trusted repo.]"
+      },
+      {
+        "at": "2026-12-28T17:12:22.952Z",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "model": "mock-coder",
+        "stream": true,
+        "authorization": "present",
+        "messageCount": 6,
+        "lastUserPrompt": "Check @aiteam @meetings @metrics @files please"
+      },
+      {
+        "at": "2026-12-28T17:12:23.739Z",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "model": "mock-coder",
+        "stream": true,
+        "authorization": "present",
+        "messageCount": 8,
+        "lastUserPrompt": "Check @src/App.tsx. please\n\n[Workspace context hints: Read the referenced file 'src/App.tsx.' before answering.]"
+      },
+      {
+        "at": "2026-12-28T17:12:25.119Z",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "model": "mock-coder",
+        "stream": true,
+        "authorization": "present",
+        "messageCount": 10,
+        "lastUserPrompt": "Look at @dir with space/Note File.md and summarize\n\n[Workspace context hints: List and inspect the referenced directory in the trusted repository.]"
+      },
+      {
+        "at": "2026-12-28T17:12:26.490Z",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "model": "mock-coder",
+        "stream": true,
+        "authorization": "present",
+        "messageCount": 12,
+        "lastUserPrompt": "Inspect @Makefile for targets"
+      },
+      {
+        "at": "2026-12-28T17:12:27.956Z",
+        "method": "POST",
+        "path": "/v1/chat/completions",
+        "model": "mock-coder",
+        "stream": true,
+        "authorization": "present",
+        "messageCount": 14,
+        "lastUserPrompt": "hello@web"
+      }
+    ]
+  },
+  "e2eSmoke": {
+    "command": "node scripts/e2e-smoke.mjs",
+    "before": {
+      "exitCode": 0,
+      "stdout": "=== KOVA WORK Launch-Readiness Smoke Check ===\r\n\r\nCLIs on PATH:\r\n  [--] codex\r\n  [--] claude\r\n  [--] gemini\r\n  [--] opencode\r\n  [--] git\r\n  [--] rg\r\n  [--] bwrap\r\n  [--] sandbox-exec\r\n\r\nLocal Model Endpoints:\r\n  Ollama: OFFLINE (http://127.0.0.1:11434/api/tags)\r\n  LM Studio: OFFLINE (http://127.0.0.1:1234/v1/models)\r\n\r\nProvider Env Keys (presence only):\r\n  [--] ANTHROPIC_API_KEY\r\n  [--] OPENAI_API_KEY\r\n  [--] GEMINI_API_KEY\r\n  [--] OPENROUTER_API_KEY\r\n\r\nDone."
+    },
+    "after": {
+      "exitCode": 0,
+      "stdout": "=== KOVA WORK Launch-Readiness Smoke Check ===\r\n\r\nCLIs on PATH:\r\n  [--] codex\r\n  [--] claude\r\n  [--] gemini\r\n  [--] opencode\r\n  [OK] git\r\n  [OK] rg\r\n  [--] bwrap\r\n  [--] sandbox-exec\r\n\r\nLocal Model Endpoints:\r\n  Ollama: OFFLINE (http://127.0.0.1:11434/api/tags)\r\n  LM Studio: OFFLINE (http://127.0.0.1:1234/v1/models)\r\n\r\nProvider Env Keys (presence only):\r\n  [--] ANTHROPIC_API_KEY\r\n  [--] OPENAI_API_KEY\r\n  [--] GEMINI_API_KEY\r\n  [--] OPENROUTER_API_KEY\r\n\r\nDone."
+    },
+    "fix": "scripts/e2e-smoke.mjs hasCli(): use `where` on win32 and `which` elsewhere (they were the only changed lines).",
+    "coverageNote": "The script is a launch-readiness probe only (CLIs on PATH, Ollama/LM Studio endpoints, 4 provider env keys). It does not exercise `/` commands or `@` mentions and always exits 0; those live checks were performed separately through WebView2 CDP."
+  },
+  "tests": {
+    "promptTargeted": {
+      "command": "node --test frontend-upgrade/test/promptAutocomplete.test.mjs frontend-upgrade/test/promptTokens.test.mjs frontend-upgrade/test/promptKeyBindings.test.mjs",
+      "tests": 19,
+      "pass": 19,
+      "fail": 0
+    },
+    "frontendFull": {
+      "command": "npm --prefix frontend-upgrade test",
+      "tests": 445,
+      "pass": 445,
+      "fail": 0
+    },
+    "frontendBuild": {
+      "command": "npm --prefix frontend-upgrade run build",
+      "exitCode": 0,
+      "note": "runs tsc --noEmit && vite build"
+    }
+  },
+  "findings": [
+    {
+      "id": "F1",
+      "severity": "high",
+      "area": "/ command menu",
+      "type": "live",
+      "refs": "frontend-upgrade/src/promptTokens.ts:20 (parsePromptToken matches `/` after any whitespace), components/PromptBar.tsx:391-394,779-790 (menu Enter -> pick), HomeComposer.tsx:947-959",
+      "summary": "A mid-sentence slash token opens the command menu and Enter executes the highlighted command instead of sending the prompt.",
+      "evidence": "Draft `please run /b` + Enter: menu highlighted /bypass; after Enter permission mode changed to Bypass and the draft was rewritten to `please run`; 0 model requests were sent. Typing paths like /bin/bash or words starting with /b can silently switch permission modes."
+    },
+    {
+      "id": "F2",
+      "severity": "medium",
+      "area": "/fork",
+      "type": "live+static",
+      "refs": "frontend-upgrade/src/HomeComposer.tsx:131 (`/fork` -> action id `new`), HomeComposer.tsx:906-907, main.tsx:1188 (`onNewSession={newThread}`)",
+      "summary": "`/fork` (described as \"Start a fresh branched session\") is wired to the same action as `/new` (`onNewSession` -> `newThread`); it does not fork or branch a thread."
+    },
+    {
+      "id": "F3",
+      "severity": "medium",
+      "area": "/memory",
+      "type": "live+static",
+      "refs": "frontend-upgrade/src/HomeComposer.tsx:111 (`/memory` -> nav page `AI Team`); main.tsx:238,959,1225 (MemoryBrowser is only opened by setMemoryOpen)",
+      "summary": "`/memory` navigates to the AI Team conversation tab, not the Memory browser modal (`setMemoryOpen` is never called by the command)."
+    },
+    {
+      "id": "F4",
+      "severity": "medium",
+      "area": "/ prompt commands",
+      "type": "live",
+      "refs": "frontend-upgrade/src/components/PromptBar.tsx:726-739 (pick clears the token; onCommandSelect inserts `/cmd `), promptTokens.ts:94-99",
+      "summary": "Picking a prompt command from the menu only inserts `/cmd ` and needs a second Enter; typing the command with arguments expands and sends in one Enter. Static: a non-prompt command with trailing text (e.g. `/settings hello`) runs the command and then sends the remainder as a prompt (HomeComposer.tsx:953-959).",
+      "evidence": "`/fix` + Enter -> draft `/fix ` and the menu stays open. `/summarize hello world from qa361` + Enter and `/CODE add a helper` + Enter each sent one expanded prompt to the mock."
+    },
+    {
+      "id": "F5",
+      "severity": "medium",
+      "area": "@ mentions",
+      "type": "live",
+      "refs": "frontend-upgrade/src/promptTokens.ts:56,124-132 (hints are whitespace-delimited; `@dir with space/...` only matches `@dir`)",
+      "summary": "Repo-file paths containing spaces lose the file hint; the `@dir` prefix instead triggers the directory hint.",
+      "evidence": "Picked `@dir with space/Note File.md ` via Tab; the model request got only `[Workspace context hints: List and inspect the referenced directory in the trusted repository.]`, no Read-the-referenced-file hint."
+    },
+    {
+      "id": "F6",
+      "severity": "low",
+      "area": "@ mentions",
+      "type": "live",
+      "refs": "frontend-upgrade/src/promptTokens.ts:125 (`[A-Za-z0-9._-]+` swallows the trailing `.`)",
+      "summary": "A trailing sentence period is captured into the hinted file path.",
+      "evidence": "`Check @src/App.tsx. please` produced hint `Read the referenced file 'src/App.tsx.' before answering.`"
+    },
+    {
+      "id": "F7",
+      "severity": "medium",
+      "area": "@ mentions",
+      "type": "live",
+      "refs": "frontend-upgrade/src/promptTokens.ts:42-70 (no aiteam/meetings/metrics/files hints), promptTokens.ts:125 (root files need an allow-listed extension or a slash)",
+      "summary": "Root-level files without a slash and without an allow-listed extension (e.g. Makefile, LICENSE, .gitignore) can be autocompleted but produce no file hint; @aiteam/@meetings/@metrics/@files sources also produce no hint at all.",
+      "evidence": "`Inspect @Makefile for targets` and `Check @aiteam @meetings @metrics @files please` reached the mock with no `[Workspace context hints:` block."
+    },
+    {
+      "id": "F8",
+      "severity": "medium",
+      "area": "@ menu / plus button",
+      "type": "live",
+      "refs": "frontend-upgrade/src/components/PromptBar.tsx:431 (plus forces query ''), 731-733,755-758 (no token -> head = whole draft -> `@web ` appended without a space); promptTokens.ts:44 (needs start/space before @)",
+      "summary": "The + button inserts a source directly after existing draft text with no separating space (`hello` + web -> `hello@web `), so the mention is not recognized and no hint is added.",
+      "evidence": "Sent text reached the mock as `hello@web` with no hint block."
+    },
+    {
+      "id": "F9",
+      "severity": "medium",
+      "area": "repo-file autocomplete (backend)",
+      "type": "live",
+      "refs": "src-tauri/src/agent_engine.rs:10565-10576 (`limit.clamp(1, 400)` stops traversal), HomeComposer.tsx:559 (`limit: 400`)",
+      "summary": "`engine_workspace_files` caps at 400 files during traversal and sorts afterwards, so in this repo `docs/`, `automations/`, `evals/` and part of `frontend-upgrade/src/components/` never appear in @ autocomplete.",
+      "evidence": "Real repo (X:\\): count 400 in 33 ms; probes frontend-upgrade/src/main.tsx true, HomeComposer.tsx true, promptTokens.ts true, scripts/e2e-smoke.mjs true, frontend-upgrade/src/components/PromptBar.tsx false; prefixes: frontend-upgrade 245, src-tauri 52, resources 23, tools 24, scripts 7, skills 11, relay 11, hires 10; docs/automations/evals/.claude all 0."
+    },
+    {
+      "id": "F10",
+      "severity": "low",
+      "area": "@ menu",
+      "type": "live",
+      "refs": "frontend-upgrade/src/components/PromptBar.tsx:439-447 (repo rows only when q non-empty; keyword filter `.includes(q)` so q=`/` matches nothing)",
+      "summary": "Bare `@` shows only the 31 general/dynamic sources (repo files appear only after a non-empty query), and `@/` shows `No matches for “/”` while `@./src` works."
+    },
+    {
+      "id": "F11",
+      "severity": "medium",
+      "area": "/ commands (static)",
+      "type": "static",
+      "refs": "frontend-upgrade/src/main.tsx:1224 (FloatingAgent passes only 5 props), FloatingAgent.tsx:40-52, HomeComposer.tsx:891-925, 953-959 (non-prompt commands skipped when attachments exist; command text then falls through to send)",
+      "summary": "Non-prompt slash commands are silently swallowed inside the FloatingAgent host (its handlers are undefined but executeSlashCommand returns true and clears the draft), and skipped when any attachment is present (command text is sent literally to the model)."
+    },
+    {
+      "id": "F12",
+      "severity": "low",
+      "area": "/ capability filtering (static)",
+      "type": "static",
+      "refs": "frontend-upgrade/src/HomeComposer.tsx:643-645 (only `/kits` is filtered), main.tsx:657 (`workbenchAllowed` clamps to launcher silently), main.tsx:1187",
+      "summary": "Only `/kits` is hidden when capabilities.kits is false; `/canvas` opens the same tab and `/browser`, `/term`, `/computer`, `/files`, `/diff`, `/review` stay listed regardless of capability flags (main clamps the workbench to launcher with no notice)."
+    },
+    {
+      "id": "F13",
+      "severity": "low",
+      "area": "/ permission mode (product note)",
+      "type": "live",
+      "refs": "frontend-upgrade/src/HomeComposer.tsx:84,904 (`/bypass` -> onPermissionModeChange('bypass') with no confirm)",
+      "summary": "`/bypass` switches to Bypass permissions immediately with no confirmation."
+    },
+    {
+      "id": "F14",
+      "severity": "low",
+      "area": "folder hydration",
+      "type": "live",
+      "refs": "frontend-upgrade/src/HomeComposer.tsx:399-403, KovaWorkRun.tsx:699-702 (`list.includes(saved)` against canonical `\\\\?\\C:\\...`), pickFolder.ts:5-15",
+      "summary": "HomeComposer/KovaWorkRun compare the saved `kova-last-folder` string to canonical trusted-repo paths (`\\\\?\\C:\\...`); a non-canonical stored path (e.g. from older data) does not hydrate and the folder chip stays \"Select folder\". Saving the canonical value returned by harness_trusted_repo_add worked."
+    }
+  ],
+  "cleanup": {
+    "removeCustomProvider": {
+      "ok": true,
+      "value": true,
+      "ms": 16
+    },
+    "deleteSecret": {
+      "ok": true,
+      "value": false,
+      "ms": 8
+    },
+    "deleteSecretNote": "deleteSecret returned ok:true value:false (the custom provider had no persisted secret under that name); app data was restored from backup afterwards",
+    "removeTrustedRepo": {
+      "ok": true,
+      "value": [],
+      "ms": 12
+    },
+    "appDataRestoredFromBackup": true
+  },
+  "screenshots": {
+    "automations/evidence/issue361-slash-root.png": "slash menu at `/` - 75 commands in 3 groups (Claude Code 40, ChatGPT/Codex 9, Navigation 26)",
+    "automations/evidence/issue361-at-repo-files.png": "repo-file autocomplete for `@src/App.t` -> Repo files: src/App.tsx (scratch repo)",
+    "automations/evidence/issue361-at-run-reply.png": "after sending `@src/App.tsx Summarize this file` - loopback mock reply rendered, hint block not shown in UI",
+    "automations/evidence/issue361-connect-modal.png": "`/connect github` -> Connect provider dialog with search prefilled `github`",
+    "automations/evidence/issue361-palette.png": "`/search` -> command palette dialog open"
+  },
+  "result": "Live Windows smoke: `/` menu/keyboard, 17 prompt-command expansions (2 driven live, all 17 statically matched), 3 mode commands, 8 workbench commands, 6 actions, 35/35 navigation commands, and `@` source/file autocomplete + on-the-wire hint expansion all exercised. Windows e2e-smoke CLI detection fixed (git/rg OK). 14 findings logged in docs/QA-MATRIX.md; live cloud model turn not run (loopback mock only, no credentials)."
+}
