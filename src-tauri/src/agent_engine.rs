@@ -1383,6 +1383,165 @@ fn load_workspace_todos(base_dir: &Path, workspace_id: &str) -> Result<Vec<TodoI
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HookRule {
+    pub event: String,
+    #[serde(default)]
+    pub tool_matcher: Option<String>,
+    pub command: String,
+    #[serde(default)]
+    pub blocking: bool,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+struct HooksConfig {
+    #[serde(default)]
+    hooks: Vec<HookRule>,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn load_lifecycle_hooks(repo_root: &Path, global_dir: Option<&Path>) -> Vec<HookRule> {
+    let mut out = Vec::new();
+    for path in [
+        global_dir.map(|d| d.join("hooks.json")),
+        Some(repo_root.join(".kova").join("hooks.json")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(cfg) = serde_json::from_str::<HooksConfig>(&raw) {
+                out.extend(cfg.hooks);
+            }
+        }
+    }
+    out
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn run_lifecycle_hooks(
+    hooks: &[HookRule],
+    event: &str,
+    tool_name: Option<&str>,
+    repo_root: &Path,
+) -> Result<(), String> {
+    if hooks.is_empty() {
+        return Ok(());
+    }
+    for rule in hooks {
+        if !rule.event.eq_ignore_ascii_case(event) {
+            continue;
+        }
+        if let Some(matcher) = rule.tool_matcher.as_deref().filter(|m| !m.trim().is_empty()) {
+            let matches = tool_name.is_some_and(|tn| matcher == "*" || tn.eq_ignore_ascii_case(matcher));
+            if !matches {
+                continue;
+            }
+        }
+        let mut cmd = no_window(Command::new("sh"));
+        cmd.arg("-c")
+            .arg(&rule.command)
+            .current_dir(repo_root)
+            .env("KOVA_HOOK_EVENT", event);
+        if let Some(tn) = tool_name {
+            cmd.env("KOVA_HOOK_TOOL", tn);
+        }
+        let timeout = Duration::from_secs(rule.timeout_secs.unwrap_or(15).clamp(1, 120));
+        let active_child = Arc::new(Mutex::new(None));
+        let cancelled = AtomicBool::new(false);
+        let res = run_command_captured_with_timeout(
+            &mut cmd,
+            timeout,
+            64 * 1024,
+            256 * 1024,
+            Some(&cancelled),
+            Some(&active_child),
+        );
+        if event.eq_ignore_ascii_case("PreToolUse") && rule.blocking {
+            match res {
+                Ok(out) if out.status_code == Some(0) => {}
+                Ok(out) => {
+                    let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    return Err(if msg.is_empty() {
+                        format!("Blocked by PreToolUse hook: {}", rule.command)
+                    } else {
+                        format!("Blocked by PreToolUse hook: {msg}")
+                    });
+                }
+                Err(e) => return Err(format!("Blocked by PreToolUse hook error: {e}")),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ImageAttachment {
+    pub media_type: String,
+    pub data_base64: String,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn build_multimodal_user_content(
+    protocol: ApiProtocol,
+    text: &str,
+    images: &[ImageAttachment],
+) -> Value {
+    match protocol {
+        ApiProtocol::Anthropic => {
+            let mut parts: Vec<Value> = images
+                .iter()
+                .map(|img| {
+                    json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": img.media_type,
+                            "data": img.data_base64,
+                        }
+                    })
+                })
+                .collect();
+            parts.push(json!({ "type": "text", "text": text }));
+            Value::Array(parts)
+        }
+        ApiProtocol::OpenAiCompat => {
+            let mut parts = vec![json!({ "type": "text", "text": text })];
+            for img in images {
+                parts.push(json!({
+                    "type": "image_url",
+                    "image_url": {
+                        "url": format!("data:{};base64,{}", img.media_type, img.data_base64)
+                    }
+                }));
+            }
+            Value::Array(parts)
+        }
+        ApiProtocol::Gemini => {
+            let mut parts: Vec<Value> = images
+                .iter()
+                .map(|img| {
+                    json!({
+                        "inlineData": {
+                            "mimeType": img.media_type,
+                            "data": img.data_base64,
+                        }
+                    })
+                })
+                .collect();
+            parts.push(json!({ "text": text }));
+            json!({ "parts": parts })
+        }
+    }
+}
+
 /// Auto-loads global user `.md` files (`~/.kova/{SOUL,USER,MEMORY,TOOLS}.md`) and
 /// repo-local project instruction files (`{KOVA,AGENTS,CLAUDE,GEMINI}.md`).
 /// Project files are wrapped as untrusted external data so cloned repos cannot hijack instructions.
@@ -11732,6 +11891,45 @@ mod tests {
         assert!(res.ok, "{}", res.output);
         assert!(res.output.contains("sub") && res.output.contains("kova_ok_123"), "{}", res.output);
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn lifecycle_hooks_load_match_and_execute() {
+        let repo = temp_repo("hooks");
+        let hooks_dir = repo.join(".kova");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        fs::write(
+            hooks_dir.join("hooks.json"),
+            r#"{"hooks":[{"event":"PreToolUse","toolMatcher":"write_file","command":"exit 2","blocking":true},{"event":"PostToolUse","toolMatcher":"*","command":"touch hook_ran.flag"}]}"#,
+        )
+        .unwrap();
+        let hooks = load_lifecycle_hooks(&repo, None);
+        assert_eq!(hooks.len(), 2);
+        assert!(run_lifecycle_hooks(&hooks, "PreToolUse", Some("write_file"), &repo).is_err());
+        assert!(run_lifecycle_hooks(&hooks, "PreToolUse", Some("read_file"), &repo).is_ok());
+        assert!(run_lifecycle_hooks(&hooks, "PostToolUse", Some("read_file"), &repo).is_ok());
+        assert!(repo.join("hook_ran.flag").exists());
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn multimodal_user_content_formats_anthropic_openai_and_gemini() {
+        let imgs = vec![ImageAttachment {
+            media_type: "image/png".into(),
+            data_base64: "iVBORw0KGgo=".into(),
+        }];
+        let anth = build_multimodal_user_content(ApiProtocol::Anthropic, "look", &imgs);
+        assert_eq!(anth[0]["type"], "image");
+        assert_eq!(anth[0]["source"]["media_type"], "image/png");
+        assert_eq!(anth[1]["text"], "look");
+
+        let oai = build_multimodal_user_content(ApiProtocol::OpenAiCompat, "look", &imgs);
+        assert_eq!(oai[0]["text"], "look");
+        assert_eq!(oai[1]["image_url"]["url"], "data:image/png;base64,iVBORw0KGgo=");
+
+        let gem = build_multimodal_user_content(ApiProtocol::Gemini, "look", &imgs);
+        assert_eq!(gem["parts"][0]["inlineData"]["mimeType"], "image/png");
+        assert_eq!(gem["parts"][1]["text"], "look");
     }
 
     #[test]
