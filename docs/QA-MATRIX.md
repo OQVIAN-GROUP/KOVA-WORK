@@ -564,3 +564,56 @@ $ uninstall.exe /S -> exit 0; install dir/shortcuts/registry removed; original a
 # Linux AppImage: not executed (no Linux host) - static checks only, live launch BLOCKED
 # Real claude/codex/gemini/opencode CLIs: not installed, no logins - real CLI turns BLOCKED
 ```
+
+## Desktop control, headless browser & scheduled routines smoke (`#395`, 2026-12-29, @hsaif2208-a11y)
+
+Full capabilities/requirements/caveats are recorded in [`docs/DESKTOP-CONTROL.md`](DESKTOP-CONTROL.md#issue-395-live-verification-2026-12-29-windows-11-desktop_control_status-headless-browser--scheduler). Evidence: `automations/evidence/issue395-desktop-control-smoke.json`, raw `issue395-live-{main,restart,corrupt}.json`, `issue395-fs-checks.json`, `issue395-mock-requests.json`, `issue395-site-events.jsonl`, screenshots `automations/evidence/issue395-*.png`.
+
+Base `origin/main` `d900885` (v0.9.8) + the two backend fixes found by this smoke (`src-tauri/src/browser.rs` async `browser_embed_open`; `src-tauri/src/desktop.rs` DeskDive `next_steps` doctor fix). Windows 11 Home 10.0.26300 x64; WebView2 159.0.4402.78; real release exe over CDP (:9365); loopback OpenAI-compatible mock `qa395-mock` (no cloud credentials — every model call went to the mock); local browser fixture on 127.0.0.1:48095; real DeskDive v0.4.2. App data was backed up and restored byte-for-byte (`restoreOK=true`, 920/53/7/7 files, 0 diffs; baseline `schedules.json` SHA-256 `78D811D1…` restored). **Linux: no host/WSL/Docker → every Linux row BLOCKED.**
+
+| Area | Check | Windows | Linux | Notes |
+| --- | --- | --- | --- | --- |
+| `desktop_control_status` | `id` required; unknown id rejected | **PASS** | **BLOCKED** | missing `id` → `invalid args id … missing required key id`; `bogus` → `unknown desktop control tool`. |
+| `desktop_control_status` | DeskDive installed + `deskdive doctor --json` | **PASS** (after F2 fix) | **BLOCKED** | `installed:true`, `doctorStatus:"ok"`, `doctorOk:true`, `doctorIssues:[]`, `mcpDiscovered:false`, `usable:false`. Before fix: `doctorOk:false`, `doctorIssues:["deskdive run --text-only"]`, `usable:false`. |
+| `desktop_control_status` | FreeFall | **PASS** (not installed path) | **BLOCKED** | `installed:false`, `usable:false`, install hint present. FreeFall not installed on this host. |
+| MCP registration + discovery | `mcp_server_add` → status → remove | **PASS** (after F2 fix) | **BLOCKED** | stdio `command:"deskdive"`, `args:["mcp"]` ok (7 ms); full-path commands rejected. With MCP: `mcpDiscovered:true`, `doctorOk:true`, `usable:true` (786 ms, 6 tools); after remove: `mcpDiscovered:false`, `usable:false`. |
+| Computer tab UI | `/computer` driver cards | **PASS** (after F2 fix) | **BLOCKED** | "Desktop control drivers": DeskDive **Discovered**, Freefall **Not installed** + hint; screenshot `issue395-computer-tab.png`. Before fix DeskDive showed **Issues**. |
+| DeskDive live actions | `desktop_observe`/`desktop_act`/`session_*` | **NOT RUN** | **BLOCKED** | Covered by the #67 fixture + partial live walkthrough in `DESKTOP-CONTROL.md`. |
+| Headless `web_fetch` (curl) | Non-JS fetch | **PASS** | **BLOCKED** | example.com → `Example Domain` (318 ms); `quotes.toscrape.com/js/` → shell only, no quotes (1117 ms). |
+| Headless `web_fetch` (`renderJs:true`) | Edge headless DOM render | **PASS** | **BLOCKED** | quotes page → Einstein/Rowling quotes (3.9 s); example.com (2.3 s); missing page → `Page not found at that URL (HTTP 404).` (2.3 s). Needs Chrome/Edge/Chromium + curl on PATH; 60 s timeout, 16 MB cap; DNS pinned per request. |
+| `web_fetch` edges / SSRF | 13 probes | **PASS** | **BLOCKED** | 13/13: non-80/443 ports, `file://`, loopback, `localhost`, `[::1]`, link-local metadata IP, embedded creds, whitespace URL, DNS failure, 404 — all blocked/failed closed with actionable errors. |
+| Built-in browser: invalid schemes | `browser_embed_open` | **PASS** | **BLOCKED** | `file://` and `javascript:` → `Only http:// and https:// URLs are allowed`. |
+| Built-in browser: agent tools empty state | tabs/snapshot/open_tab/click/hover | **PASS** | **BLOCKED** | empty-state notes; `open_tab` localhost/non-80-443 blocked; empty click selector error; `hover` unsupported. |
+| Built-in browser: public page tools | open_tab → tabs → snapshot → fill | **PASS** | **BLOCKED** | selenium web-form opens in native child WebView2 target `Web form`; `kova-browser` listed; snapshot text + fill ok. |
+| Built-in browser: pane toolbar | open local fixture via UI | **PASS** | **BLOCKED** | `/browser` toolbar → `http://127.0.0.1:48095/test.html` loads in child webview (`QA395 Local Fixture`, fixture `load` event); screenshots `issue395-browser-*-desktop.png`, `-local.png`, `-local-child.png`. |
+| Built-in browser: `browser_snapshot` local page | Snapshot of localhost | **PARTIAL** (F3) | **BLOCKED** | Error `Only ports 80 and 443 are allowed for web_fetch`; built-in snapshot is a curl re-fetch via `validate_public_web_url` (static text, no live DOM/input state), not a DOM snapshot. |
+| Built-in browser: DOM actions | scroll / fill / password fill / click | **PASS** (F4) | **BLOCKED** | all returned `ok:true`; fixture events `input`/`change` → `click` with `out:"Hello, qa395 typed via agent!"`; **no** `secret-input`/`secret-change` — password fill skipped by script but still `ok:true` (F4). |
+| Built-in browser: Browser pane deadlock | `browser_embed_open` from webview | **PASS** (after F1 fix) | **BLOCKED** | Before: opening Browser pane froze all IPC (`browser_embed_open` timed out 10 s; later `app_info`/`scheduler_parse` timed out 3 s; DOM alive; child never loaded). After: open 170 ms, `app_info` 6–16 ms, `scheduler_parse` 2–9 ms while child open. |
+| Scheduler: parser | Valid / invalid expressions | **PASS** | **BLOCKED** | 12 valid (`every 1m`→60 s floor, `every 15m`, `every 2h`, `every 1d`, `every 365d`, daily/weekdays/weekly, case-insensitive, whitespace, `daily at 9:00`); 10 rejected (`every 0m/366m/400m`, `daily at 25:00`, `weekdays at 08:60`, `weekly on funday`, `*/5 * * * *`, `0 9 * * 1-5`, `whenever`, `""`). Natural language only; UTC. |
+| Scheduler: upsert validation | Bad inputs | **PASS** | **BLOCKED** | bad id, blank name/prompt, bad expr, toggle/delete unknown, delete bad/empty id — all rejected with messages. |
+| Scheduler: UTC math | daily / weekdays / weekly | **PASS** | **BLOCKED** | `2026-12-29T09:00Z`, `2026-12-29T08:30Z` (Tue), `2027-01-04T10:00Z` (Mon). |
+| Scheduler: due / advance / overdue | `scheduler_due_missions` | **PASS** | **BLOCKED** | not due at nextRun−1, due at nextRun; read-only leaves nextRun; `advance:true` +3600 s; not due again at same now; overdue fires once and jumps to now+interval; daily overdue → next 09:00 UTC. |
+| Scheduler: pause / resume / truncation / re-upsert | state transitions | **PASS** (F8) | **BLOCKED** | paused excluded + nextRun preserved; resume recomputes now+interval; name 80 / prompt 2000 / target 64 truncation; default target `notification`; re-upsert resets `paused:false` (F8). |
+| Scheduler: 64 cap | Cap + update at cap | **PASS** | **BLOCKED** | 57 created → 64; 65th → `schedule limit (64) reached`; update at cap ok; deleted 57 → 7. |
+| Scheduler: unknown target | Backend vs Governor parser | **PASS** (F7) | **BLOCKED** | backend accepted `shell:rm`; Governor showed `Error: Malformed scheduled mission list.` and hid all routines until the entry was deleted + refreshed. |
+| Scheduler: Governor UI | preview / save / pause / resume / delete | **PASS** | **BLOCKED** | preview `Parsed: Weekdays at 08:30 UTC`; invalid cron inline alert; Save → `Saved routine 'qa395-ui-routine'.`; Pause/Resume toggle card; Delete → `Deleted routine 'qa395-ui-routine'.`; screenshots `issue395-governor-*.png`. |
+| Scheduler: restart persistence | relaunch → list/UI/due → delete | **PASS** | **BLOCKED** | `qa395-persist` identical after restart; listed in Governor with no alert; returned by due at `nextRunMs`; delete returns 7 baseline ids. |
+| Scheduler: corrupt `schedules.json` | Refuse to overwrite | **PASS** | **BLOCKED** | list/due/upsert/delete → `Invalid JSON in …\schedules.json: EOF …; refusing to reset or overwrite it …`; file SHA unchanged; `scheduler_parse` still works. |
+| Scheduler: mission execution | Does a due mission run? | **NOT IMPLEMENTED** (F6) | **BLOCKED** | No runner; only `Governor.tsx` calls `scheduler_due_missions` with `advance:false`; nothing calls `advance:true` or runs mission prompts. |
+| Linux | All rows above | **N/A** | **BLOCKED** | No Linux host/WSL/Docker on this QA box. |
+
+### Findings (`#395`)
+
+| ID | Severity | Finding |
+| --- | --- | --- |
+| F1 | **High (fixed in this PR)** | Opening the Browser pane froze the whole Windows app: synchronous `browser_embed_open` called `Window::add_child`, which Tauri documents deadlocks on Windows from sync commands/event handlers (`tauri-2.13.1/src/window/mod.rs:1192-1195`, wry#583). Fixed by making `browser_embed_open` an `async` command with `OPEN_LOCK` + sync `embed_open_sync` helper. |
+| F2 | **High (fixed in this PR)** | Healthy DeskDive v0.4.2 reported `doctorOk:false` / `usable:false` and Computer tab **Issues** because `parse_deskdive_doctor` appended `next_steps:["deskdive run --text-only"]` to `issues` for a `status:"ok"` payload. Fixed in `src-tauri/src/desktop.rs` (`next_steps` only surfaced when status is not healthy) + regression test. |
+| F3 | Medium | Built-in `browser_snapshot` re-fetches via curl/`run_web_fetch` with `validate_public_web_url` instead of reading the live DOM: static text only, and fails with `Only ports 80 and 443 are allowed for web_fetch` on localhost/non-80/443 pages the toolbar can open. |
+| F4 | Low | Built-in `browser_action fill` skips `type=password` inputs (no `secret-input`/`secret-change` events observed) yet returns `{"ok":true}` with no indication it was skipped. |
+| F5 | Low | Agent `browser_action open_tab` blocks loopback/private hosts and non-80/443 ports, while the Browser pane toolbar can open `http://127.0.0.1:<port>/` directly. |
+| F6 | Medium | Scheduler is storage + next-run math + UI only — there is no execution runner; no production caller of `scheduler_due_missions` uses `advance:true`. |
+| F7 | Medium | `scheduler_upsert` accepts any target string (`shell:rm`); Governor's strict mission parser then rejects the whole list (`Malformed scheduled mission list.`) and hides every routine. |
+| F8 | Low | Re-upserting an existing routine resets `paused` to `false` (re-enables a paused routine). |
+| F9 | Info | Parser is natural-language only (cron rejected); `every 1m` floors at 60 s; quantity 1..=365; all times UTC, no timezone setting. |
+
+**Result:** Windows `#395` smoke **PASS** after the two fixes — `desktop_control_status` validation + real DeskDive MCP discovery (6 tools) + Computer tab; headless `web_fetch` curl vs `renderJs:true` (JS quotes, example.com, 404) and 13/13 SSRF/scheme/port edges; built-in browser pane/tools with fixture-confirmed fill/click/scroll and password-fill skip; scheduler parser matrix, UTC math, due/advance/overdue, pause/resume, 64 cap, Governor UI, restart persistence and corrupt-file refusal. **Linux BLOCKED** (no host). **DeskDive live actions NOT RUN** here (covered by #67). **Cloud model turn BLOCKED** (loopback mock only).

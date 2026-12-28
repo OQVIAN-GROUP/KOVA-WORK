@@ -1,0 +1,4 @@
+{"type":"load","href":"http://127.0.0.1:48095/test.html","title":"QA395 Local Fixture","at":"2026-12-28T21:30:45.190Z"}
+{"type":"input","value":"qa395 typed via agent","at":"2026-12-28T21:30:51.280Z"}
+{"type":"change","value":"qa395 typed via agent","at":"2026-12-28T21:30:51.284Z"}
+{"type":"click","out":"Hello, qa395 typed via agent!","nameValue":"qa395 typed via agent","at":"2026-12-28T21:30:51.329Z"}

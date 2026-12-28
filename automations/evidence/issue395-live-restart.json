@@ -1,0 +1,257 @@
+{
+  "issue": 395,
+  "phase": "restart",
+  "startedAt": "2026-12-28T21:31:11.747Z",
+  "cdpPort": 9365,
+  "mockPort": 48062,
+  "sitePort": 48095,
+  "checks": {
+    "launchAfterRestart": {
+      "url": "http://127.0.0.1:5173/",
+      "title": "KOVA WORK",
+      "appInfo": {
+        "ok": true,
+        "value": {
+          "name": "KOVA AGENT",
+          "version": "0.9.8",
+          "runtime": "rust-tauri-v2",
+          "os": "windows",
+          "arch": "x86_64"
+        },
+        "ms": 4
+      },
+      "dialogText": [],
+      "dismissedFolderDialog": false,
+      "model": {
+        "text": "mock-coder",
+        "exists": true
+      },
+      "perm": {
+        "text": "Ask",
+        "aria": "Permission mode"
+      },
+      "folder": "Select folder",
+      "targets": [
+        {
+          "type": "page",
+          "url": "http://127.0.0.1:5173/",
+          "title": "KOVA WORK"
+        }
+      ]
+    },
+    "restartPersistence": {
+      "expected": {
+        "mission": {
+          "id": "qa395-persist",
+          "name": "QA395 persist",
+          "prompt": "qa395 persistence probe",
+          "schedule": {
+            "raw": "every 30m",
+            "kind": "interval",
+            "intervalSecs": 1800,
+            "hour": null,
+            "minute": null,
+            "weekday": null,
+            "summary": "Every 1800s"
+          },
+          "target": "job_queue",
+          "paused": false,
+          "nextRunMs": 1798495266279,
+          "updatedAt": 1798493466279
+        },
+        "seededAt": "2026-12-28T21:31:06.298Z",
+        "baselineIds": [
+          "qa199-weekdays",
+          "qa199-weekly",
+          "qa199-daily",
+          "qa199-sat",
+          "qa199-sun",
+          "qa199-paused",
+          "qa199-wd"
+        ]
+      },
+      "list": {
+        "ok": true,
+        "value": [
+          {
+            "id": "qa199-weekdays",
+            "name": "QA weekdays",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798705800000,
+            "updatedAt": 1798198464812
+          },
+          {
+            "id": "qa199-weekly",
+            "name": "QA weekly",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekly on wednesday 10:00",
+              "kind": "weekly",
+              "intervalSecs": 604800,
+              "hour": 10,
+              "minute": 0,
+              "weekday": "wednesday",
+              "summary": "Every wednesday at 10:00 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1799229600000,
+            "updatedAt": 1798198464834
+          },
+          {
+            "id": "qa199-daily",
+            "name": "QA daily",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "daily at 09:00",
+              "kind": "daily",
+              "intervalSecs": 86400,
+              "hour": 9,
+              "minute": 0,
+              "weekday": null,
+              "summary": "Daily at 09:00 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798362000000,
+            "updatedAt": 1798198464865
+          },
+          {
+            "id": "qa199-sat",
+            "name": "QA199 sat",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798446600000,
+            "updatedAt": 1798196101813
+          },
+          {
+            "id": "qa199-sun",
+            "name": "QA199 sun",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798446600000,
+            "updatedAt": 1798196101830
+          },
+          {
+            "id": "qa199-paused",
+            "name": "QA199 paused",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "every 15m",
+              "kind": "interval",
+              "intervalSecs": 900,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 900s"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798197067413,
+            "updatedAt": 1798196167445
+          },
+          {
+            "id": "qa199-wd",
+            "name": "QA199 wd",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798533000000,
+            "updatedAt": 1798196167530
+          },
+          {
+            "id": "qa395-persist",
+            "name": "QA395 persist",
+            "prompt": "qa395 persistence probe",
+            "schedule": {
+              "raw": "every 30m",
+              "kind": "interval",
+              "intervalSecs": 1800,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 1800s"
+            },
+            "target": "job_queue",
+            "paused": false,
+            "nextRunMs": 1798495266279,
+            "updatedAt": 1798493466279
+          }
+        ],
+        "ms": 4
+      },
+      "foundPersisted": true,
+      "persistedMatches": true,
+      "dueAtNextRunIncludesPersisted": true,
+      "dueError": null,
+      "nav": {
+        "prevented": true,
+        "heading": true
+      },
+      "heading": true,
+      "governorText": "Routine scheduler 8/64 · 0 due Routine ID Name Schedule Target Mission prompt Save routine Refresh routines QA weekdays (qa199-weekdays) Weekdays at 08:30 UTC · notification · next 12/31/2026, 2:30:00 PM Edit Resume Delete QA weekly (qa199-weekly) Every wednesday at 10:00 UTC · notification · next 1/6/2027, 4:00:00 PM Edit Resume Delete QA daily (qa199-daily) Daily at 09:00 UTC · notification · next 12/27/2026, 3:00:00 PM Edit Resume Delete QA199 sat (qa199-sat) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete QA199 sun (qa199-sun) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete QA199 paused (qa199-paused) Every 900s · notification · next 12/25/2026, 5:11:07 PM Edit Resume Delete QA199 wd (qa199-wd) Weekdays at 08:30 UTC · notification · next 12/29/2026, 2:30:00 PM Edit Resume Delete QA395 persist (qa395-persist) Every 1800s · job_queue · next 12/29/2026, 4:01:06 AM Edit Pause Delete",
+      "governorAlert": null,
+      "governorShot": {
+        "saved": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue395\\shots\\issue395-governor-after-restart.png",
+        "bytes": 38542
+      },
+      "deletePersisted": {
+        "ok": true,
+        "error": null,
+        "remainingQa395": [],
+        "remainingCount": 7
+      },
+      "finalIds": [
+        "qa199-weekdays",
+        "qa199-weekly",
+        "qa199-daily",
+        "qa199-sat",
+        "qa199-sun",
+        "qa199-paused",
+        "qa199-wd"
+      ]
+    }
+  },
+  "errors": [],
+  "finishedAt": "2026-12-28T21:31:14.895Z"
+}

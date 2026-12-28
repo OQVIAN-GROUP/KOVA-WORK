@@ -121,8 +121,21 @@ fn parse_deskdive_doctor(raw: &str) -> (Option<String>, Vec<String>) {
                 }
             }
         }
-        if let Some(steps) = o.get("next_steps").and_then(|v| v.as_array()) {
-            issues.extend(steps.iter().filter_map(|v| v.as_str().map(str::to_string)));
+        // DeskDive v0.4.2 reports a healthy doctor as `status:"ok"` with all
+        // checks passing and still includes a `next_steps` hint such as
+        // ["deskdive run --text-only"]. Only surface next_steps as issues when
+        // the status is not recognized as healthy; otherwise they made
+        // doctor_ok/usable false for a fully healthy install (Issue #395).
+        let healthy_status = status.as_deref().is_some_and(|s| {
+            matches!(
+                s.to_ascii_lowercase().as_str(),
+                "ok" | "healthy" | "ready" | "pass" | "passed"
+            )
+        });
+        if !healthy_status {
+            if let Some(steps) = o.get("next_steps").and_then(|v| v.as_array()) {
+                issues.extend(steps.iter().filter_map(|v| v.as_str().map(str::to_string)));
+            }
         }
         if let Some(msg) = o.get("message").and_then(|v| v.as_str()) {
             if status.as_deref() != Some("ok")
@@ -342,6 +355,25 @@ mod tests {
             issues,
             vec!["black frame: use --session wayland", "use --session wayland"]
         );
+        assert!(!deskdive_healthy(true, status.as_deref(), &issues));
+    }
+
+    #[test]
+    fn healthy_doctor_next_steps_are_hints_not_issues() {
+        // DeskDive v0.4.2 `doctor --json` on a healthy install: every check ok,
+        // status "ok", and a next_steps hint that must not mark the tool unhealthy.
+        let (status, issues) = parse_deskdive_doctor(
+            r#"{"checks":[{"detail":"available","fix":null,"name":"Input injection","ok":true},{"detail":"active","fix":null,"name":"Physical input monitoring","ok":true}],"next_steps":["deskdive run --text-only"],"status":"ok"}"#,
+        );
+        assert_eq!(status.as_deref(), Some("ok"));
+        assert!(issues.is_empty(), "next_steps must not be issues when healthy: {issues:?}");
+        assert!(deskdive_healthy(true, status.as_deref(), &issues));
+
+        // A non-healthy status still surfaces next_steps as guidance.
+        let (status, issues) = parse_deskdive_doctor(
+            r#"{"status":"needs_setup","checks":[],"next_steps":["deskdive register"]}"#,
+        );
+        assert_eq!(issues, vec!["deskdive register"]);
         assert!(!deskdive_healthy(true, status.as_deref(), &issues));
     }
 
