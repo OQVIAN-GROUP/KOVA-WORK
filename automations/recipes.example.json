@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "description": "Reusable scheduled automation recipes ready for scheduler_upsert.",
+  "recipes": [
+    {
+      "id": "daily-ci-health",
+      "name": "Daily CI & Repo Health",
+      "prompt": "Check git status, latest commits on main, and open CI failures. Summarize anything needing attention.",
+      "schedule": "weekdays at 09:00",
+      "target": "notification"
+    },
+    {
+      "id": "pr-queue-digest",
+      "name": "PR Queue Digest",
+      "prompt": "List all open pull requests with CI status, mergeability, and reviewers. Flag any ready to merge.",
+      "schedule": "every 4h",
+      "target": "relay:engineering"
+    },
+    {
+      "id": "nightly-security-sweep",
+      "name": "Nightly Secret Leak Sweep",
+      "prompt": "Run automations/secret-leak-sweep.sh and report any unexpected credential hits without printing raw secret values.",
+      "schedule": "daily at 18:00",
+      "target": "notification"
+    },
+    {
+      "id": "weekly-release-qa",
+      "name": "Weekly Release QA Smoke",
+      "prompt": "Load the release-qa skill and run automations/templates/release-qa-smoke.sh, then summarize pass/fail checks.",
+      "schedule": "weekly on friday 16:00",
+      "target": "job_queue"
+    },
+    {
+      "id": "weekly-dependency-audit",
+      "name": "Weekly Dependency Check",
+      "prompt": "Check outdated or vulnerable Rust and npm dependencies and list only actionable upgrades.",
+      "schedule": "weekly on monday 09:30",
+      "target": "notification"
+    }
+  ]
+}

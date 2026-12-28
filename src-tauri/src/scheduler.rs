@@ -576,4 +576,40 @@ mod tests {
         assert!(!valid_id("slash/id"));
         assert!(!valid_id(&"x".repeat(65)));
     }
+
+    #[test]
+    fn starter_skills_and_automation_recipes_validate_cleanly() {
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("repo root")
+            .to_path_buf();
+
+        for skill_id in ["release-qa", "bug-reproducer", "security-audit"] {
+            let (_name, _path, body) =
+                crate::extensions::load_skill_by_id(&repo_root, skill_id, 16_384)
+                    .unwrap_or_else(|e| panic!("failed loading skill {skill_id}: {e}"));
+            assert!(
+                body.contains(&format!("name: {skill_id}")),
+                "skill {skill_id} missing matching frontmatter"
+            );
+        }
+
+        let raw = std::fs::read_to_string(repo_root.join("automations/recipes.example.json"))
+            .expect("read recipes.example.json");
+        let parsed: Value = serde_json::from_str(&raw).expect("valid recipes JSON");
+        let recipes = parsed["recipes"].as_array().expect("recipes array");
+        assert!(recipes.len() >= 5);
+        for recipe in recipes {
+            let id = recipe["id"].as_str().expect("recipe id");
+            let sched = recipe["schedule"].as_str().expect("recipe schedule");
+            let target = recipe["target"].as_str().expect("recipe target");
+            assert!(valid_id(id), "invalid recipe id: {id}");
+            parse_natural_schedule(sched)
+                .unwrap_or_else(|e| panic!("invalid schedule '{sched}' for {id}: {e}"));
+            assert!(
+                target == "notification" || target == "job_queue" || target.starts_with("relay:"),
+                "invalid target '{target}' for {id}"
+            );
+        }
+    }
 }
