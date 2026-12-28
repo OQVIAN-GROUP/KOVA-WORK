@@ -786,7 +786,6 @@
 
 .kwb-diff-add { color: var(--success); }
 .kwb-diff-del { color: var(--danger); }
-.kwb-diff-hunk { color: var(--accent); }
 
 /* Right-side Launcher cards (Review, Browser, Terminal, Open file, Computer) */
 .kwb-plus-btn[aria-pressed="true"] {
@@ -941,74 +940,197 @@
 }
 
 /* Clean per-file Diff view (flat matte Bento cards, zero awkward wrapping) */
-.kwb-diff-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px;
+.kwb:is([data-view="browser"], [data-view="changes"], [data-view="diff"]) {
+  color: var(--text);
+  background: var(--bg);
+  font-size: 13px;
 }
 
-.kwb-diff-file {
-  border: 1px solid var(--line, rgba(255, 255, 255, 0.09));
-  border-radius: 8px;
-  background: var(--sp-card-bg, var(--surface));
+.kwb[data-view="browser"] .kwb-body {
+  border-radius: inherit;
+}
+
+.kwb-browser-toolbar {
+  flex: none;
+  gap: 5px;
+  min-height: 43px;
+  padding: 5px 10px;
+  background: var(--astra-deck, var(--surface));
+}
+
+.kwb-browser-toolbar .kwb-icon-btn,
+.kwb-review-top .kwb-icon-btn {
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+
+.kwb-browser-toolbar .kwb-input {
+  height: 28px;
+  border: 0;
+  border-left: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 13px;
+}
+
+.kwb-browser-toolbar .kwb-input:focus-visible {
+  border-radius: 4px;
+  outline-offset: -1px;
+}
+
+.kwb-browser-toolbar .kwb-btn {
+  height: 26px;
+  font-size: 11px;
+}
+
+.kwb[data-view="browser"] .kwb-frame-wrap {
   overflow: hidden;
+  background: var(--surface);
 }
 
-.kwb-diff-head {
+.kwb[data-view="browser"] .kwb-frame-wrap .kwb-empty {
+  min-height: 100%;
+  font-size: 13px;
+}
+
+.kwb-compact-tools {
+  flex: none;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.kwb-compact-actions {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 9px;
-  border-bottom: 1px solid var(--line, rgba(255, 255, 255, 0.075));
-  background: var(--sp-card-header-bg, rgba(255, 255, 255, 0.025));
-  font-family: var(--font-mono);
-  font-size: 9.5px;
+  gap: 6px;
+  padding: 5px 9px;
 }
 
-.kwb-diff-path {
+.kwb-compact-actions .kwb-tabs { flex: 1; }
+.kwb-compact-actions .kwb-tab[aria-pressed="true"] { background: var(--hover); color: var(--text); }
+.kwb-local-sites { flex-wrap: wrap; color: var(--muted); }
+
+.kwb-review-top {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-height: 54px;
+  gap: 9px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.kwb-review-files,
+.kwb-review-empty-space { flex: 1; }
+.kwb-review-files {
+  display: flex;
+  align-items: stretch;
   min-width: 0;
+  overflow-x: auto;
+  gap: 8px;
+  scrollbar-width: thin;
+}
+
+.kwb-review-files > button {
+  flex: none;
+  max-width: min(100%, 36ch);
+  height: 35px;
+  padding: 0 12px;
+  border: 1px solid transparent;
+  border-radius: 8px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+}
+
+.kwb-review-files > button[aria-selected="true"] {
+  border-color: var(--line);
+  border-bottom-color: var(--astra-active, var(--text));
+  background: var(--hover);
   color: var(--text);
 }
 
+.kwb-review-files > button:hover { color: var(--text); }
+.kwb-review-files > button:focus-visible { outline-offset: -3px; }
+
 .kwb-diff-stats {
   display: inline-flex;
-  gap: 6px;
   flex: none;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: 12px;
   font-weight: 600;
 }
 
-.kwb-diff-code {
-  margin: 0;
-  padding: 6px 0;
-  overflow-x: auto;
+.kwb-review-code {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px clamp(8px, 2vw, 24px);
+  background: var(--bg);
   font-family: var(--font-mono);
-  font-size: 9.5px;
-  line-height: 1.5;
-  white-space: pre;
+  font-size: clamp(12px, 1.1vw, 16px);
+  line-height: 1.65;
+  scrollbar-width: thin;
 }
 
-.kwb-diff-line {
-  padding: 0 9px;
-  min-width: max-content;
+.kwb-review-code:focus-visible { outline-offset: -2px; }
+.kwb-review-lines { width: max-content; min-width: 100%; }
+.kwb-review-code[data-mode="split"] .kwb-review-lines { width: 100%; }
+.kwb-review-line { display: flex; }
+
+.kwb-review-line[data-line="add"],
+.kwb-diff-split-cell[data-line="add"] { background: color-mix(in srgb, var(--success) 14%, transparent); }
+
+.kwb-review-line[data-line="del"],
+.kwb-diff-split-cell[data-line="del"] { background: color-mix(in srgb, var(--danger) 13%, transparent); }
+
+.kwb-diff-mark {
+  flex: 0 0 2ch;
+  text-align: center;
+  user-select: none;
 }
 
-.kwb-diff-line.kwb-diff-add {
-  background: rgba(34, 197, 94, 0.09);
+.kwb-review-line[data-line="add"] .kwb-diff-mark { color: var(--success); }
+.kwb-review-line[data-line="del"] .kwb-diff-mark { color: var(--danger); }
+
+.kwb-review-actions {
+  flex: none;
+  border-top: 1px solid var(--line);
+  background: var(--astra-deck, var(--surface));
 }
 
-.kwb-diff-line.kwb-diff-del {
-  background: rgba(239, 68, 68, 0.09);
+.kwb-review-actions .kwb-toolbar {
+  flex-wrap: wrap;
+  border-bottom: 0;
 }
 
-.kwb-diff-line.kwb-diff-hunk {
-  background: rgba(91, 140, 255, 0.07);
-  margin-top: 2px;
+.kwb-review-actions .kwb-repo-picker { flex-basis: 220px; }
+.kwb-review-actions .kwb-btn,
+.kwb-review-actions .kwb-select,
+.kwb-review-actions .kwb-view-toggle { height: 28px; }
+.kwb-review-actions .kwb-btn,
+.kwb-review-actions .kwb-select,
+.kwb-review-actions .kwb-view-toggle-btn { font-size: 11px; }
+
+.kwb-review-status summary {
+  width: fit-content;
+  padding: 7px 9px 3px;
+  color: var(--muted);
+  cursor: pointer;
 }
+
+.kwb-review-status pre { max-height: min(22vh, 175px); }
 
 /* Changes pane diff controls (flat matte Bento) */
 .kwb-view-toggle {
@@ -1052,31 +1174,6 @@
   color: var(--sp-ink, var(--text));
 }
 
-.kwb-diff-path-btn {
-  appearance: none;
-  border: 0;
-  padding: 0;
-  background: transparent;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.kwb-diff-path-btn:hover {
-  color: var(--accent, var(--text));
-  text-decoration: underline;
-}
-
-.kwb-diff-file--selected {
-  border-color: var(--accent, var(--sp-hairline-strong, var(--muted)));
-  box-shadow: inset 2px 0 0 var(--accent, var(--muted));
-  scroll-margin-top: 8px;
-}
-
-.kwb-diff-list--nested {
-  padding: 8px 0 0;
-}
-
 .kwb-deeplink-missing {
   display: flex;
   align-items: center;
@@ -1098,17 +1195,6 @@
   overflow-wrap: anywhere;
 }
 
-.kwb-diff-split-wrap {
-  overflow-x: auto;
-}
-
-.kwb-diff-split {
-  min-width: 100%;
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  line-height: 1.5;
-}
-
 .kwb-diff-split-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1116,36 +1202,16 @@
 
 .kwb-diff-split-cell {
   display: flex;
-  align-items: flex-start;
   min-width: 0;
-  min-height: 1.5em;
-  border-right: 1px solid rgba(255, 255, 255, 0.06);
+  min-height: 1.65em;
 }
 
-.kwb-diff-split-cell:last-child {
-  border-right: 0;
-}
-
-[data-theme="light"] .kwb-diff-split-cell {
-  border-right-color: rgba(15, 23, 42, 0.06);
-}
-
-.kwb-diff-split-cell.kwb-diff-line--del {
-  background: rgba(239, 68, 68, 0.09);
-}
-
-.kwb-diff-split-cell.kwb-diff-line--add {
-  background: rgba(34, 197, 94, 0.09);
-}
-
-.kwb-diff-split-cell.kwb-diff-line--empty {
-  background: rgba(255, 255, 255, 0.018);
-}
+.kwb-diff-split-cell:first-child { border-right: 1px solid var(--line); }
+.kwb-diff-split-cell[data-line="empty"] { background: color-mix(in srgb, var(--text) 3%, transparent); }
 
 .kwb-diff-ln {
-  flex: none;
-  width: 30px;
-  padding: 0 4px;
+  flex: 0 0 4ch;
+  padding-right: 1ch;
   text-align: right;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
@@ -1154,24 +1220,27 @@
 
 .kwb-diff-text {
   min-width: 0;
-  padding: 0 6px 0 2px;
+  padding: 0 8px 0 3px;
+  font: inherit;
+  tab-size: 4;
   white-space: pre;
-  overflow: hidden;
-  text-overflow: ellipsis;
+}
+
+.kwb-diff-split-cell .kwb-diff-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .kwb-diff-split-hunk,
 .kwb-diff-split-meta {
-  padding: 0 9px;
-  white-space: pre;
+  padding: 3px 8px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 0.83em;
 }
 
 .kwb-diff-split-hunk {
-  background: rgba(91, 140, 255, 0.07);
-  color: var(--accent);
-  margin-top: 2px;
-}
-
-.kwb-diff-split-meta {
-  color: var(--muted);
+  margin: 3px 0;
+  background: color-mix(in srgb, var(--text) 5%, transparent);
 }

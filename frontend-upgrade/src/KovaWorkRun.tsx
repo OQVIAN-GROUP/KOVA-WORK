@@ -19,6 +19,8 @@ import { stripContextHints } from './promptTokens';
 import { loadCapabilities } from './capabilities';
 import { compactTurns, loadSessionTurns, saveSessionTurns } from './sessionTurns';
 import kovaLogo from './assets/kova-logo.png';
+import { Icon } from './screens/work-icons';
+import { approvalShortcut, compactRunDuration, completedAt, isPlainRunShortcut, runClock, toolActivityLabel } from './runTranscript';
 import './kits.css';
 
 type RunHandle = { runId: string; providerId: string; bin: string; repoCwd: string };
@@ -40,7 +42,7 @@ type PendingApproval = {
   argsPreview: string;
   allowAcceptEdits: boolean;
 };
-type EngineToolOutcome = { call_id: string; name: string; ok: boolean; output: string; summary?: string; running?: boolean; change?: { path: string; added: number; removed: number; diff: string } };
+type EngineToolOutcome = { call_id: string; name: string; ok: boolean; output: string; summary?: string; running?: boolean; duration_ms?: number; change?: { path: string; added: number; removed: number; diff: string } };
 type EngineUsage = { inputTokens: number; outputTokens: number; totalTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number };
 type EngineHandle = { runId: string; sessionId: string };
 type EnginePoll = {
@@ -127,6 +129,11 @@ function settingsSectionForError(error: string): 'vault' | 'models' | 'repos' | 
 const ENGINE_PROVIDERS = PREVIEW_PROVIDERS.filter(
   p => p.authMethod === 'api_key' || p.authMethod === 'local',
 );
+
+function RunTimestamp({ timestamp }: { timestamp?: number }) {
+  const time = runClock(timestamp);
+  return <span className="kova-run-clock">{time && <time dateTime={time.dateTime}>{time.label}</time>}</span>;
+}
 
 function ActionGlyph({ kind }: { kind: 'copy' | 'check' | 'fork' | 'revert' | 'edit' | 'regen' }) {
   const p = {
@@ -298,6 +305,9 @@ export default function KovaWorkRun({
   const [pendingApproval, setPendingApproval] = useState<PendingApproval | null>(null);
   const [pendingQuestion, setPendingQuestion] = useState<PendingQuestion | null>(null);
   const [questionDraft, setQuestionDraft] = useState('');
+  const decisionInFlight = useRef<string | null>(null);
+  const [pendingDecisionKey, setPendingDecisionKey] = useState<string | null>(null);
+  const [decisionError, setDecisionError] = useState<{ key: string; message: string } | null>(null);
   const [interruptedRun, setInterruptedRun] = useState<InterruptedRun | null>(null);
   const [resumeBusy, setResumeBusy] = useState(false);
   const [trustCandidate, setTrustCandidate] = useState('');
@@ -486,6 +496,7 @@ export default function KovaWorkRun({
                 ...recovered[recovered.length - 1],
                 output: limited ? [recovered[recovered.length - 1].output, text].filter(Boolean).join('\n\n') : text,
                 endSeq: ev.seq,
+                durationMs: Math.max(0, ev.createdAtMs - (recovered[recovered.length - 1].startedAt ?? ev.createdAtMs)) || undefined,
                 status: limited ? 'limited' : 'done',
               };
             }
@@ -899,16 +910,6 @@ export default function KovaWorkRun({
   }, [running, pendingPrompt, queuedPrompts]);
 
   useEffect(() => {
-    const interrupt = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing && activeRunRef.current) {
-        void cancelRun();
-      }
-    };
-    window.addEventListener('keydown', interrupt);
-    return () => window.removeEventListener('keydown', interrupt);
-  }, []);
-
-  useEffect(() => {
     if (!available || !activeRun) return;
     let alive = true;
     let timer: number | undefined;
@@ -964,7 +965,7 @@ export default function KovaWorkRun({
                 ? Math.floor(res.lastEventSeq)
                 : t.endSeq,
               durationMs: res.done && t.startedAt
-                ? Math.max(100, Date.now() - t.startedAt)
+                ? Math.max(1, Date.now() - t.startedAt)
                 : t.durationMs,
               status: res.done ? (res.status === 'completed' ? 'done' : res.status === 'limited' ? 'limited' : 'error') : 'running',
               error: res.error ?? (res.status === 'cancelled' ? 'Cancelled' : ''),
@@ -1032,7 +1033,7 @@ export default function KovaWorkRun({
               : '';
           setTurns(prev => prev.map(t => (
             t.id === turnId
-              ? { ...t, status: nextError ? 'error' : 'done', error: nextError }
+              ? { ...t, status: nextError ? 'error' : 'done', error: nextError, durationMs: t.startedAt ? Math.max(1, Date.now() - t.startedAt) : undefined }
               : t
           )));
           activeRunRef.current = null;
@@ -1058,29 +1059,44 @@ export default function KovaWorkRun({
     };
   }, [available, activeRun]);
 
-  async function respondApproval(decision: 'approve' | 'accept_edits' | 'deny') {
+  async function submitDecision(
+    callId: string,
+    response: { decision: 'approve' | 'accept_edits' | 'deny' } | { answer: string },
+  ) {
     const current = activeRunRef.current;
-    if (!available || !current || !pendingApproval) return;
-    const callId = pendingApproval.callId;
-    setPendingApproval(null);
+    if (!available || !current) return;
+    const key = `${current.runId}:${callId}`;
+    if (decisionInFlight.current === key) return;
+    decisionInFlight.current = key;
+    setPendingDecisionKey(key);
+    setDecisionError(null);
     try {
-      await invoke('engine_run_approve', { runId: current.runId, callId, decision });
-    } catch {
-      // Poll loop surfaces errors.
+      const command = 'decision' in response ? 'engine_run_approve' : 'engine_run_answer';
+      await invoke(command, { runId: current.runId, callId, ...response });
+      if (activeRunRef.current?.runId !== current.runId) return;
+      if ('decision' in response) setPendingApproval(previous => previous?.callId === callId ? null : previous);
+      else {
+        setPendingQuestion(previous => previous?.callId === callId ? null : previous);
+        setQuestionDraft('');
+      }
+    } catch (reason) {
+      if (activeRunRef.current?.runId === current.runId) {
+        setDecisionError({ key, message: errorText(reason, 'Could not send the response. Please retry.') });
+      }
+    } finally {
+      if (decisionInFlight.current === key) {
+        decisionInFlight.current = null;
+        setPendingDecisionKey(null);
+      }
     }
   }
 
-  async function respondQuestion(answer: string) {
-    const current = activeRunRef.current;
-    if (!available || !current || !pendingQuestion) return;
-    const callId = pendingQuestion.callId;
-    setPendingQuestion(null);
-    setQuestionDraft('');
-    try {
-      await invoke('engine_run_answer', { runId: current.runId, callId, answer });
-    } catch {
-      // Poll loop surfaces errors.
-    }
+  function respondApproval(decision: 'approve' | 'accept_edits' | 'deny') {
+    if (pendingApproval) return submitDecision(pendingApproval.callId, { decision });
+  }
+
+  function respondQuestion(answer: string) {
+    if (pendingQuestion) return submitDecision(pendingQuestion.callId, { answer });
   }
 
   async function cancelRun() {
@@ -1309,30 +1325,42 @@ export default function KovaWorkRun({
   }, [undoSignal]);
 
   useEffect(() => {
-    if (!pendingApproval && !pendingQuestion) return;
     const onKey = (e: KeyboardEvent) => {
-      const el = document.activeElement as HTMLElement | null;
-      if (el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable)) return;
+      const activeElement = document.activeElement;
+      if (document.getElementById('kova-prompt-approval')?.closest('[hidden]')) return;
+      if (!isPlainRunShortcut(e)) return;
+      if (activeElement?.closest('dialog[open], [aria-modal="true"]')) return;
+      if ((pendingApproval || pendingQuestion) && Array.from(document.querySelectorAll('dialog[open], [aria-modal="true"]'))
+        .some(dialog => dialog.getClientRects().length > 0)) return;
+      if (!pendingApproval && e.key === 'Escape' && activeRunRef.current) {
+        e.preventDefault();
+        void cancelRun();
+        return;
+      }
+      const editable = Boolean(activeElement?.closest('input, textarea, select, [contenteditable="true"]'));
+      if (editable) return;
       if (pendingApproval) {
-        const k = e.key.toLowerCase();
-        if (k === 'y' || e.key === 'Enter') {
+        const approval = document.getElementById('kova-approval');
+        const visible = Boolean(approval?.getClientRects().length && !approval.closest('[hidden]'));
+        const scoped = activeElement === document.body || Boolean(approval?.contains(activeElement));
+        const action = approvalShortcut(e.key, {
+          visible,
+          scoped,
+          allowAcceptEdits: pendingApproval.allowAcceptEdits,
+        });
+        if (action) {
           e.preventDefault();
-          void respondApproval('approve');
-        } else if (k === 'a' && pendingApproval.allowAcceptEdits) {
-          e.preventDefault();
-          void respondApproval('accept_edits');
-        } else if (k === 'n' || e.key === 'Escape') {
-          e.preventDefault();
-          void respondApproval('deny');
+          void respondApproval(action);
         }
         return;
       }
       if (pendingQuestion && e.key >= '1' && e.key <= '5') {
-        const idx = Number(e.key) - 1;
-        const opt = pendingQuestion.options[idx];
-        if (opt) {
+        const question = document.getElementById('kova-agent-question');
+        if (!question?.getClientRects().length || (activeElement !== document.body && !question.contains(activeElement))) return;
+        const option = pendingQuestion.options[Number(e.key) - 1];
+        if (option) {
           e.preventDefault();
-          void respondQuestion(opt);
+          void respondQuestion(option);
         }
       }
     };
@@ -1349,32 +1377,47 @@ export default function KovaWorkRun({
   if (!hasContent) return null;
 
   const approvalTarget = document.getElementById('kova-prompt-approval');
+  const currentDecision = pendingApproval ?? pendingQuestion;
+  const decisionKey = currentDecision ? `${activeRun?.runId}:${currentDecision.callId}` : null;
+  const decisionBusy = decisionKey !== null && pendingDecisionKey === decisionKey;
+  const decisionFeedback = decisionError && decisionError.key === decisionKey
+    ? <p className="kova-run-error kova-decision-error" role="alert">{decisionError.message}</p>
+    : null;
   const approvalCard = pendingApproval ? (
-        <div className="kova-trust-card" role="dialog" aria-label="Approve tool action">
-          <strong className="kova-trust-title">
-            Allow <span className="sp-mono">{pendingApproval.toolName}</span>?
-          </strong>
-          <p className="kova-trust-desc">{pendingApproval.summary}</p>
-          <pre className="kova-run-log kova-trust-preview">{pendingApproval.argsPreview}</pre>
-          <div className="kova-trust-actions">
-            <button type="button" className="kova-trust-btn-primary" onClick={() => void respondApproval('approve')}>
-              Approve (Y)
-            </button>
-            {pendingApproval.allowAcceptEdits && (
-              <button type="button" className="kova-trust-btn" onClick={() => void respondApproval('accept_edits')}>
-                Accept edits (A)
-              </button>
-            )}
-            <button type="button" className="kova-trust-btn" onClick={() => void respondApproval('deny')}>
-              Deny (N)
-            </button>
-          </div>
-        </div>
+    <div id="kova-approval" key={pendingApproval.callId} className="kova-trust-card kova-approval-card" role="dialog" aria-labelledby="kova-approval-title">
+      <div className="kova-approval-copy">
+        <strong id="kova-approval-title" className="kova-trust-title">
+          {pendingApproval.toolName === 'run_command' ? 'Run command?' : `Allow ${pendingApproval.toolName.replaceAll('_', ' ')}?`}
+        </strong>
+        {pendingApproval.summary && <p className="kova-trust-desc">{pendingApproval.summary}</p>}
+      </div>
+      <div className="kova-trust-actions">
+        {pendingApproval.allowAcceptEdits && (
+          <button type="button" className="kova-trust-btn" disabled={decisionBusy} onClick={() => void respondApproval('accept_edits')}>
+            Accept edits (A)
+          </button>
+        )}
+        <button type="button" className="kova-trust-btn" disabled={decisionBusy} onClick={() => void respondApproval('deny')} title="Deny (N)" aria-keyshortcuts="N Escape">
+          Deny
+        </button>
+        <button type="button" className="kova-trust-btn-primary" disabled={decisionBusy} onClick={() => void respondApproval('approve')} title="Allow once (Y)" aria-keyshortcuts="Y">
+          Allow once
+        </button>
+      </div>
+      {decisionFeedback}
+      {pendingApproval.argsPreview && (
+        <details className="kova-approval-args">
+          <summary>Tool arguments</summary>
+          <pre className="kova-run-log kova-trust-preview" tabIndex={0}>{pendingApproval.argsPreview}</pre>
+        </details>
+      )}
+    </div>
   ) : null;
 
   const questionCard = !pendingApproval && pendingQuestion ? (
-        <div className="kova-trust-card kova-question-card" role="dialog" aria-label="Agent question">
+        <div id="kova-agent-question" className="kova-trust-card kova-question-card" role="dialog" aria-label="Agent question">
           <strong className="kova-trust-title">{pendingQuestion.question}</strong>
+          {decisionFeedback}
           {pendingQuestion.options.length > 0 && (
             <div className="kova-trust-actions kova-trust-actions--wrap">
               {pendingQuestion.options.map((opt, oi) => (
@@ -1382,6 +1425,7 @@ export default function KovaWorkRun({
                   key={opt}
                   type="button"
                   className="kova-trust-btn"
+                  disabled={decisionBusy}
                   onClick={() => void respondQuestion(opt)}
                 >
                   {oi + 1}. {opt}
@@ -1393,6 +1437,7 @@ export default function KovaWorkRun({
             <input
               type="text"
               className="kova-trust-input"
+              aria-label="Custom answer"
               placeholder="Type a custom answer…"
               value={questionDraft}
               onChange={e => setQuestionDraft(e.target.value)}
@@ -1406,12 +1451,12 @@ export default function KovaWorkRun({
             <button
               type="button"
               className="kova-trust-btn-primary"
-              disabled={!questionDraft.trim()}
+              disabled={decisionBusy || !questionDraft.trim()}
               onClick={() => void respondQuestion(questionDraft.trim())}
             >
               Send
             </button>
-            <button type="button" className="kova-trust-btn" onClick={() => void respondQuestion('')}>
+            <button type="button" className="kova-trust-btn" disabled={decisionBusy} onClick={() => void respondQuestion('')}>
               Skip
             </button>
           </div>
@@ -1484,12 +1529,17 @@ export default function KovaWorkRun({
             const followUps = isLast && turn.status === 'done' && parsed.body
               ? suggestFollowUps(turn.prompt, parsed.body)
               : [];
-            const hasSteps = Boolean(turn.plan || parsed.thinking) || Boolean(turn.toolCalls && turn.toolCalls.length > 0);
+            const toolCount = turn.toolCalls?.length ?? 0;
+            const haveActivity = Boolean(turn.plan || turn.steeredMessages?.length || toolCount);
             const stepsOpen = expandedThinking[turn.id] ?? (turn.status === 'running');
+            const elapsed = turn.status === 'running' ? '' : compactRunDuration(turn.durationMs);
+            const changes = turn.toolCalls?.flatMap(tool => tool.change ? [{ id: tool.call_id, ...tool.change }] : []) ?? [];
+            const changedFileCount = new Set(changes.map(change => change.path)).size;
 
             return (
               <div key={turn.id} className="kova-turn">
                 <div className="kova-msg kova-msg-user">
+                  <RunTimestamp timestamp={turn.startedAt} />
                   {editingIdx === idx ? (
                     <div className="kova-inline-edit">
                       <textarea
@@ -1545,52 +1595,40 @@ export default function KovaWorkRun({
                     turn.error.includes('Live web search was rate-limited') ||
                     turn.error.includes('Brave Search, Exa, or Tavily');
                   return (
-                    <p className="kova-run-error" role="alert">
-                      {turn.error}
-                      {(turn.error.includes('not trusted') || turn.error.includes('Trusted repos')) && (
-                        <>
-                          {' '}
-                          <button type="button" className="kova-run-link" onClick={() => void pickFolderAndRetry(turn.prompt)}>
-                            Choose folder…
-                          </button>
-                        </>
-                      )}
-                      {turn.error.includes('Circuit breaker is open') && (
-                        <>
-                          {' '}
+                    <div className="kova-run-error" role="alert">
+                      <p>{turn.error}</p>
+                      <div className="kova-run-recovery">
+                        {!running && (
+                          <button type="button" className="kova-run-link" onClick={() => rerunFromIndex(idx, turn.prompt)}>Retry</button>
+                        )}
+                        {(turn.error.includes('not trusted') || turn.error.includes('Trusted repos')) && (
+                          <button type="button" className="kova-run-link" onClick={() => void pickFolderAndRetry(turn.prompt)}>Choose folder…</button>
+                        )}
+                        {turn.error.includes('Circuit breaker is open') && (
                           <button type="button" className="kova-run-link" onClick={() => void resetBreakerAndRetry(turn.error, turn.prompt)}>
                             Reset breaker &amp; retry
                           </button>
-                        </>
-                      )}
-                      {isWebSearchBlocked && onOpenConnectors && (
-                        <>
-                          {' '}
-                          <button type="button" className="kova-run-link" onClick={onOpenConnectors}>
-                            Set up search connector
-                          </button>
-                        </>
-                      )}
-                      {targetSection && (
-                        <>
-                          {' '}
-                          <button type="button" className="kova-run-link" onClick={() => onOpenSettings(targetSection)}>
-                            Open Settings
-                          </button>
-                        </>
-                      )}
-                    </p>
+                        )}
+                        {isWebSearchBlocked && onOpenConnectors && (
+                          <button type="button" className="kova-run-link" onClick={onOpenConnectors}>Set up search connector</button>
+                        )}
+                        {targetSection && (
+                          <button type="button" className="kova-run-link" onClick={() => onOpenSettings(targetSection)}>Open Settings</button>
+                        )}
+                      </div>
+                    </div>
                   );
                 })()}
 
-                {(turn.output || turn.status === 'running') && (
+                {(parsed.body || haveActivity || turn.status === 'running') && (
                   <div className="kova-msg kova-msg-ai" data-running={turn.status === 'running' ? 'true' : undefined}>
                     <div className="kova-ai-row">
+                      <RunTimestamp timestamp={turn.status !== 'running' ? completedAt(turn.startedAt, turn.durationMs) : undefined} />
                       <span className="kova-ai-gutter" aria-hidden="true">
                         <img src={kovaLogo} alt="" width={20} height={20} />
                       </span>
                       <div className="kova-ai-body">
-                        {hasSteps && (
+                        {haveActivity && (
                           <div className="kova-steps">
                             <button
                               type="button"
@@ -1598,10 +1636,9 @@ export default function KovaWorkRun({
                               aria-expanded={stepsOpen}
                               onClick={() => setExpandedThinking(prev => ({ ...prev, [turn.id]: !stepsOpen }))}
                             >
-                              {turn.status !== 'running' && turn.durationMs
-                                ? `Worked for ${Math.floor(turn.durationMs / 60000)}m ${Math.round(turn.durationMs / 1000) % 60}s`
-                                : turn.plan || parsed.thinking ? 'Plan and activity' : 'Steps'}
-                              {turn.toolCalls && turn.toolCalls.length > 0 ? ` · ${turn.toolCalls.length} tool call${turn.toolCalls.length === 1 ? '' : 's'}` : ''}
+                              <Icon name="chevron-down" size={13} />
+                              <span>{toolCount ? `${toolCount} tool ${toolCount === 1 ? 'call' : 'calls'}` : 'Activity'}</span>
+                              {elapsed && <span aria-label={`Worked for ${elapsed}`} className="kova-steps-duration">{elapsed}</span>}
                             </button>
                             {stepsOpen && (
                               <div className="kova-steps-body">
@@ -1615,40 +1652,23 @@ export default function KovaWorkRun({
                                   </div>
                                 )}
                                 {turn.plan && <div><strong>Plan</strong><div>{turn.plan}</div></div>}
-                                {(turn.thinking || parsed.thinking) && (
-                                  <div style={{ maxHeight: 220, overflowY: 'auto', whiteSpace: 'pre-wrap', opacity: 0.85 }}>
-                                    {[turn.thinking, parsed.thinking].filter(Boolean).join('\n\n')}
-                                  </div>
-                                )}
                                 {turn.toolCalls?.map(tc => {
-                                  const labels: Record<string, string> = {
-                                    read_file: tc.running ? 'Reading' : 'Read',
-                                    write_file: tc.running ? 'Writing' : 'Wrote',
-                                    edit_file: tc.running ? 'Editing' : 'Edited',
-                                    run_command: tc.running ? 'Running' : 'Ran',
-                                    start_preview: tc.running ? 'Starting preview' : 'Started preview',
-                                  };
                                   const query = tc.name === 'run_command' ? searchActivity(tc.summary) : null;
-                                  const searching = query !== null;
-                                  const label = searching ? (tc.running ? 'Searching' : 'Searched') : tc.change ? 'Edited' : labels[tc.name] ?? tc.name.replaceAll('_', ' ');
-                                  const display = searching ? query : tc.change ? tc.change.path.split(/[\\/]/).pop() : tc.summary;
+                                  const { label, icon } = toolActivityLabel({ name: tc.name, running: tc.running, changed: Boolean(tc.change) }, query !== null);
+                                  const display = query ?? (tc.change ? tc.change.path.split(/[\\/]/).pop() : tc.summary);
+                                  const state = tc.running ? 'Running' : tc.ok ? 'Completed' : 'Failed';
+                                  const duration = formatToolDuration(tc.duration_ms);
                                   return (
-                                    <details className="kova-activity-item" key={tc.call_id}>
+                                    <details className="kova-activity-item" key={tc.call_id} data-state={state.toLowerCase()}>
                                       <summary>
-                                        <span aria-label={tc.running ? 'Running' : tc.ok ? 'Completed' : 'Failed'}>
-                                          {searching ? (
-                                            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><circle cx="6.5" cy="6.5" r="4.5" /><path d="m10 10 4 4" /></svg>
-                                          ) : tc.change ? (
-                                            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true"><path d="m3 10 7.5-7.5 3 3L6 13l-4 1z" /></svg>
-                                          ) : tc.running ? '◌' : tc.ok ? '✓' : '×'}
+                                        <Icon name={icon} size={15} strokeWidth={1.55} />
+                                        <span>{label}</span>
+                                        {display && display !== tc.name && <span title={tc.change?.path ?? display} className={tc.change ? 'kova-activity-file' : 'kova-activity-text'}>{display}</span>}
+                                        {tc.change && <><b className="change-added">+{tc.change.added}</b><b className="change-removed">−{tc.change.removed}</b></>}
+                                        {duration && <span className="kova-activity-duration">{duration}</span>}
+                                        <span className="kova-activity-state" role="img" aria-label={state} title={state}>
+                                          <Icon name={tc.running ? 'activity' : tc.ok ? 'check' : 'close'} size={15} />
                                         </span>
-                                        {' '}{label}{' '}{display && display !== tc.name && <span className={tc.change ? 'kova-activity-file' : 'kova-activity-text'}>{display}</span>}
-                                        {tc.change && <><b className="change-added"> +{tc.change.added}</b><b className="change-removed"> -{tc.change.removed}</b></>}
-                                        {typeof (tc as { duration_ms?: number }).duration_ms === 'number' && (
-                                          <span style={{ marginLeft: 8, opacity: 0.55, fontSize: 11 }}>
-                                            {formatToolDuration((tc as { duration_ms?: number }).duration_ms)}
-                                          </span>
-                                        )}
                                       </summary>
                                       {tc.change?.diff ? (() => {
                                         const parsedDiff = parseDiffLines(tc.change.diff, 80);
@@ -1690,9 +1710,9 @@ export default function KovaWorkRun({
                                               Copy output
                                             </button>
                                           </div>
-                                          <pre>{tc.output}</pre>
+                                          <pre tabIndex={0}>{tc.output}</pre>
                                         </div>
-                                      ) : null}
+                                      ) : <p className="kova-activity-note">No output recorded.</p>}
                                     </details>
                                   );
                                 })}
@@ -1707,7 +1727,7 @@ export default function KovaWorkRun({
                               const current = turn.toolCalls?.find(tc => tc.running);
                               const query = current?.name === 'run_command' ? searchActivity(current.summary) : null;
                               if (query) return `Searching ${query}`;
-                              return describeLiveActivity(turn.toolCalls, turn.thinking);
+                              return describeLiveActivity(turn.toolCalls);
                             })()}
                             label={turn.toolCalls && turn.toolCalls.length > 0
                               ? turn.toolCalls[turn.toolCalls.length - 1].name
@@ -1724,7 +1744,7 @@ export default function KovaWorkRun({
                             />
                             {turn.status !== 'running' && (() => {
                               const blocks = extractCodeBlocks(parsed.body);
-                              if (blocks.length === 0) return null;
+                              if (blocks.length < 2) return null;
                               return (
                                 <div style={{ marginTop: 6 }}>
                                   <button
@@ -1803,63 +1823,44 @@ export default function KovaWorkRun({
                             </div>
                           </div>
                         )}
-                        {turn.status !== 'running' && Boolean(turn.toolCalls?.some(tc => tc.change)) && (
-                          <details className="kova-file-changes">
-                            <summary>
-                              Edited {[...new Set(turn.toolCalls?.flatMap(tc => tc.change ? [tc.change.path] : []))].length} files
-                              <span>View changes</span>
+                        {turn.status !== 'running' && changedFileCount > 0 && (
+                          <div className="kova-file-changes">
+                            <details>
+                              <summary><Icon name="folder" size={15} /> Edited {changedFileCount} {changedFileCount === 1 ? 'file' : 'files'}</summary>
+                              {changes.map(change => (
+                                <details key={change.id} className="kova-activity-item kova-file-change">
+                                  <summary>
+                                    <Icon name="file-text" size={15} />
+                                    <span className="kova-activity-file" title={change.path}>{change.path}</span>
+                                    <b className="change-added">+{change.added}</b>
+                                    <b className="change-removed">−{change.removed}</b>
+                                  </summary>
+                                  {onOpenChanges && (
+                                    <button type="button" className="kova-run-link" title={`Review ${change.path}`}
+                                      onClick={() => onOpenChanges(change.path)}>Review file</button>
+                                  )}
+                                  {change.diff && <pre tabIndex={0}>{change.diff}</pre>}
+                                </details>
+                              ))}
+                            </details>
+                            <div className="kova-file-actions">
                               {available && !running && (
                                 undoTurnId === turn.id ? (
-                                  <span style={{ marginLeft: 10, display: 'inline-flex', gap: 6 }} onClick={e => e.preventDefault()}>
+                                  <>
                                     <button type="button" className="kova-run-link" disabled={undoBusy} onClick={() => void undoLatestCheckpoint()}>
                                       {undoBusy ? 'Reverting…' : 'Confirm undo'}
                                     </button>
-                                    <button type="button" className="kova-run-link" disabled={undoBusy} onClick={() => setUndoTurnId(null)}>
-                                      Cancel
-                                    </button>
-                                  </span>
+                                    <button type="button" className="kova-run-link" disabled={undoBusy} onClick={() => setUndoTurnId(null)}>Cancel</button>
+                                  </>
                                 ) : (
-                                  <button
-                                    type="button"
-                                    className="kova-run-link"
-                                    style={{ marginLeft: 10 }}
-                                    onClick={e => { e.preventDefault(); setUndoTurnId(turn.id); }}
-                                  >
-                                    Undo edits
-                                  </button>
+                                  <button type="button" className="kova-run-link" onClick={() => setUndoTurnId(turn.id)}>Undo edits</button>
                                 )
                               )}
                               {onOpenChanges && (
-                                <button
-                                  type="button"
-                                  className="kova-run-link"
-                                  style={{ marginLeft: 10 }}
-                                  onClick={e => { e.preventDefault(); onOpenChanges(); }}
-                                >
-                                  Open in Changes ›
-                                </button>
+                                <button type="button" className="kova-run-link kova-open-changes" onClick={() => onOpenChanges()}>Open in Changes</button>
                               )}
-                            </summary>
-                            {turn.toolCalls?.filter(tc => tc.change).map(tc => (
-                              <details key={tc.call_id} className="kova-activity-item">
-                                <summary>
-                                  {onOpenChanges ? (
-                                    <button
-                                      type="button"
-                                      className="kova-run-link"
-                                      style={{ fontWeight: 600 }}
-                                      title={`Open ${tc.change!.path} in Changes`}
-                                      onClick={e => { e.preventDefault(); e.stopPropagation(); onOpenChanges(tc.change!.path); }}
-                                    >
-                                      {tc.change!.path}
-                                    </button>
-                                  ) : tc.change!.path}{' '}
-                                  <b className="change-added">+{tc.change!.added}</b> <b className="change-removed">-{tc.change!.removed}</b>
-                                </summary>
-                                <pre>{tc.change!.diff}</pre>
-                              </details>
-                            ))}
-                          </details>
+                            </div>
+                          </div>
                         )}
                         {Boolean(turn.toolCalls?.some(tc => tc.change?.diff)) && (
                           <div className="kova-code-box-list" aria-label="Written code changes">

@@ -130,10 +130,10 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     id: 'appearance',
     group: 'app',
     label: 'Appearance',
-    description: 'Color theme, motion preference, and sidebar default state',
+    description: 'Color theme, motion preference, and thread history visibility',
     icon: 'laptop',
     resettable: true,
-    keywords: ['theme', 'dark', 'light', 'system', 'motion', 'reduced', 'sidebar', 'collapse'],
+    keywords: ['theme', 'dark', 'light', 'system', 'motion', 'reduced', 'thread', 'history', 'sidebar', 'collapse'],
   },
   {
     id: 'capabilities',

@@ -4,6 +4,11 @@ import TasksBackend from './TasksBackend';
 import type { ReportTask } from '../reportTasks';
 import './work.css';
 import './work-v1.css';
+import WorkspaceTaskList, { revealTaskDetails, TaskStatusMark } from './WorkspaceTaskList';
+import './workspace-tasks.css';
+import TaskAgentEntry from './TaskAgentEntry';
+import type { TaskAgentRequest } from '../taskAgentRequest';
+export type { TaskAgentRequest } from '../taskAgentRequest';
 import { Icon, type WorkIconName } from './work-icons';
 import {
   Avatar,
@@ -21,7 +26,12 @@ import elenaPhoto from '../assets/avatars/elena.png';
 import rafiPhoto from '../assets/avatars/rafi.png';
 
 export type Workspace = 'company' | 'personal';
-export type TasksScreenProps = { workspace: Workspace; workspaceId?: string | null; onPreviewTasksChange?: (tasks: ReportTask[]) => void };
+export type TasksScreenProps = {
+  workspace: Workspace;
+  workspaceId?: string | null;
+  onPreviewTasksChange?: (tasks: ReportTask[]) => void;
+  onOpenAgent?: (request: TaskAgentRequest) => void;
+};
 
 type Status = 'todo' | 'progress' | 'review' | 'done';
 type ProgressItem = { id: string; label: string; done: boolean };
@@ -53,18 +63,6 @@ const COLUMNS: { id: Status; label: string }[] = [
   { id: 'review', label: 'Needs review' },
   { id: 'done', label: 'Done' },
 ];
-
-const AREA_ICONS: Record<string, WorkIconName> = {
-  Engineering: 'code',
-  Product: 'cube',
-  Design: 'leaf',
-  Operations: 'gear',
-  Personal: 'user',
-  Home: 'home',
-  Health: 'check-circle',
-  Finance: 'wallet',
-  Learning: 'file-text',
-};
 
 const COMPANY_AREAS = ['Engineering', 'Product', 'Design', 'Operations'];
 const PERSONAL_AREAS = ['Personal', 'Home', 'Health', 'Finance', 'Learning'];
@@ -590,21 +588,19 @@ function TaskCreateDialog({
   );
 }
 
-function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
+function TasksDemo({ workspace, workspaceId = null, onPreviewTasksChange, onOpenAgent }: TasksScreenProps) {
   const isCompany = workspace === 'company';
   const areas = isCompany ? COMPANY_AREAS : PERSONAL_AREAS;
-  const areaHeading = isCompany ? 'DEPARTMENTS' : 'LISTS';
   const allAreasLabel = isCompany ? 'All departments' : 'All areas';
   const areaFieldLabel = isCompany ? 'Department' : 'Area';
-  const title = isCompany ? 'Company task board' : 'Personal task board';
-  const subtitle = isCompany ? 'Track assignments across departments' : 'Track your own private tasks and reminders';
+  const title = isCompany ? 'Workspace tasks' : 'Personal tasks';
 
   const [tasks, setTasks] = useState<Task[]>(() => makeTasks(workspace));
   useEffect(() => { onPreviewTasksChange?.(tasks); }, [tasks, onPreviewTasksChange]);
-  const [view, setView] = useState<'board' | 'list'>('board');
+  const [view, setView] = useState<'board' | 'list'>('list');
   const [filterArea, setFilterArea] = useState('all');
   const [filterAssignee, setFilterAssignee] = useState('all');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => defaultSelectedId(workspace));
   const [createDialog, setCreateDialog] = useState<{ open: boolean; status: Status }>({ open: false, status: 'todo' });
   const [runOpen, setRunOpen] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -614,8 +610,8 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
     setTasks(makeTasks(workspace));
     setFilterArea('all');
     setFilterAssignee('all');
-    setSelectedId(null);
-    setView('board');
+    setSelectedId(defaultSelectedId(workspace));
+    setView('list');
     setCreateDialog({ open: false, status: 'todo' });
     setRunOpen(false);
     setSyncing(false);
@@ -655,6 +651,7 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
 
   function selectTask(id: string) {
     setSelectedId(id);
+    revealTaskDetails();
   }
 
   function toggleProgress(taskId: string, itemId: string) {
@@ -779,6 +776,7 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
           icon: (column.id === 'done' ? 'check-circle' : 'flag') as WorkIconName,
           onSelect: () => moveTask(selected.id, column.id),
         })),
+        { label: 'View run (preview)', icon: 'play' as WorkIconName, onSelect: () => setRunOpen(true) },
         { label: 'Duplicate task (demo)', icon: 'file-text' as WorkIconName, onSelect: () => duplicateTask(selected.id) },
         { label: 'Refresh demo data', icon: 'activity' as WorkIconName, onSelect: simulateSync },
         { label: 'Reset demo data', icon: 'trash' as WorkIconName, onSelect: resetDemoData, danger: true },
@@ -786,68 +784,11 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
     : [];
 
   return (
-    <div className="ox-screen ox-v1 ox-tasks" data-workspace={workspace} data-has-detail={selected ? 'true' : undefined}>
-      <aside className="ox-tasks-side" aria-label={isCompany ? 'Company departments' : 'Personal lists'}>
-        <div className="ox-side-head">
-          <h1>Tasks</h1>
-          <p>Task filters</p>
-        </div>
-        <hr className="ox-rule" />
-        <h2 className="ox-side-label">{areaHeading}</h2>
-        <nav className="ox-side-nav" aria-label={isCompany ? 'Filter tasks by department' : 'Filter tasks by list'}>
-          <button
-            type="button"
-            className={`ox-side-item ${filterArea === 'all' && filterAssignee === 'all' ? 'is-active' : ''}`}
-            aria-pressed={filterArea === 'all' && filterAssignee === 'all'}
-            onClick={() => {
-              setFilterArea('all');
-              setFilterAssignee('all');
-            }}
-          >
-            <Icon name="layers" size={21} />
-            <span>{allAreasLabel}</span>
-          </button>
-          {areas.map((area) => (
-            <button
-              key={area}
-              type="button"
-              className={`ox-side-item ${filterArea === area && filterAssignee === 'all' ? 'is-active' : ''}`}
-              aria-pressed={filterArea === area && filterAssignee === 'all'}
-              onClick={() => {
-                setFilterArea(area);
-                setFilterAssignee('all');
-              }}
-            >
-              <Icon name={AREA_ICONS[area] ?? 'folder'} size={21} />
-              <span>{area}</span>
-            </button>
-          ))}
-        </nav>
-        <hr className="ox-rule" />
-        <button
-          type="button"
-          className={`ox-mine ${filterAssignee === myAssignmentsName ? 'is-active' : ''}`}
-          aria-pressed={filterAssignee === myAssignmentsName}
-          onClick={() => {
-            setFilterAssignee(filterAssignee === myAssignmentsName ? 'all' : myAssignmentsName);
-            setFilterArea('all');
-          }}
-        >
-          <Icon name="user" size={21} />
-          <span>{isCompany ? 'My assignments' : 'My tasks'}</span>
-        </button>
-        <p className="ox-side-note">
-          <DemoTag>Demo data</DemoTag>
-          Local only · nothing is sent
-        </p>
-      </aside>
-
+    <div className="ox-screen ox-v1 ox-tasks astra-tasks" data-workspace={workspace} data-has-detail={selected ? 'true' : undefined}>
       <main className="ox-tasks-main">
-        <header className="ox-page-head">
-          <div>
-            <h1>{title}</h1>
-            <p>{subtitle}</p>
-          </div>
+        <header className="astra-tasks-heading">
+          <h1>{filterArea === 'all' ? title : filterArea}</h1>
+          <DemoTag>Preview tasks</DemoTag>
         </header>
 
         <div className="ox-toolbar" role="group" aria-label="Task board controls">
@@ -897,10 +838,10 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
               <span className="ox-sr">Filter by assignee</span>
               <Icon name="users" size={19} />
               <select value={filterAssignee} onChange={(event) => setFilterAssignee(event.target.value)}>
-                <option value="all">Assignee: all</option>
+                <option value="all">All owners</option>
                 {assigneeOptions.map((name) => (
                   <option key={name} value={name}>
-                    {name}
+                    {name === myAssignmentsName ? `My assignments (${name})` : name}
                   </option>
                 ))}
               </select>
@@ -908,14 +849,6 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
             </label>
           </div>
 
-          <button
-            type="button"
-            className="ox-btn ox-btn--primary ox-new-task"
-            onClick={() => setCreateDialog({ open: true, status: 'todo' })}
-          >
-            <Icon name="plus" size={19} />
-            New task
-          </button>
         </div>
 
         {syncing && (
@@ -986,6 +919,7 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
                             type="button"
                             className="ox-card-button"
                             aria-pressed={isSelected}
+                            aria-controls="workspace-task-details"
                             onClick={() => selectTask(task.id)}
                           >
                             <span className="ox-card-title">{task.title}</span>
@@ -1013,66 +947,19 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
             })}
           </div>
         ) : (
-          <div className="ox-list-wrap">
-            <table className="ox-table">
-              <caption className="ox-sr">{title} in list view</caption>
-              <thead>
-                <tr>
-                  <th scope="col">Task</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Assignee</th>
-                  <th scope="col">{areaFieldLabel}</th>
-                  <th scope="col">Due</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((task) => {
-                  const isSelected = task.id === selectedId;
-                  const badge = actorBadge(task.assignee);
-                  return (
-                    <tr key={task.id} className={isSelected ? 'is-selected' : ''}>
-                      <td>
-                        <button
-                          type="button"
-                          className="ox-row-title"
-                          aria-pressed={isSelected}
-                          onClick={() => selectTask(task.id)}
-                        >
-                          <span>{task.title}</span>
-                          <small>{task.description}</small>
-                        </button>
-                      </td>
-                      <td>
-                        <span className={`ox-status-chip ox-status-chip--${task.status}`}>{statusLabel(task.status)}</span>
-                      </td>
-                      <td>
-                        <span className="ox-table-person">
-                          <Avatar actor={task.assignee} size={26} />
-                          <span>{task.assignee.name}</span>
-                          {badge && <span className="ox-badge">{badge}</span>}
-                        </span>
-                      </td>
-                      <td>
-                        <span className="ox-chip">{task.area}</span>
-                      </td>
-                      <td className={task.status === 'done' ? 'ox-done-date' : ''}>{task.due}</td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <WorkspaceTaskList tasks={filtered} title={title} selectedId={selectedId} onSelect={selectTask} />
         )}
+        <button type="button" className="astra-new-task" onClick={() => setCreateDialog({ open: true, status: 'todo' })}>
+          <Icon name="plus" size={19} /> New task
+        </button>
       </main>
 
-      <aside className="ox-tasks-detail" aria-label="Selected task details">
+      <aside id="workspace-task-details" tabIndex={-1} className="ox-tasks-detail" aria-label="Selected task details">
         {selected ? (
           <>
             <header className="ox-detail-head">
               <div>
-                <span className="ox-detail-kicker">TASK</span>
                 <h2>{selected.title}</h2>
-                <p>{selected.description}</p>
               </div>
               <div className="ox-detail-actions">
                 <MenuButton label={`Options for ${selected.title}`} items={detailMenuItems} align="right" />
@@ -1080,111 +967,120 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
                   type="button"
                   className="ox-detail-close"
                   aria-label="Close task details"
-                  onClick={() => setSelectedId(null)}
+                  onClick={event => {
+                    event.currentTarget.closest('.astra-tasks')?.querySelector<HTMLElement>(
+                      '.astra-task-list button[aria-pressed="true"], .ox-card-button[aria-pressed="true"]',
+                    )?.focus();
+                    setSelectedId(null);
+                  }}
                 >
                   <Icon name="close" size={14} />
                 </button>
               </div>
             </header>
-            <hr className="ox-rule" />
-            <dl className="ox-meta">
-              <div className="ox-meta-row">
-                <dt>
-                  <Icon name="users" size={19} />
-                  Assignee
-                </dt>
-                <dd>
-                  <Avatar actor={selected.assignee} size={30} />
-                  <span>{selected.assignee.name}</span>
-                  {actorBadge(selected.assignee) && <span className="ox-badge">{actorBadge(selected.assignee)}</span>}
-                </dd>
-              </div>
-              <div className="ox-meta-row">
-                <dt>
-                  <Icon name="users" size={19} />
-                  Supervisor
-                </dt>
-                <dd>
-                  <Avatar actor={selected.supervisor} size={30} />
-                  <span>{selected.supervisor.name}</span>
-                </dd>
-              </div>
-              <div className="ox-meta-row">
-                <dt>
-                  <Icon name="layers" size={19} />
-                  {areaFieldLabel}
-                </dt>
-                <dd>
-                  <span className="ox-chip">{selected.area}</span>
-                </dd>
-              </div>
-            </dl>
-            <hr className="ox-rule" />
+            <div className="astra-task-detail-body" tabIndex={0} role="region" aria-label="Task information">
+              <p className="astra-task-status"><TaskStatusMark status={selected.status} /> {statusLabel(selected.status)}</p>
+              {selected.description && <p className="astra-task-description">{selected.description}</p>}
+              <dl className="ox-meta">
+                <div className="ox-meta-row">
+                  <dt>
+                    <Icon name="users" size={19} />
+                    Owner
+                  </dt>
+                  <dd>
+                    <Avatar actor={selected.assignee} size={30} />
+                    <span>{selected.assignee.name}</span>
+                    {actorBadge(selected.assignee) && <span className="ox-badge">{actorBadge(selected.assignee)}</span>}
+                  </dd>
+                </div>
+                <div className="ox-meta-row">
+                  <dt>
+                    <Icon name="users" size={19} />
+                    Supervisor
+                  </dt>
+                  <dd>
+                    <Avatar actor={selected.supervisor} size={30} />
+                    <span>{selected.supervisor.name}</span>
+                  </dd>
+                </div>
+                <div className="ox-meta-row">
+                  <dt>
+                    <Icon name="layers" size={19} />
+                    {areaFieldLabel}
+                  </dt>
+                  <dd>
+                    <span className="ox-chip">{selected.area}</span>
+                  </dd>
+                </div>
+                <div className="ox-meta-row">
+                  <dt><Icon name="calendar" size={19} /> Due</dt>
+                  <dd>{selected.status === 'done' ? selected.completed ?? selected.due : selected.due.replace(/^Due /, '')}</dd>
+                </div>
+              </dl>
+              <hr className="ox-rule" />
 
-            <section className="ox-progress" aria-labelledby="ox-progress-heading">
-              <div className="ox-section-head">
-                <h3 id="ox-progress-heading">Progress</h3>
-                <span>
-                  {selected.progress.filter((item) => item.done).length} of {selected.progress.length} completed
-                </span>
-              </div>
-              {selected.progress.length ? (
-                <ul className="ox-checklist">
-                  {selected.progress.map((item) => (
-                    <li key={item.id}>
-                      <label className="ox-check">
-                        <input
-                          type="checkbox"
-                          checked={item.done}
-                          onChange={() => toggleProgress(selected.id, item.id)}
-                        />
-                        <span className="ox-check-box" aria-hidden="true">
-                          <Icon name="check" size={13} strokeWidth={2.6} />
-                        </span>
-                        <span>{item.label}</span>
-                      </label>
+              <section className="ox-progress" aria-labelledby="ox-progress-heading">
+                <div className="ox-section-head">
+                  <h3 id="ox-progress-heading">Subtasks</h3>
+                  <span>
+                    {selected.progress.filter((item) => item.done).length} of {selected.progress.length} completed
+                  </span>
+                </div>
+                {selected.progress.length ? (
+                  <ul className="ox-checklist">
+                    {selected.progress.map((item) => (
+                      <li key={item.id}>
+                        <label className="ox-check">
+                          <input
+                            type="checkbox"
+                            checked={item.done}
+                            onChange={() => toggleProgress(selected.id, item.id)}
+                          />
+                          <span className="ox-check-box" aria-hidden="true">
+                            <Icon name="check" size={13} strokeWidth={2.6} />
+                          </span>
+                          <span>{item.label}</span>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="ox-muted-note">No checklist items yet.</p>
+                )}
+              </section>
+
+              <hr className="ox-rule" />
+
+              <details className="ox-activity astra-task-activity">
+                <summary>Activity log</summary>
+                <ol className="ox-timeline">
+                  {selected.activity.map((item) => (
+                    <li key={item.id} className={`ox-timeline-item ox-timeline-item--${item.kind}`}>
+                      <span className="ox-timeline-dot" aria-hidden="true" />
+                      <div>
+                        <p className="ox-activity-title">
+                          {item.action ? (
+                            <>
+                              <strong>{item.actor}</strong> {item.action}
+                            </>
+                          ) : (
+                            <strong>{item.actor}</strong>
+                          )}
+                        </p>
+                        <p className="ox-activity-meta">
+                          {item.time}
+                          {item.detail ? ` · ${item.detail}` : ''}
+                        </p>
+                      </div>
                     </li>
                   ))}
-                </ul>
-              ) : (
-                <p className="ox-muted-note">No checklist items yet.</p>
-              )}
-            </section>
+                </ol>
+              </details>
+            </div>
 
-            <hr className="ox-rule" />
-
-            <section className="ox-activity" aria-labelledby="ox-activity-heading">
-              <div className="ox-section-head">
-                <h3 id="ox-activity-heading">Activity log</h3>
-              </div>
-              <ol className="ox-timeline">
-                {selected.activity.map((item) => (
-                  <li key={item.id} className={`ox-timeline-item ox-timeline-item--${item.kind}`}>
-                    <span className="ox-timeline-dot" aria-hidden="true" />
-                    <div>
-                      <p className="ox-activity-title">
-                        {item.action ? (
-                          <>
-                            <strong>{item.actor}</strong> {item.action}
-                          </>
-                        ) : (
-                          <strong>{item.actor}</strong>
-                        )}
-                      </p>
-                      <p className="ox-activity-meta">
-                        {item.time}
-                        {item.detail ? ` · ${item.detail}` : ''}
-                      </p>
-                    </div>
-                  </li>
-                ))}
-              </ol>
-            </section>
-
-            <button type="button" className="ox-run-btn" onClick={() => setRunOpen(true)}>
-              <Icon name="play" size={18} />
-              View run
-            </button>
+            {onOpenAgent && selected.assignee.kind !== 'human' && (
+              <TaskAgentEntry key={selected.id} workspace={workspace} workspaceId={workspaceId} task={selected} onOpenAgent={onOpenAgent} preview />
+            )}
           </>
         ) : (
           <div className="ox-detail-empty">
@@ -1258,6 +1154,6 @@ function TasksDemo({ workspace, onPreviewTasksChange }: TasksScreenProps) {
 
 export default function Tasks(props: TasksScreenProps) {
   return isTauri()
-    ? <TasksBackend workspace={props.workspace} workspaceId={props.workspaceId ?? null} />
+    ? <TasksBackend workspace={props.workspace} workspaceId={props.workspaceId ?? null} onOpenAgent={props.onOpenAgent} />
     : <TasksDemo {...props} />;
 }

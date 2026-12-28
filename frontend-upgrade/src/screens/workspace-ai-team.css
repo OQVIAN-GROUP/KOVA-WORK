@@ -1,0 +1,240 @@
+.app .ox-screen.ox-v1.astra-ai {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(10px, 1.1vw, 20px);
+  max-width: 1700px;
+  min-height: calc(100dvh - var(--topbar-height, 56px));
+  height: auto;
+  margin-inline: auto;
+  padding: clamp(14px, 2vw, 34px) clamp(16px, 3.45vw, 58px) clamp(14px, 1.85vw, 31px);
+  overflow: visible;
+}
+
+.astra-ai-header, .astra-ai-controls { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.astra-ai-header { flex-wrap: wrap; }
+.app .astra-ai .astra-ai-header h1 {
+  margin: 0;
+  font-size: clamp(22px, 1.9vw, 32px);
+  font-weight: 620;
+  letter-spacing: -.02em;
+}
+.astra-ai-controls { margin-inline-start: auto; }
+.app .astra-ai-controls .ox-dept-select { position: relative; min-height: 36px; margin: 0; }
+.app .astra-ai-controls .ox-dept-select select { padding-inline: 6px 30px; font-size: 13px; }
+.app .astra-ai-controls .ox-icon-btn { min-width: 36px; min-height: 36px; }
+.astra-ai-controls .ox-scope-pill { padding-inline: 10px; }
+
+.astra-ai-roster {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding-inline: clamp(6px, 1.6vw, 26px);
+  border: 1px solid var(--line);
+  border-radius: clamp(10px, 1.15vw, 18px);
+  background: var(--surface);
+}
+.app .astra-ai-roster .ox-team-list {
+  flex: 1;
+  flex-direction: row;
+  gap: clamp(4px, .85vw, 16px);
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.app .ox-screen.ox-v1.astra-ai .ox-agent-item {
+  position: relative;
+  flex: 1 0 clamp(125px, 11.5vw, 195px);
+  width: auto;
+  min-width: 0;
+  padding: clamp(8px, .9vw, 15px) clamp(6px, .9vw, 15px);
+  gap: clamp(8px, 1vw, 17px);
+  border: 0;
+  border-block-end: 2px solid transparent;
+  border-radius: 0;
+  box-shadow: none;
+  color: var(--text);
+}
+.app .ox-screen.ox-v1.astra-ai .ox-agent-item:focus-visible { outline-offset: -4px; }
+.app .ox-screen.ox-v1.astra-ai .ox-agent-item.is-active {
+  border-block-end-color: var(--accent);
+  background: transparent;
+}
+.app .ox-screen.ox-v1.astra-ai .ox-agent-item:hover { background: var(--hover); }
+.app .ox-screen.ox-v1.astra-ai .ox-agent-item-name strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: clamp(14px, 1.15vw, 19px);
+  font-weight: 625;
+}
+.app .ox-screen.ox-v1.astra-ai .ox-agent-item-role {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: clamp(11px, 1vw, 16px);
+}
+.astra-ai :is(.ox-agent-item, .ox-msg) :is(.ox-mark, .ox-team-glyph) {
+  width: clamp(32px, 3.1vw, 52px) !important;
+  height: clamp(32px, 3.1vw, 52px) !important;
+  border-radius: clamp(7px, .9vw, 15px);
+}
+.astra-ai .ox-team-glyph { background: var(--soft); }
+.astra-ai .ox-team-glyph svg { width: 57%; height: 57%; }
+[data-theme="dark"] .astra-ai :is(.ox-agent-item.is-active, .ox-msg--agent) > .ox-mark:not(.ox-mark--assistant) {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.app .ox-screen.ox-v1.astra-ai .ox-create-agent {
+  flex: none;
+  width: clamp(35px, 4.4vw, 71px);
+  min-height: 40px;
+  margin: 0;
+  border: 0;
+  border-inline-start: 1px solid var(--line);
+  border-radius: 0;
+  color: var(--text);
+}
+.app .ox-screen.ox-v1.astra-ai .ox-create-agent:hover { background: var(--hover); }
+
+.app .ox-screen.ox-v1.astra-ai .ox-ai-main {
+  position: relative;
+  display: flex;
+  flex: 1;
+  width: min(100%, 980px);
+  margin-inline: auto;
+  padding: 0;
+  overflow: visible;
+}
+.app .ox-screen.ox-v1.astra-ai .ox-agent-head {
+  position: absolute;
+  z-index: 1;
+  top: 3px;
+  inset-inline-end: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.astra-ai .ox-agent-head .ox-agent-head-actions { gap: 5px; }
+.astra-ai .ox-agent-head .ox-icon-btn { border: 0; }
+.app .ox-screen.ox-v1.astra-ai .ox-tabs {
+  min-height: 38px;
+  margin: 0;
+  padding: 0 118px 0 0;
+  overflow: visible;
+}
+.app .ox-screen.ox-v1.astra-ai .ox-tab { padding-inline: 9px; }
+.app .ox-screen.ox-v1.astra-ai .ox-tab-panel { padding-inline: 0; overflow: visible; }
+.app .ox-screen.ox-v1.astra-ai .ox-thread {
+  padding: clamp(12px, 1.45vw, 26px) clamp(1px, 4.35vw, 72px) 2px;
+  overflow: visible;
+}
+.app .ox-screen.ox-v1.astra-ai .ox-msg { align-items: start; gap: clamp(10px, 1.4vw, 24px); margin-bottom: clamp(12px, 1.35vw, 20px); }
+.app .ox-screen.ox-v1.astra-ai .ox-msg-by strong { font-size: clamp(14px, 1.18vw, 20px); font-weight: 620; }
+.app .ox-screen.ox-v1.astra-ai .ox-msg-text { font-size: clamp(14px, 1.25vw, 21px); line-height: 1.45; white-space: pre-wrap; }
+.astra-ai .ox-msg--user { justify-content: flex-end; }
+.astra-ai .ox-msg--user .ox-msg-body {
+  max-width: min(90%, 600px);
+  padding: clamp(8px, .9vw, 15px) clamp(12px, 1.45vw, 25px);
+  border: 1px solid var(--line);
+  border-radius: 15px;
+  background: var(--soft);
+}
+.astra-ai .ox-msg--user .ox-msg-by {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.app .ox-screen.ox-v1.astra-ai .ox-reply-block {
+  margin: 0 0 0 clamp(45px, 4.5vw, 76px);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.astra-delegation { list-style: none; padding: 0; margin: 0 0 0 12px; }
+.astra-delegation li {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(100px, .9fr) minmax(100px, 1.5fr) auto;
+  align-items: center;
+  gap: clamp(5px, 1vw, 16px);
+  min-height: clamp(34px, 3vw, 52px);
+  padding: 3px 0 3px clamp(20px, 2.7vw, 44px);
+  font-size: clamp(12px, 1.13vw, 19px);
+  overflow-wrap: anywhere;
+}
+.astra-delegation li::before,
+.astra-delegation li::after {
+  position: absolute;
+  top: 0;
+  left: 0;
+  content: '';
+  pointer-events: none;
+}
+.astra-delegation li::before { bottom: 0; border-inline-start: 1px solid var(--line-strong); }
+.astra-delegation li::after { top: 50%; width: clamp(14px, 1.65vw, 28px); border-block-end: 1px solid var(--line-strong); }
+.astra-delegation li:last-child::before { bottom: 50%; }
+.astra-delegation-agent { display: flex; align-items: center; gap: clamp(6px, 1vw, 17px); }
+.astra-delegation-agent svg {
+  flex: none;
+  width: clamp(26px, 2.8vw, 46px);
+  height: clamp(26px, 2.8vw, 46px);
+  padding: clamp(4px, .58vw, 10px);
+  border-radius: 9px;
+  background: var(--soft);
+}
+.astra-ai .ox-reply-actions { margin: 14px 0 0; }
+.app .ox-screen.ox-v1.astra-ai .ox-reply-actions .astra-open-tasks {
+  padding-inline: 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-decoration: underline;
+  text-underline-offset: .2em;
+}
+.app .ox-screen.ox-v1.astra-ai .ox-composer {
+  min-height: clamp(49px, 4.15vw, 70px);
+  margin: 9px 0 0;
+  padding: 7px clamp(8px, 1.15vw, 18px);
+  border-radius: 14px;
+  box-shadow: none;
+}
+.astra-ai .ox-composer-input input { font-size: clamp(14px, 1.15vw, 19px); }
+.astra-ai .ox-composer-send { width: clamp(38px, 4vw, 64px); height: clamp(36px, 3.2vw, 52px); }
+.astra-agent-history { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.astra-history-log { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--line); }
+.astra-agent-history .ox-timeline { margin-block: 14px; }
+.app .ox-screen.ox-v1.astra-ai .astra-agent-history .ox-form { display: flex; flex: none; align-items: end; margin-top: 9px; }
+.astra-agent-history .ox-field { flex: 1; min-width: 0; }
+.astra-agent-history .ox-form-actions { margin: 0; }
+.astra-ai .ox-settings-list { margin: 0; }
+
+@media (max-width: 620px) {
+  .app .ox-screen.ox-v1.astra-ai .ox-agent-head { position: static; align-self: end; }
+  .app .ox-screen.ox-v1.astra-ai .ox-tabs { flex-wrap: wrap; padding-inline-end: 0; }
+  .app .ox-screen.ox-v1.astra-ai .ox-reply-block { margin-inline-start: 9px; }
+  .astra-delegation { margin-inline-start: 2px; }
+  .astra-delegation li { grid-template-columns: minmax(70px, 1fr) minmax(65px, 1fr); }
+  .astra-delegation li > :last-child { justify-self: start; grid-column: 2; }
+  .astra-delegation-agent { align-self: start; }
+}
+
+@media (min-width: 850px) and (min-height: 530px) {
+  .app .ox-screen.ox-v1.astra-ai {
+    min-height: 0;
+    height: calc(100dvh - var(--topbar-height, 56px));
+  }
+  .astra-ai-header, .astra-ai-roster, .astra-ai .ox-tabs { flex: none; }
+  .app .ox-screen.ox-v1.astra-ai .ox-tab-panel { overflow-y: auto; }
+  .app .ox-screen.ox-v1.astra-ai .ox-tab-panel--conversation { overflow: hidden; }
+  .app .ox-screen.ox-v1.astra-ai .ox-thread { overflow-y: auto; overscroll-behavior: contain; }
+}

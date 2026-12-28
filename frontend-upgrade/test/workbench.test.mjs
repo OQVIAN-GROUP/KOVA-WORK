@@ -10,6 +10,8 @@ import {
   parentDirWithinRoot,
   relativePathLabel,
   stripAnsi,
+  resizeWorkbenchPreference,
+  workbenchAllowed,
 } from '../src/workbenchLogic.ts';
 
 test('WORKBENCH_TABS lists kits, browser, terminal, computer, files, changes', () => {
@@ -85,4 +87,16 @@ test('parentDirWithinRoot clamps navigation strictly inside root', () => {
   assert.equal(parentDirWithinRoot('/etc', '/repo'), null);
   assert.equal(relativePathLabel('/repo/src/ui', '/repo'), '/src/ui');
   assert.equal(relativePathLabel('/repo', '/repo'), '/');
+});
+
+test('disabled workbench tools cannot select a browser or review layout', () => {
+  const caps = { gitReview: false, files: true, browser: false };
+  assert.deepEqual(['changes', 'diff', 'browser', 'launcher', 'files'].filter(view => workbenchAllowed(view, caps)), ['launcher', 'files']);
+});
+
+test('the resize handle follows the pane edge on both sides and clamps its preference', () => {
+  assert.equal(resizeWorkbenchPreference(500, 24, true), 524);
+  assert.equal(resizeWorkbenchPreference(500, 24, false), 476);
+  assert.equal(resizeWorkbenchPreference(500, 500, false), 360);
+  assert.equal(resizeWorkbenchPreference(500, 500, true), 720);
 });
