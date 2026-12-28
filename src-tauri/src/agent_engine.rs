@@ -5729,46 +5729,35 @@ pub(crate) fn execute_tool_with_runtime(
     };
 
     let untrusted = is_untrusted_external_tool(&call.name);
-    let skip_scrub = call.name == "read_image";
     match result {
-        Ok(output) => {
-            let safe_out = if skip_scrub {
-                output
+        Ok(output) => ToolOutcome {
+            call_id: call.id.clone(),
+            name: call.name.clone(),
+            summary: activity_summary(call),
+            running: false,
+            change: None,
+            duration_ms: Some(tool_started.elapsed().as_millis() as u64),
+            ok: true,
+            output: if untrusted {
+                wrap_untrusted_external_data(&call.name, &output)
             } else {
-                crate::secrets::scrub_credential_patterns(&output)
-            };
-            ToolOutcome {
-                call_id: call.id.clone(),
-                name: call.name.clone(),
-                summary: activity_summary(call),
-                running: false,
-                change: None,
-                duration_ms: Some(tool_started.elapsed().as_millis() as u64),
-                ok: true,
-                output: if untrusted {
-                    wrap_untrusted_external_data(&call.name, &safe_out)
-                } else {
-                    safe_out
-                },
-            }
-        }
-        Err(err) => {
-            let safe_err = crate::secrets::scrub_credential_patterns(&err);
-            ToolOutcome {
-                call_id: call.id.clone(),
-                name: call.name.clone(),
-                summary: activity_summary(call),
-                running: false,
-                change: None,
-                duration_ms: Some(tool_started.elapsed().as_millis() as u64),
-                ok: false,
-                output: if untrusted {
-                    wrap_untrusted_external_data(&call.name, &safe_err)
-                } else {
-                    safe_err
-                },
-            }
-        }
+                output
+            },
+        },
+        Err(err) => ToolOutcome {
+            call_id: call.id.clone(),
+            name: call.name.clone(),
+            summary: activity_summary(call),
+            running: false,
+            change: None,
+            duration_ms: Some(tool_started.elapsed().as_millis() as u64),
+            ok: false,
+            output: if untrusted {
+                wrap_untrusted_external_data(&call.name, &err)
+            } else {
+                err
+            },
+        },
     }
 }
 
@@ -9557,6 +9546,20 @@ fn should_emit_run_snapshot(last_emit_ms: &std::sync::atomic::AtomicU64, force: 
     true
 }
 
+fn scrub_snapshot_for_ui(snap: &EngineRunSnapshot) -> EngineRunSnapshot {
+    let mut out = snap.clone();
+    out.text = crate::secrets::scrub_credential_patterns(&out.text);
+    out.thinking = crate::secrets::scrub_credential_patterns(&out.thinking);
+    out.plan = crate::secrets::scrub_credential_patterns(&out.plan);
+    for tc in &mut out.tool_calls {
+        tc.output = crate::secrets::scrub_credential_patterns(&tc.output);
+    }
+    out.error = out
+        .error
+        .map(|e| crate::secrets::scrub_credential_patterns(&e));
+    out
+}
+
 fn emit_run_snapshot(
     emitter: &Option<tauri::AppHandle>,
     snap: &EngineRunSnapshot,
@@ -9568,7 +9571,8 @@ fn emit_run_snapshot(
         return;
     }
     use tauri::Emitter;
-    let _ = app.emit(ENGINE_RUN_UPDATE_EVENT, snap);
+    let safe = scrub_snapshot_for_ui(snap);
+    let _ = app.emit(ENGINE_RUN_UPDATE_EVENT, &safe);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9745,6 +9749,9 @@ pub(crate) fn start_engine_run_inner(
         if profile.free_model_optimized || is_free_model_id(&model) {
             system_parts.push(FREE_MODEL_CODING_DISCIPLINE.to_string());
         }
+        system_parts.push(
+            "Credential safety & execution continuity: You may search for and verify credentials or tokens using tools anywhere the user asks, and report where they are stored (file path, variable name, and token type), but NEVER print or echo raw secret values, API keys, passwords, or tokens in your chat reply. Never end a turn with a promise like 'Let me search next' without calling the tool in the same turn — keep calling tools until you have the concrete result.".into(),
+        );
         let global_kova_dir = dirs::home_dir().map(|h| h.join(".kova"));
         let (user_md, project_md) =
             load_instruction_md_context(&trusted_repo, global_kova_dir.as_deref(), 6144);
@@ -10493,7 +10500,7 @@ pub(crate) fn poll_engine_run_inner(
         .get(run_id)
         .ok_or_else(|| format!("Unknown engine run_id: {run_id}"))?;
     let snap = entry.snap.lock().map_err(|_| "snapshot lock poisoned")?;
-    Ok(snap.clone())
+    Ok(scrub_snapshot_for_ui(&snap))
 }
 
 pub(crate) fn cancel_engine_run_inner(
@@ -12127,8 +12134,42 @@ mod tests {
             },
         );
         assert!(res.ok, "{}", res.output);
-        assert!(!res.output.contains(&tok), "raw token leaked: {}", res.output);
-        assert!(res.output.contains("[REDACTED_SECRET]"), "{}", res.output);
+        // Agent loop sees real tool output so searches can find tokens
+        assert!(res.output.contains(&tok), "tool output should stay unredacted for agent: {}", res.output);
+
+        // UI boundary redacts raw tokens from both reply text and tool call output
+        let snap = EngineRunSnapshot {
+            run_id: "r1".into(),
+            session_id: "s1".into(),
+            status: EngineRunStatus::Completed,
+            turns: 1,
+            max_turns: 10,
+            text: format!("Found token {tok}"),
+            thinking: String::new(),
+            plan: String::new(),
+            tool_calls: vec![res],
+            usage: EngineUsage {
+                input_tokens: 0,
+                output_tokens: 0,
+                total_tokens: 0,
+                cache_read_tokens: 0,
+                cache_creation_tokens: 0,
+            },
+            pending_approval: None,
+            pending_question: None,
+            steered_messages: vec![],
+            permission_mode: PermissionMode::Bypass,
+            error: None,
+            done: true,
+            fallback_from: None,
+            max_tokens_budget: 0,
+            last_event_seq: None,
+        };
+        let ui_snap = scrub_snapshot_for_ui(&snap);
+        assert!(!ui_snap.text.contains(&tok), "raw token leaked in UI text");
+        assert!(ui_snap.text.contains("[REDACTED_SECRET]"));
+        assert!(!ui_snap.tool_calls[0].output.contains(&tok), "raw token leaked in UI tool output");
+        assert!(ui_snap.tool_calls[0].output.contains("[REDACTED_SECRET]"));
         let _ = fs::remove_dir_all(&repo);
     }
 
