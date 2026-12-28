@@ -264,3 +264,212 @@ export function previewSyntaxLines(content: string, maxLines = CONTEXT_MAX_PREVI
   const limit = Math.max(1, Math.min(CONTEXT_MAX_PREVIEW_LINES, Math.floor(maxLines) || 1));
   return { lines: all.slice(0, limit), truncated: all.length > limit };
 }
+
+// ---------------------------------------------------------------------------
+// Repo Map, Symbol Search, Function Edges & Code Slice (`ox_repo_map`,
+// `ox_symbol_search`, `ox_function_edges`, `ox_read_slice`).
+// ---------------------------------------------------------------------------
+
+export type RepoMapResult = {
+  filesScanned: number;
+  bytes: number;
+  truncated: boolean;
+  cached: boolean;
+  map: string;
+};
+
+export type SymbolHit = {
+  file: string;
+  line: number;
+  signature: string;
+};
+
+export type FunctionEdge = {
+  caller: string;
+  callee: string;
+  file: string;
+  line: number;
+};
+
+export type SliceResult = {
+  path: string;
+  startLine: number;
+  endLine: number;
+  totalLines: number;
+  content: string;
+};
+
+export const CONTEXT_MAX_MAP_CHARS = 256 * 1024;
+export const CONTEXT_MAX_SYMBOL_HITS = 500;
+export const CONTEXT_MAX_FUNCTION_EDGES = 64;
+export const CONTEXT_MAX_SLICE_LINES = 5000;
+export const CONTEXT_MAX_SYMBOL_QUERY_CHARS = 1024;
+
+export const MALFORMED_REPO_MAP = 'The backend returned a malformed repository map.';
+export const MALFORMED_SYMBOLS = 'The backend returned malformed symbol search results.';
+export const MALFORMED_FUNCTION_EDGES = 'The backend returned malformed function edges.';
+export const MALFORMED_SLICE = 'The backend returned a malformed code slice.';
+
+export function parseRepoMap(value: unknown): RepoMapResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(MALFORMED_REPO_MAP);
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    !isNonNegativeInteger(record.filesScanned) ||
+    !isNonNegativeInteger(record.bytes) ||
+    typeof record.truncated !== 'boolean' ||
+    (record.cached !== undefined && typeof record.cached !== 'boolean') ||
+    typeof record.map !== 'string' ||
+    record.map.length > CONTEXT_MAX_MAP_CHARS ||
+    record.map.includes('\0')
+  ) {
+    throw new Error(MALFORMED_REPO_MAP);
+  }
+  return {
+    filesScanned: record.filesScanned,
+    bytes: record.bytes,
+    truncated: record.truncated,
+    cached: record.cached === true,
+    map: record.map,
+  };
+}
+
+export function parseSymbolHits(value: unknown): SymbolHit[] {
+  if (!Array.isArray(value) || value.length > CONTEXT_MAX_SYMBOL_HITS) {
+    throw new Error(MALFORMED_SYMBOLS);
+  }
+  return value.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error(MALFORMED_SYMBOLS);
+    }
+    const record = item as Record<string, unknown>;
+    if (
+      !isSafeRelativePath(record.file, CONTEXT_MAX_RELATED_PATH_CHARS) ||
+      !isNonNegativeInteger(record.line) ||
+      record.line < 1 ||
+      typeof record.signature !== 'string' ||
+      !record.signature.trim() ||
+      record.signature.length > 1000 ||
+      record.signature.includes('\0')
+    ) {
+      throw new Error(MALFORMED_SYMBOLS);
+    }
+    return { file: record.file, line: record.line, signature: record.signature.trim() };
+  });
+}
+
+export function parseFunctionEdges(value: unknown): FunctionEdge[] {
+  if (!Array.isArray(value) || value.length > CONTEXT_MAX_FUNCTION_EDGES) {
+    throw new Error(MALFORMED_FUNCTION_EDGES);
+  }
+  return value.map((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      throw new Error(MALFORMED_FUNCTION_EDGES);
+    }
+    const record = item as Record<string, unknown>;
+    if (
+      typeof record.caller !== 'string' ||
+      !record.caller.trim() ||
+      record.caller.length > 500 ||
+      record.caller.includes('\0') ||
+      typeof record.callee !== 'string' ||
+      !record.callee.trim() ||
+      record.callee.length > 500 ||
+      record.callee.includes('\0') ||
+      !isSafeRelativePath(record.file, CONTEXT_MAX_RELATED_PATH_CHARS) ||
+      !isNonNegativeInteger(record.line) ||
+      record.line < 1
+    ) {
+      throw new Error(MALFORMED_FUNCTION_EDGES);
+    }
+    return {
+      caller: record.caller.trim(),
+      callee: record.callee.trim(),
+      file: record.file,
+      line: record.line,
+    };
+  });
+}
+
+export function parseSlice(value: unknown): SliceResult {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error(MALFORMED_SLICE);
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    !isSafeRelativePath(record.path, CONTEXT_MAX_PATH_CHARS) ||
+    !isNonNegativeInteger(record.startLine) ||
+    !isNonNegativeInteger(record.endLine) ||
+    !isNonNegativeInteger(record.totalLines) ||
+    typeof record.content !== 'string' ||
+    record.content.length > CONTEXT_MAX_SYNTAX_CHARS ||
+    record.content.includes('\0')
+  ) {
+    throw new Error(MALFORMED_SLICE);
+  }
+  return {
+    path: record.path,
+    startLine: record.startLine,
+    endLine: record.endLine,
+    totalLines: record.totalLines,
+    content: record.content,
+  };
+}
+
+/** Validates the symbol search query before the IPC call. */
+export function validateSymbolQuery(raw: unknown): string {
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw new Error('Enter a symbol name to search for.');
+  }
+  const value = raw.trim();
+  if (value.length > CONTEXT_MAX_SYMBOL_QUERY_CHARS) {
+    throw new Error('Search query is too long.');
+  }
+  if (value.includes('\0')) {
+    throw new Error('Search query contains a NUL character.');
+  }
+  return value;
+}
+
+/**
+ * Computes the inclusive line window to request around a target line for the
+ * click-to-preview code slice. Clamps to valid line bounds when total is known.
+ */
+export function sliceWindowForLine(
+  line: number,
+  totalLines: number,
+  span = 20,
+): { startLine: number; endLine: number } {
+  const safeTotal = Number.isFinite(totalLines) && totalLines > 0 ? Math.floor(totalLines) : 0;
+  let center = Math.max(1, Math.floor(Number.isFinite(line) ? line : 1));
+  if (safeTotal > 0) center = Math.min(center, safeTotal);
+  const pad = Math.max(1, Math.floor(Number.isFinite(span) ? span : 20));
+  const startLine = Math.max(1, center - pad);
+  const endLine = safeTotal > 0 ? Math.min(safeTotal, center + pad) : center + pad;
+  return { startLine, endLine: Math.max(startLine, endLine) };
+}
+
+/** Split a Repo Map string into trimmed display lines. */
+export function repoMapLines(map: string): string[] {
+  return map.split(/\r?\n/).filter((line) => line.trim().length > 0);
+}
+
+/** Groups function call edges by caller for readable rendering. */
+export function groupFunctionEdges(edges: FunctionEdge[]): Array<{
+  caller: string;
+  callees: FunctionEdge[];
+}> {
+  const order: string[] = [];
+  const byCaller = new Map<string, FunctionEdge[]>();
+  for (const edge of edges) {
+    const list = byCaller.get(edge.caller);
+    if (list) {
+      list.push(edge);
+    } else {
+      byCaller.set(edge.caller, [edge]);
+      order.push(edge.caller);
+    }
+  }
+  return order.map((caller) => ({ caller, callees: byCaller.get(caller) ?? [] }));
+}
