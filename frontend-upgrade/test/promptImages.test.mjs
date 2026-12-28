@@ -44,6 +44,8 @@ test('HomeComposer passes pasted image data to PromptBar for thumbnail rendering
   assert.match(homeComposer, /images=\{Object\.fromEntries\(imagesRef\.current\)\}/);
   // detach clears the image map entry
   assert.match(homeComposer, /imagesRef\.current\.delete\(name\)/);
+  // adding an image bumps state so PromptBar receives the new image map immediately
+  assert.match(homeComposer, /setImagesRevision\(value => value \+ 1\)/);
 });
 
 test('KovaWorkRun renders attached image thumbnails inside sent user message bubbles', () => {
@@ -61,5 +63,7 @@ test('KovaWorkRun renders attached image thumbnails inside sent user message bub
 test('styles define image chip thumbnails and message bubble thumbs', () => {
   assert.match(promptBarCss, /\.prompt-bar__chip--image \{/);
   assert.match(promptBarCss, /\.prompt-bar__chip-thumb \{/);
+  // the remove button is a small corner badge instead of covering the thumbnail
+  assert.match(promptBarCss, /\.prompt-bar__chip--image \.prompt-bar__chip-x \{[\s\S]*?width: 13px;[\s\S]*?height: 13px;/);
   assert.match(kovaPromptCss, /\.kova-msg-thumb \{/);
 });
