@@ -1,4 +1,4 @@
-import { formatContextMeter, nextPermissionMode } from './engineRouting';
+import { formatContextMeter, modelContextWindow, nextPermissionMode } from './engineRouting';
 import { modelEfforts } from './lastModel';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -1059,8 +1059,9 @@ export default function HomeComposer({
         {!folderAbove && folderControl}
         {branchControl}
       </div>
-      {sessionUsage && sessionUsage.used > 0 && (() => {
-        const meter = formatContextMeter(sessionUsage.used, sessionUsage.max);
+      {sessionUsage && (() => {
+        const modelMax = modelContextWindow(selectedModelKey);
+        const meter = formatContextMeter(sessionUsage.used, modelMax);
         return (
           <span
             className={`kova-context-meter${meter.warn ? ' kova-context-meter--warn' : ''}`}

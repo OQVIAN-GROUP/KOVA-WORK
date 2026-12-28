@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { Icon } from './screens/work-icons';
 import { useVisibilityPoll } from './hooks/useVisibilityPoll';
+import { modelContextWindow } from './engineRouting';
 import { MiniPipIcon, PanelRightIcon } from './KovaWorkbench';
 import { formatCompactUsage, type WorkbenchWidthMode } from './workbenchLogic';
 import { TRUSTED_REPOS_CHANGED_EVENT } from './pickFolder';
@@ -325,9 +326,13 @@ export default function KovaStatusPanel({
   }, [available, loadLiveStatus]);
 
   const draftBytes = useMemo(() => utf8Bytes(draft), [draft]);
+  const modelCtx = useMemo(
+    () => modelContextWindow(runMode === 'cli' ? modelName : (engineModel || modelName), runMode === 'cli' ? cliProviderId : engineProvider),
+    [runMode, modelName, engineModel, cliProviderId, engineProvider],
+  );
   const ctxUsage = useMemo(
-    () => computeContextUsage(sessionUsage?.used ?? 0, sessionUsage?.max ?? 250_000, draftBytes),
-    [sessionUsage?.used, sessionUsage?.max, draftBytes],
+    () => computeContextUsage(sessionUsage?.used ?? 0, modelCtx, draftBytes),
+    [sessionUsage?.used, modelCtx, draftBytes],
   );
   const draftPct = ctxUsage.pct;
   const draftTone = ctxUsage.tone;
