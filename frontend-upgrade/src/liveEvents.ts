@@ -1,5 +1,8 @@
 export type HarnessEvent = {
   id: number;
+  seq?: number;
+  severity?: string; // info | warn | critical
+  source?: string;   // sse | relay | governor | budget | runner | harness
   kind: string;
   actor: string;
   ts: number;
@@ -45,7 +48,10 @@ export function isHarnessEvent(value: unknown, kind?: string): value is HarnessE
   if (!value || typeof value !== 'object') return false;
   const event = value as Record<string, unknown>;
   return Number.isSafeInteger(event.id) &&
+    (event.seq === undefined || Number.isSafeInteger(event.seq)) &&
     typeof event.kind === 'string' &&
+    (event.severity === undefined || typeof event.severity === 'string') &&
+    (event.source === undefined || typeof event.source === 'string') &&
     (kind === undefined || event.kind === kind) &&
     typeof event.actor === 'string' &&
     typeof event.ts === 'number' && Number.isFinite(event.ts) &&
@@ -72,6 +78,21 @@ export function mergeLiveEvents(
 
 export function filterLiveEvents(events: HarnessEvent[], kindFilter: string): HarnessEvent[] {
   return kindFilter === 'all' ? events : events.filter((event) => event.kind === kindFilter);
+}
+
+export type EventSeverityFilter = 'all' | 'error' | 'warn' | 'info';
+export type EventSourceFilter = 'all' | 'budget' | 'governor' | 'relay';
+
+/** Severity/source quick filter chips (#378). "error" matches the backend's "critical". */
+export function filterEventsBySeverityAndSource(
+  events: HarnessEvent[],
+  severityFilter: EventSeverityFilter,
+  sourceFilter: EventSourceFilter,
+): HarnessEvent[] {
+  return events
+    .filter((event) => severityFilter === 'all' ||
+      (severityFilter === 'error' ? event.severity === 'critical' : event.severity === severityFilter))
+    .filter((event) => sourceFilter === 'all' || event.source === sourceFilter);
 }
 
 export type LiveEventBuffer = {

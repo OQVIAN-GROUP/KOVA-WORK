@@ -675,6 +675,36 @@
   color: var(--ops-warning);
 }
 
+.ops-v1 .kova-ops-chip-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ops-v1 .kova-ops-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border: 1px solid var(--ops-line);
+  border-radius: var(--ops-pill);
+  background: var(--ops-surface);
+  color: var(--ops-muted);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ops-v1 .kova-ops-chip:hover {
+  border-color: var(--ops-line-soft);
+  color: var(--ops-text);
+}
+
+.ops-v1 .kova-ops-chip--selected {
+  border-color: var(--ops-accent);
+  background: var(--ops-soft);
+  color: var(--ops-accent);
+}
+
 .ops-v1 .ops-skeleton {
   display: block;
   border-radius: 6px;

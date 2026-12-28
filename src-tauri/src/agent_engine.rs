@@ -435,11 +435,7 @@ fn file_change(path: &str, before: &str, after: &str) -> Option<FileChange> {
         .chain(added.iter().map(|line| format!("+{line}")))
         .collect::<Vec<_>>()
         .join("\n");
-    let diff = if looks_like_raw_secret(&diff) {
-        "[redacted]".into()
-    } else {
-        cap_utf8(&diff, 128_000)
-    };
+    let diff = cap_utf8(&crate::secrets::scrub_credential_patterns(&diff), 128_000);
     Some(FileChange {
         path: path.into(),
         added: added.len(),
@@ -449,10 +445,7 @@ fn file_change(path: &str, before: &str, after: &str) -> Option<FileChange> {
 }
 
 fn activity_summary(call: &ToolCall) -> String {
-    let summary = summarize_tool_call(call);
-    if looks_like_raw_secret(&summary) {
-        return "[redacted]".into();
-    }
+    let summary = crate::secrets::scrub_credential_patterns(&summarize_tool_call(call));
     cap_utf8(&summary, 300)
 }
 
@@ -1649,6 +1642,7 @@ pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static st
              \n\
              # Tool usage policy\n\
              - Prefer dedicated tools (read_file, edit_file, multi_edit, search_text, glob_files) over shell commands; use run_command for builds, tests, git, and system tasks. Batch independent read-only calls in parallel.\n\
+             - For broad filesystem text searches, use rg (ripgrep) with exclusions (--glob '!node_modules' --glob '!target' --glob '!.cache') instead of slow recursive grep -r.\n\
              - If the user denies a tool call, do not retry the identical call — adjust your approach.\n\
              - Use todo_write for multi-step work, ask_user only when requirements are genuinely ambiguous, memory_recall/memory_save for durable context, load_skill when a listed skill matches, web_search/web_fetch for live info (compute local times from Current UTC time below), and start_preview for static web apps.\n\
              \n\
@@ -5250,7 +5244,10 @@ pub(crate) fn execute_tool_with_runtime(
             )
             .map_err(|e| {
                 if e.contains("Process timed out") {
-                    format!("Command '{bin}' timed out after 60s. For static sites use start_preview. For static npm projects run the build script and use start_preview on the output directory.")
+                    format!(
+                        "Command '{bin}' timed out after {}s. For static sites use start_preview. For static npm projects run the build script and use start_preview on the output directory.",
+                        CMD_TIMEOUT.as_secs()
+                    )
                 } else {
                     format!("Failed executing '{bin}': {e}")
                 }
@@ -8327,6 +8324,37 @@ struct LoopOptions<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn looks_like_unfinished_tool_promise(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 450 || trimmed.contains("```") || trimmed.ends_with('?') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const PROMISES: &[&str] = &[
+        "let me search",
+        "let me check",
+        "let me run",
+        "let me look",
+        "let me inspect",
+        "let me read",
+        "let me scan",
+        "let me do a",
+        "let me find",
+        "let me try",
+        "i'll search",
+        "i'll check",
+        "i'll run",
+        "i will search",
+        "i will check",
+        "i will run",
+        "now let me",
+        "let's search",
+        "let's check",
+        "let's run",
+    ];
+    PROMISES.iter().any(|p| lower.contains(p))
+}
+
 fn drain_steer_messages(
     protocol: ApiProtocol,
     steer_queue: Option<&Arc<Mutex<Vec<String>>>>,
@@ -8383,6 +8411,25 @@ fn drain_steer_messages(
     added
 }
 
+fn summarize_interrupted_progress(partial_text: &str, outcomes: &[ToolOutcome]) -> Option<String> {
+    let trimmed = partial_text.trim();
+    if trimmed.is_empty() && outcomes.is_empty() {
+        return None;
+    }
+    let mut lines = vec![
+        "[Interrupted mid-run. Progress already completed — resume from here without repeating these steps:]".to_string(),
+    ];
+    for tc in outcomes.iter().take(24) {
+        let status = if tc.ok { "ok" } else { "err" };
+        let preview = cap_utf8(tc.output.trim(), 240);
+        lines.push(format!("- {} ({}) [{}]: {}", tc.name, tc.summary, status, preview));
+    }
+    if !trimmed.is_empty() {
+        lines.push(format!("Partial reply:\n{}", cap_utf8(trimmed, 1200)));
+    }
+    Some(cap_utf8(&lines.join("\n"), 4000))
+}
+
 fn load_prior_conversation_messages(
     protocol: ApiProtocol,
     store: &AgentStoreState,
@@ -8432,10 +8479,29 @@ fn load_prior_conversation_messages(
             continue;
         };
         let text = val.get("text").and_then(Value::as_str).unwrap_or("").trim();
-        if text.is_empty() {
+        let fallback_tool_summary;
+        let effective_text = if text.is_empty() && ev.event_type == "assistant_message" {
+            let names: Vec<String> = val
+                .get("toolCalls")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|tc| tc.get("name").and_then(Value::as_str))
+                        .map(|s| s.to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if names.is_empty() {
+                continue;
+            }
+            fallback_tool_summary = format!("[Executed tools: {}]", names.join(", "));
+            fallback_tool_summary.as_str()
+        } else if text.is_empty() {
             continue;
-        }
-        let capped = cap_utf8(text, 64_000);
+        } else {
+            text
+        };
+        let capped = cap_utf8(effective_text, 64_000);
         match ev.event_type.as_str() {
             "user_prompt" => match protocol {
                 ApiProtocol::Gemini => {
@@ -8590,6 +8656,7 @@ where
     let mut outcomes: Vec<ToolOutcome> = Vec::new();
     let mut final_text = String::new();
     let mut total_in = 0u64;
+    let mut promise_nudges = 0usize;
     let mut total_out = 0u64;
     let mut total_cache_read = 0u64;
     let mut total_cache_creation = 0u64;
@@ -8872,6 +8939,44 @@ where
             {
                 continue;
             }
+            if turn < limit
+                && promise_nudges < 2
+                && looks_like_unfinished_tool_promise(&resp.text)
+            {
+                promise_nudges += 1;
+                let assistant_msg = match protocol {
+                    ApiProtocol::Anthropic => json!({
+                        "role": "assistant",
+                        "content": [{ "type": "text", "text": resp.text }]
+                    }),
+                    ApiProtocol::Gemini => json!({
+                        "role": "model",
+                        "parts": [{ "text": resp.text }]
+                    }),
+                    ApiProtocol::OpenAiCompat => json!({
+                        "role": "assistant",
+                        "content": resp.text
+                    }),
+                };
+                messages.push(assistant_msg);
+                let nudge = "You announced the next step without calling a tool. Invoke the tool now and finish the task.";
+                let nudge_msg = match protocol {
+                    ApiProtocol::Anthropic => json!({
+                        "role": "user",
+                        "content": [{ "type": "text", "text": nudge }]
+                    }),
+                    ApiProtocol::Gemini => json!({
+                        "role": "user",
+                        "parts": [{ "text": nudge }]
+                    }),
+                    ApiProtocol::OpenAiCompat => json!({
+                        "role": "user",
+                        "content": nudge
+                    }),
+                };
+                messages.push(nudge_msg);
+                continue;
+            }
             on_progress(turn, &final_text, &outcomes, total_in, total_out);
             if let Some(st) = store {
                 if let Ok(conn) = st.0.lock() {
@@ -9018,6 +9123,18 @@ where
                             last_event_seq =
                                 Some(last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)));
                             record_event_seq(opts.last_event_seq, ev.seq);
+                        }
+                        if let Some(summary) = summarize_interrupted_progress(&final_text, &outcomes) {
+                            if let Ok(ev) = append_event(
+                                &conn,
+                                session_id,
+                                "assistant_message",
+                                &json!({ "turn": turn, "text": summary, "interrupted": true }).to_string(),
+                            ) {
+                                last_event_seq =
+                                    Some(last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)));
+                                record_event_seq(opts.last_event_seq, ev.seq);
+                            }
                         }
                     }
                 }
@@ -10758,25 +10875,109 @@ pub(crate) fn compact_engine_session_inner(
         })
         .collect();
     let keep_events = keep_recent.clamp(1, 12).saturating_mul(2);
-    if msgs.len() <= keep_events {
+    if msgs.is_empty() {
         return Ok(json!({ "compacted": false, "summarizedEvents": 0 }));
     }
-    let split_idx = msgs.len() - keep_events;
+    let split_idx = if msgs.len() > keep_events {
+        msgs.len() - keep_events
+    } else {
+        // Explicit /compact on a short high-token session compacts all prior messages.
+        msgs.len()
+    };
     let cutoff_seq = msgs[split_idx - 1].seq;
-    let mut bullets = Vec::new();
-    for ev in &msgs[..split_idx] {
+    let mut goal = String::new();
+    let mut files_touched: Vec<String> = Vec::new();
+    let mut commands_run: Vec<String> = Vec::new();
+    let mut timeline: Vec<String> = Vec::new();
+    for ev in events
+        .iter()
+        .filter(|ev| ev.seq > prev_after_seq && ev.seq <= cutoff_seq)
+    {
         let Ok(val) = serde_json::from_str::<Value>(&ev.payload_json) else {
             continue;
         };
-        let text = val.get("text").and_then(Value::as_str).unwrap_or("").trim();
-        if text.is_empty() {
-            continue;
+        match ev.event_type.as_str() {
+            "user_prompt" => {
+                let text = val.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                if !text.is_empty() {
+                    if goal.is_empty() {
+                        goal = cap_utf8(&text.replace('\n', " "), 400);
+                    }
+                    timeline.push(format!("- User: {}", cap_utf8(&text.replace('\n', " "), 200)));
+                }
+            }
+            "assistant_message" => {
+                if let Some(tcs) = val.get("toolCalls").and_then(Value::as_array) {
+                    for tc in tcs {
+                        let name = tc.get("name").and_then(Value::as_str).unwrap_or("");
+                        let args = tc.get("args");
+                        if matches!(
+                            name,
+                            "edit_file" | "multi_edit" | "write_file" | "apply_patch" | "read_file"
+                        ) {
+                            if let Some(p) = args.and_then(|a| a.get("path")).and_then(Value::as_str) {
+                                let clean = p.trim();
+                                if !clean.is_empty()
+                                    && files_touched.len() < 30
+                                    && !files_touched.iter().any(|x| x == clean)
+                                {
+                                    files_touched.push(clean.to_string());
+                                }
+                            }
+                        } else if name == "run_command" {
+                            if let Some(cmd) =
+                                args.and_then(|a| a.get("command")).and_then(Value::as_str)
+                            {
+                                let clean = cap_utf8(&cmd.trim().replace('\n', " "), 120);
+                                if !clean.is_empty()
+                                    && commands_run.len() < 15
+                                    && !commands_run.iter().any(|x| x == &clean)
+                                {
+                                    commands_run.push(clean);
+                                }
+                            }
+                        }
+                    }
+                }
+                let text = val.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                if !text.is_empty() {
+                    timeline.push(format!(
+                        "- Assistant: {}",
+                        cap_utf8(&text.replace('\n', " "), 200)
+                    ));
+                }
+            }
+            _ => {}
         }
-        let role = if ev.event_type == "user_prompt" { "User" } else { "Assistant" };
-        let excerpt = cap_utf8(&text.replace('\n', " "), 160);
-        bullets.push(format!("- {role}: {excerpt}"));
     }
-    let summary = cap_utf8(&bullets.join("\n"), 3000);
+    let mut sections: Vec<String> = Vec::new();
+    if !goal.is_empty() {
+        sections.push(format!("## Goal\n{goal}"));
+    }
+    if !files_touched.is_empty() {
+        sections.push(format!(
+            "## Files Touched\n{}",
+            files_touched
+                .iter()
+                .map(|f| format!("- {f}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    if !commands_run.is_empty() {
+        sections.push(format!(
+            "## Commands & Checks\n{}",
+            commands_run
+                .iter()
+                .map(|c| format!("- {c}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    if !timeline.is_empty() {
+        sections.push(format!("## Conversation Timeline\n{}", timeline.join("\n")));
+    }
+    let summary = cap_utf8(&sections.join("\n\n"), 6000);
     append_event(
         &conn,
         session_id,
@@ -10788,10 +10989,13 @@ pub(crate) fn compact_engine_session_inner(
         })
         .to_string(),
     )?;
+    let estimated_tokens = (summary.len() / 4).max(1) as u64;
     Ok(json!({
         "compacted": true,
         "summarizedEvents": split_idx,
         "afterSeq": cutoff_seq,
+        "summary": summary,
+        "estimatedTokens": estimated_tokens,
     }))
 }
 
@@ -16413,5 +16617,87 @@ mod tests {
         assert!(FREE_MODEL_CODING_DISCIPLINE.contains("read_file"));
         assert!(FREE_MODEL_CODING_DISCIPLINE.contains("Auto-diagnostics"));
         assert!(FREE_MODEL_CODING_DISCIPLINE.contains("Verify"));
+    }
+
+    #[test]
+    fn unfinished_tool_promise_detector_catches_narration_and_ignores_final_answers() {
+        assert!(looks_like_unfinished_tool_promise(
+            "Let me search the whole filesystem for actual GitHub token patterns."
+        ));
+        assert!(looks_like_unfinished_tool_promise(
+            "Most of those hits are false positives. Let me do a more targeted search for ghp_."
+        ));
+        assert!(!looks_like_unfinished_tool_promise(
+            "Would you like me to search ~/.git-credentials?"
+        ));
+        assert!(!looks_like_unfinished_tool_promise(
+            "Done. Found the token in ~/.env."
+        ));
+        assert!(!looks_like_unfinished_tool_promise(
+            "Let me check:\n```rs\nfn main() {}\n```"
+        ));
+    }
+
+    #[test]
+    fn cancelled_progress_summary_preserves_completed_tools_for_resume() {
+        assert_eq!(summarize_interrupted_progress("", &[]), None);
+        let outcome = ToolOutcome {
+            call_id: "c1".into(),
+            name: "run_command".into(),
+            ok: true,
+            output: "found match in ~/.git-credentials".into(),
+            summary: "rg ghp_ ~".into(),
+            running: false,
+            change: None,
+            duration_ms: Some(42),
+        };
+        let summary = summarize_interrupted_progress("Checking next", &[outcome]).unwrap();
+        assert!(summary.contains("Interrupted mid-run"));
+        assert!(summary.contains("run_command (rg ghp_ ~) [ok]"));
+        assert!(summary.contains("found match in ~/.git-credentials"));
+        assert!(summary.contains("Checking next"));
+    }
+
+    #[test]
+    fn structured_compaction_preserves_goal_files_and_commands() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let sid = {
+            let conn = store.0.lock().unwrap();
+            let s = create_session(&conn, "company", "compact-test", "/repo", "openai", "model").unwrap();
+            append_event(&conn, &s.id, "user_prompt", &json!({"text": "Fix auth bug in login.rs"}).to_string()).unwrap();
+            append_event(
+                &conn,
+                &s.id,
+                "assistant_message",
+                &json!({
+                    "text": "Inspecting login.rs",
+                    "toolCalls": [
+                        {"id": "1", "name": "read_file", "args": {"path": "src/login.rs"}},
+                        {"id": "2", "name": "run_command", "args": {"command": "cargo test auth"}}
+                    ]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            for i in 0..4 {
+                append_event(&conn, &s.id, "user_prompt", &json!({"text": format!("follow-up {i}")}).to_string()).unwrap();
+                append_event(&conn, &s.id, "assistant_message", &json!({"text": format!("reply {i}")}).to_string()).unwrap();
+            }
+            s.id
+        };
+        let res = compact_engine_session_inner(&store, &sid, 2).unwrap();
+        assert_eq!(res["compacted"], true);
+        let conn = store.0.lock().unwrap();
+        let events = list_events(&conn, &sid).unwrap();
+        let comp = events.iter().rev().find(|e| e.event_type == "session_compacted").unwrap();
+        let payload: Value = serde_json::from_str(&comp.payload_json).unwrap();
+        let text = payload["text"].as_str().unwrap();
+        assert!(text.contains("## Goal"), "{text}");
+        assert!(text.contains("Fix auth bug in login.rs"), "{text}");
+        assert!(text.contains("## Files Touched"), "{text}");
+        assert!(text.contains("src/login.rs"), "{text}");
+        assert!(text.contains("## Commands & Checks"), "{text}");
+        assert!(text.contains("cargo test auth"), "{text}");
+        assert!(text.contains("## Conversation Timeline"), "{text}");
     }
 }

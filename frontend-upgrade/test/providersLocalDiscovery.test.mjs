@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   fetchLocalDiscoveredModels,
@@ -51,6 +52,15 @@ test('localProviderLabel maps known providers', () => {
   assert.strictEqual(localProviderLabel('ollama-local'), 'Ollama (Local)');
   assert.strictEqual(localProviderLabel('lmstudio-local'), 'LM Studio (Local)');
   assert.strictEqual(localProviderLabel('unknown'), 'unknown');
+});
+
+test('providers panel loads saved providers and local discovery on mount', () => {
+  const src = readFileSync(
+    new URL('../src/screens/settings/SettingsProvidersPanel.tsx', import.meta.url),
+    'utf8',
+  );
+  assert.match(src, /const loadLocalDiscovery = useCallback/);
+  assert.match(src, /if \(!available\) return;\s+void loadProviders\(\);\s+void loadLocalDiscovery\(\);/);
 });
 
 test('localDiscoveryStatus summarizes correctly', () => {
