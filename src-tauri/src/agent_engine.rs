@@ -1929,6 +1929,21 @@ fn is_allowed_web_content_type(content_type: &str) -> bool {
         || mime == "application/xhtml+xml"
 }
 
+fn extract_web_fetch_redirect(raw_with_meta: &str) -> Option<(u16, String)> {
+    const META_MARKER: &str = "\n__KOVA_META__:";
+    let idx = raw_with_meta.rfind(META_MARKER)?;
+    let meta = raw_with_meta[idx + META_MARKER.len()..].trim();
+    let mut parts = meta.splitn(3, '|');
+    let status = parts.next()?.trim().parse::<u16>().ok()?;
+    let _content_type = parts.next();
+    let redirect_url = parts.next()?.trim();
+    if matches!(status, 301 | 302 | 303 | 307 | 308) && !redirect_url.is_empty() {
+        Some((status, redirect_url.to_string()))
+    } else {
+        None
+    }
+}
+
 fn parse_and_validate_web_fetch_response(raw_with_meta: &str) -> Result<String, String> {
     const META_MARKER: &str = "\n__KOVA_META__:";
     let Some(idx) = raw_with_meta.rfind(META_MARKER) else {
@@ -1936,10 +1951,9 @@ fn parse_and_validate_web_fetch_response(raw_with_meta: &str) -> Result<String, 
     };
     let body = &raw_with_meta[..idx];
     let meta = raw_with_meta[idx + META_MARKER.len()..].trim();
-    let (code_str, content_type) = match meta.split_once('|') {
-        Some((c, ct)) => (c.trim(), ct.trim()),
-        None => (meta, ""),
-    };
+    let mut parts = meta.splitn(3, '|');
+    let code_str = parts.next().unwrap_or("").trim();
+    let content_type = parts.next().unwrap_or("").trim();
     let status = code_str.parse::<u16>().unwrap_or(0);
     if status != 200 {
         return Err(match status {
@@ -2122,7 +2136,7 @@ fn run_web_fetch(
     cancelled: &AtomicBool,
     active_child: &Arc<Mutex<Option<Child>>>,
 ) -> Result<String, String> {
-    let (url, host, port, pinned_ip) = resolve_public_web_target(raw_url)?;
+    let (url, host, _port, pinned_ip) = resolve_public_web_target(raw_url)?;
     let ip_formatted = match pinned_ip {
         std::net::IpAddr::V4(v4) => v4.to_string(),
         std::net::IpAddr::V6(v6) => format!("[{v6}]"),
@@ -2175,48 +2189,67 @@ fn run_web_fetch(
         }
         Ok(cap_utf8(&readable, MAX_TOOL_OUTPUT_BYTES))
     } else {
-        let resolve_entry = format!("{host}:{port}:{ip_formatted}");
-        let mut cmd = no_window(Command::new("curl"));
-        cmd.args([
-            "-sS",
-            "--proto",
-            "=http,https",
-            "--max-redirs",
-            "0",
-            "--connect-timeout",
-            "10",
-            "--speed-limit",
-            "1",
-            "--speed-time",
-            "20",
-            "--max-time",
-            "15",
-            "--max-filesize",
-            "2097152",
-            "--resolve",
-            &resolve_entry,
-            "-A",
-            "Mozilla/5.0 (compatible; KovaWork/1.0)",
-            "-w",
-            "\n__KOVA_META__:%{http_code}|%{content_type}",
-            "--",
-            &url,
-        ]);
-        let captured = run_command_captured_with_timeout(
-            &mut cmd,
-            WEB_FETCH_TIMEOUT,
-            MAX_WEB_FETCH_BYTES + 4096,
-            MAX_WEB_FETCH_BYTES + 65_536,
-            Some(cancelled),
-            Some(active_child),
-        )?;
-        if captured.status_code != Some(0) {
-            let stderr = String::from_utf8_lossy(&captured.stderr);
-            let code = captured.status_code.unwrap_or(-1);
-            return Err(friendly_web_error(code, stderr.trim()));
+        const MAX_WEB_FETCH_REDIRECTS: usize = 5;
+        let mut current_url = url;
+        for hop in 0..=MAX_WEB_FETCH_REDIRECTS {
+            let (hop_url, hop_host, hop_port, hop_ip) = resolve_public_web_target(&current_url)?;
+            let hop_ip_formatted = match hop_ip {
+                std::net::IpAddr::V4(v4) => v4.to_string(),
+                std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+            };
+            let resolve_entry = format!("{hop_host}:{hop_port}:{hop_ip_formatted}");
+            let mut cmd = no_window(Command::new("curl"));
+            cmd.args([
+                "-sS",
+                "--proto",
+                "=http,https",
+                "--max-redirs",
+                "0",
+                "--connect-timeout",
+                "10",
+                "--speed-limit",
+                "1",
+                "--speed-time",
+                "20",
+                "--max-time",
+                "15",
+                "--max-filesize",
+                "2097152",
+                "--resolve",
+                &resolve_entry,
+                "-A",
+                "Mozilla/5.0 (compatible; KovaWork/1.0)",
+                "-w",
+                "\n__KOVA_META__:%{http_code}|%{content_type}|%{redirect_url}",
+                "--",
+                &hop_url,
+            ]);
+            let captured = run_command_captured_with_timeout(
+                &mut cmd,
+                WEB_FETCH_TIMEOUT,
+                MAX_WEB_FETCH_BYTES + 4096,
+                MAX_WEB_FETCH_BYTES + 65_536,
+                Some(cancelled),
+                Some(active_child),
+            )?;
+            if captured.status_code != Some(0) {
+                let stderr = String::from_utf8_lossy(&captured.stderr);
+                let code = captured.status_code.unwrap_or(-1);
+                return Err(friendly_web_error(code, stderr.trim()));
+            }
+            let raw = String::from_utf8_lossy(&captured.stdout);
+            if let Some((status, next_url)) = extract_web_fetch_redirect(&raw) {
+                if hop == MAX_WEB_FETCH_REDIRECTS {
+                    return Err(format!(
+                        "Too many redirects (HTTP {status}; exceeded {MAX_WEB_FETCH_REDIRECTS} hops)."
+                    ));
+                }
+                current_url = next_url;
+                continue;
+            }
+            return parse_and_validate_web_fetch_response(&raw);
         }
-        let raw = String::from_utf8_lossy(&captured.stdout);
-        parse_and_validate_web_fetch_response(&raw)
+        Err("Too many redirects while fetching URL.".into())
     }
 }
 
@@ -13012,6 +13045,28 @@ mod tests {
         assert!(parse_and_validate_web_fetch_response(valid)
             .unwrap()
             .contains("Hello"));
+
+        let valid_3field =
+            "<html><body><h1>Hello</h1></body></html>\n__KOVA_META__:200|text/html; charset=utf-8|";
+        assert!(parse_and_validate_web_fetch_response(valid_3field)
+            .unwrap()
+            .contains("Hello"));
+
+        assert_eq!(
+            extract_web_fetch_redirect(
+                "\n__KOVA_META__:301|text/html|https://www.example.com/"
+            ),
+            Some((301, "https://www.example.com/".to_string()))
+        );
+        assert_eq!(
+            extract_web_fetch_redirect(
+                "\n__KOVA_META__:308|text/html|https://example.com/new"
+            ),
+            Some((308, "https://example.com/new".to_string()))
+        );
+        assert_eq!(extract_web_fetch_redirect("\n__KOVA_META__:302|text/html|"), None);
+        assert_eq!(extract_web_fetch_redirect("\n__KOVA_META__:200|text/html|"), None);
+        assert_eq!(extract_web_fetch_redirect("\n__KOVA_META__:404|text/html|"), None);
     }
 
     #[test]
