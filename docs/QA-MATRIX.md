@@ -546,3 +546,70 @@ $ powershell -File run-app-393.ps1   # backs up app data + ~/.kova; mock :48063;
     -> read_file 19999..20001 -> "[Showing lines 19999-20001 of 30001]" + QA393-DEEP-MARKER-7f3a9c2e-DEEP
   restore: restoreOK=true (920/53/7/7 files, no diffs; ~/.kova removed as it was absent before)
 ```
+
+## v0.9.7 (Hotfix) startup, Linux AppImage static & subscription CLI path (`#394`, 2026-12-29, @hsaif2208-a11y)
+
+Release under test: `v0.9.7` **KOVA AGENT v0.9.7 (Hotfix)**, published 2026-12-28T13:28:08Z. Tag object `456828c` peels to commit `617c150` ("feat(engine): default PermissionMode to Bypass for uninterrupted autonomous runs"). Assets downloaded with `gh release download v0.9.7`: `KOVA.AGENT_0.9.7_x64-setup.exe` 6,806,298 B SHA-256 `A533B357...` (matches release digest), `KOVA.AGENT_0.9.7_amd64.AppImage` 87,706,104 B SHA-256 `D54C6EF0...` (matches release digest). Windows 11 Home 10.0.26300 x64, non-elevated; **no Linux host/WSL/Docker** on this box.
+
+Evidence: `automations/evidence/issue394-v097-hotfix-cli-smoke.json`, screenshots `automations/evidence/issue394-v097-launch.png` and `automations/evidence/issue394-v097-after-cli.png`.
+
+| Area | Check | Windows | Linux `.AppImage` | Notes |
+| --- | --- | --- | --- | --- |
+| Release assets | Download, size, SHA-256 vs GitHub digest | **PASS** | **PASS (static)** | `.exe` 6,806,298 B sha256 `A533B357...A30D`; AppImage 87,706,104 B sha256 `D54C6EF0...4BDB` - both match the release digests. |
+| Tag config | `plugins.updater` present in v0.9.7 tag | **PASS (static)** | **PASS (static)** | `v0.9.7:src-tauri/tauri.conf.json` -> version `0.9.7`, `plugins.updater` present (keys `pubkey`, `endpoints`; pubkey empty), `Cargo.toml` 0.9.7. The `v0.9.6` tag has no `plugins.updater` key - the startup-panic fix commit is in the v0.9.7 tag inputs. |
+| Clean install | Silent `/S` install, files, version, registry, shortcuts | **PASS** | **BLOCKED** | Exit 0 -> `%LOCALAPPDATA%\KOVA AGENT`: `kova-agent.exe` 23,821,312 B (FileVersion/ProductVersion **0.9.7**, NotSigned, sha256 `FF34F146...`), `ox-ctx.exe` 1,291,264 B (0.9.7), `uninstall.exe` 81,020 B; uninstall entry `KOVA AGENT` DisplayVersion 0.9.7 (publisher oqvian); Desktop + Start-menu shortcuts. |
+| Clean launch / no `plugins.updater` panic | Fresh app data, window, CDP page, `app_info`, stability | **PASS** | **BLOCKED** | Window `KOVA WORK` + CDP page on `http://tauri.localhost/` ready in **2.86 s**; `app_info` = `KOVA AGENT 0.9.7 / rust-tauri-v2 / windows / x86_64`; prompt bar rendered; no panic/updater text in the DOM; process alive + responding after the CLI driver; 0 matching Application error events since launch; `WM_CLOSE` exit code 0, 0 leftover `kova-agent` processes. |
+| Uninstall + data restore | `/S` uninstall, cleanup, original data restored | **PASS** | **BLOCKED** | Uninstall exit 0; install dir, Desktop/Start-menu shortcuts and registry entry removed; original app data restored byte-for-byte (`restoreOK=true`; 920/53/7/7 files, 0 diffs; `~/.kova` absent before and after). |
+| Linux AppImage live launch | Run the AppImage on Linux | **N/A** | **BLOCKED** | Static only: ELF64 x86-64 ET_DYN, AppImage magic `AI\x02` (type 2) at offset 8, squashfs 4.0 **zstd** superblock at offset 944632 (531 inodes, block size 131072, 86,760,880 bytes used). Not executed - no Linux host; not marked PASS. |
+| Real subscription CLIs | `codex-sub` / `claude-sub` / `gemini-sub` / `opencode-sub` real turns incl. `npm install`, `curl`, asset downloads, real multi-turn context | **BLOCKED** | **BLOCKED** | None of `claude`, `codex`, `gemini`, `opencode` is installed on this host (Get-Command, npm globals, common install dirs checked) and no subscription logins exist. No real CLI turn or tool execution was possible; nothing is claimed as live CLI PASS. |
+| CLI provider layer (stub) | Installed v0.9.7 spawns each CLI with unrestricted flags, captures session, resumes on follow-up | **FAIL** | **BLOCKED** | Instrumented stub executables (`claude.exe`/`codex.exe`/`gemini.exe`/`opencode.exe` compiled from `stub.rs`; log argv, print each CLI's stream-JSON; not a real CLI) on PATH for the installed app. All 4 providers completed both turns and KOVA parsed reply text + usage, **but** the shipped binary omitted the unrestricted flags and partial resume (see F1 and table below). |
+
+### Subscription CLI argv observed from the installed v0.9.7 binary vs the v0.9.7 tag source
+
+| Provider | Expected from `v0.9.7` tag `agent_exec.rs` | Observed turn 1 / turn 2 in shipped binary | Flags | Resume |
+| --- | --- | --- | --- | --- |
+| `claude-sub` | `-p --output-format stream-json --verbose --dangerously-skip-permissions -- <prompt>`; follow-up adds `--resume <sid>` | `-p --output-format stream-json --verbose -- <prompt>` / `-p --resume stub-claude-sess-1 --output-format stream-json --verbose -- <prompt>` | **FAIL** (no `--dangerously-skip-permissions`) | PASS |
+| `codex-sub` | `exec --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check -- <prompt>`; follow-up `exec resume --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check -- <sid> <prompt>` | `exec --json --sandbox workspace-write --skip-git-repo-check -- <prompt>` / same `exec --json --sandbox workspace-write ...` with follow-up prompt (no resume) | **FAIL** (still sandboxed `workspace-write`) | **FAIL** (no `exec resume`) |
+| `gemini-sub` | `--output-format stream-json --yolo -p=<prompt>`; follow-up adds `--resume <sid>` | `--output-format stream-json -p=<prompt>` / `--resume stub-gemini-sess-1 --output-format stream-json -p=<prompt>` | **FAIL** (no `--yolo`) | PASS |
+| `opencode-sub` | `run --auto -- <prompt>`; follow-up `run --session <sid> --auto -- <prompt>` | `run -- <prompt>` / `run -- <prompt>` (no session captured, no `--session`) | **FAIL** (no `--auto`) | **FAIL** |
+
+### Findings (`#394`)
+
+| ID | Severity | Finding |
+| --- | --- | --- |
+| F1 | **High** | **The shipped v0.9.7 Windows binary does not match the v0.9.7 tag source.** Commits `09e1774` (codex network access + multi-turn `exec resume`), `771bd1c` (remove codex sandbox via `--dangerously-bypass-approvals-and-sandbox`) and `ac04e73` (auto-approve non-interactive claude/gemini/opencode runs + opencode session resume) are ancestors of the tag commit `617c150`, and `git show v0.9.7:src-tauri/src/agent_exec.rs` contains `--dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox --skip-git-repo-check` (codex resume), `--yolo`, `run --auto` and session resume. The installed v0.9.7 `kova-agent.exe` (sha256 `FF34F146...`, FileVersion 0.9.7) instead spawned the pre-fix argument set above (`--sandbox workspace-write`, no `--dangerously-skip-permissions`, no `--yolo`, plain `run`), so users on the v0.9.7 release still hit permission/sandbox stalls in `claude`/`codex`/`gemini`/`opencode` and lose context on codex/opencode follow-ups. Rebuild the release from tag `617c150` (or move the tag to the commit actually built) and re-run this smoke with the real CLIs installed/authenticated. `origin/main` `619dab1` contains the unrestricted flags + codex/opencode resume, but the v0.9.8 *release binary* was not re-verified here. |
+| F2 | Info | Version labels: `Cargo.toml` / `tauri.conf.json` 0.9.7, root `package.json` still 0.9.6, `frontend-upgrade/package.json` 0.1.0 (same as v0.9.6 smoke). |
+| F3 | Info | `plugins.updater.pubkey` is empty in v0.9.7. The plugin loads without the startup panic, but signed update verification cannot succeed until a real pubkey is configured (out of scope here). |
+| F4 | Info | `npm.ps1` is blocked by the host PowerShell ExecutionPolicy (`npm.cmd` works); not a KOVA defect. Real `npm install` / `curl` / asset-download tool calls inside the CLIs remain unverified because the CLIs are not installed/authenticated. |
+
+### Command log (Windows, v0.9.7 release, 2026-12-29)
+
+```text
+$ gh release download v0.9.7 --pattern "KOVA.AGENT_0.9.7_x64-setup.exe" --pattern "KOVA.AGENT_0.9.7_amd64.AppImage"
+KOVA.AGENT_0.9.7_x64-setup.exe    6806298 B  sha256 a533b357...a30d  (matches release digest)
+KOVA.AGENT_0.9.7_amd64.AppImage  87706104 B  sha256 d54c6ef0...4bdb  (matches release digest)
+tag v0.9.7 -> commit 617c150 | tauri.conf version 0.9.7, plugins.updater present (pubkey "", endpoints set)
+AppImage (static only): ELF64 x86-64 ET_DYN | AI\x02 at offset 8 | squashfs 4.0 zstd @944632, 531 inodes, 131072 block size
+
+$ KOVA.AGENT_0.9.7_x64-setup.exe /S -> exit 0
+  %LOCALAPPDATA%\KOVA AGENT: kova-agent.exe 23821312 B (0.9.7, NotSigned, sha256 FF34F146...), ox-ctx.exe 1291264 B, uninstall.exe 81020 B
+  registry: KOVA AGENT DisplayVersion 0.9.7 | Desktop + Start-menu shortcuts created
+
+$ kova-agent.exe (fresh app data; CDP :9368; stub claude/codex/gemini/opencode.exe first on PATH)
+  window "KOVA WORK" + http://tauri.localhost/ CDP ready in 2.86 s | app_info = KOVA AGENT 0.9.7 / rust-tauri-v2 / windows / x86_64
+  DOM panic/updater text: none | alive + responding after driver | Application error events: 0
+  agent_run_start(providerId, prompt, cliSession) x 2 turns each:
+    claude-sub   t1 argv: -p --output-format stream-json --verbose -- <prompt>                     (no --dangerously-skip-permissions)
+                 t2 argv: -p --resume stub-claude-sess-1 --output-format stream-json --verbose -- <prompt>
+    codex-sub    t1 argv: exec --json --sandbox workspace-write --skip-git-repo-check -- <prompt>  (no bypass flag, sandboxed)
+                 t2 argv: exec --json --sandbox workspace-write --skip-git-repo-check -- <prompt>  (no exec resume)
+    gemini-sub   t1 argv: --output-format stream-json -p=<prompt>                                   (no --yolo)
+                 t2 argv: --resume stub-gemini-sess-1 --output-format stream-json -p=<prompt>
+    opencode-sub t1 argv: run -- <prompt>                                                          (no --auto, no session captured)
+                 t2 argv: run -- <prompt>                                                          (no --session)
+  all 4 providers: both stub turns status completed, stub reply parsed, usage parsed (10/5, 11/6, 12/7, 13/8)
+  WM_CLOSE -> exit code 0 in 0.x s | leftover kova-agent processes = 0
+$ uninstall.exe /S -> exit 0; install dir/shortcuts/registry removed; original app data restored (restoreOK=true, 0 diffs)
+# Linux AppImage: not executed (no Linux host) - static checks only, live launch BLOCKED
+# Real claude/codex/gemini/opencode CLIs: not installed, no logins - real CLI turns BLOCKED
+```

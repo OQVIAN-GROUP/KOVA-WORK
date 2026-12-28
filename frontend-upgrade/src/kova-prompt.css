@@ -1775,3 +1775,43 @@
   .app[data-kova-layout="activity"] .kova-run-clock { left: -47px; width: 35px; font-size: 8px; }
   .kova-activity-duration { display: none; }
 }
+
+.kova-steps-toggle strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.kova-lang-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 5px;
+  height: 15px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  font: 700 9px/1 var(--font-mono);
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+/* VS Code Dark+ & Light+ syntax highlighting tokens for chat code blocks */
+.kova-tok-comment { color: #6a9955; font-style: italic; }
+.kova-tok-string { color: #ce9178; }
+.kova-tok-keyword { color: #569cd6; }
+.kova-tok-type { color: #4ec9b0; }
+.kova-tok-number { color: #b5cea8; }
+.kova-tok-func { color: #dcdcaa; }
+.kova-tok-prop { color: #9cdcfe; }
+
+:root[data-theme="light"] .kova-tok-comment { color: #008000; }
+:root[data-theme="light"] .kova-tok-string { color: #a31515; }
+:root[data-theme="light"] .kova-tok-keyword { color: #0000ff; }
+:root[data-theme="light"] .kova-tok-type { color: #267f99; }
+:root[data-theme="light"] .kova-tok-number { color: #098658; }
+:root[data-theme="light"] .kova-tok-func { color: #795e26; }
+:root[data-theme="light"] .kova-tok-prop { color: #0451a5; }
+
+.kova-activity-item summary > span:not(.kova-activity-text):not(.kova-activity-file) {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
