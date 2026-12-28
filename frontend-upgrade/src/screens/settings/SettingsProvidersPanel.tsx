@@ -124,7 +124,7 @@ const [modelsNotice, setModelsNotice] = useState('');
     setModelsError('');
     setModelsNotice('');
     try {
-      const result = await fetchProviderModels(invoke);
+      const result = await fetchProviderModels(invoke as (cmd: string, args?: unknown) => Promise<unknown>);
       setModels(result.models);
       if (result.error) setModelsError(result.error);
       if (result.notice) setModelsNotice(result.notice);
