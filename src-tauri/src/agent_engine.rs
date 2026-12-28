@@ -5217,10 +5217,16 @@ pub(crate) fn execute_tool_with_runtime(
                 let cid = call.id.clone();
                 Arc::new(move |s: &str| cb(&cid, s)) as crate::governor::OutputChunkCallback
             });
+            // Retain the full stdout/stderr (up to the kill limit) so a
+            // run_command output larger than the returned MAX_TOOL_OUTPUT_BYTES
+            // (512 KB) reaches the overflow branch below, which persists the
+            // full text to ~/.kova/tmp/tool-outputs/ for read_file. Retaining
+            // only MAX_SUBPROCESS_RETAIN_BYTES (128 KB) capped the stream first,
+            // so that branch could never run for run_command (Issue #393).
             let out = crate::governor::run_command_captured_with_stream(
                 &mut cmd,
                 CMD_TIMEOUT,
-                MAX_SUBPROCESS_RETAIN_BYTES,
+                MAX_SUBPROCESS_KILL_BYTES,
                 MAX_SUBPROCESS_KILL_BYTES,
                 Some(cancelled),
                 Some(active_child),
