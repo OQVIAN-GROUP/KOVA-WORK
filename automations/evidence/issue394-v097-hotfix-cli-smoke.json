@@ -1,0 +1,495 @@
+{
+  "issue": 394,
+  "title": "Verify v0.9.7 (Hotfix) Linux AppImage & Windows setup.exe startup, unrestricted CLIs & multi-turn resume",
+  "date": "2026-12-29",
+  "tester": "@hsaif2208-a11y",
+  "host": {
+    "os": "Windows 11 Home 10.0.26300 x64 (non-elevated user session)",
+    "linux": "NOT AVAILABLE - no Linux host/WSL/Docker on this QA box",
+    "appDataBefore": "real app data dirs (local-webview, local-data, roaming-data, ~/.kova-agent) existed and were backed up + removed for a clean first launch; ~/.kova absent; all restored byte-for-byte afterwards"
+  },
+  "release": {
+    "tag": "v0.9.7",
+    "name": "KOVA AGENT v0.9.7 (Hotfix)",
+    "publishedAt": "2026-12-28T13:28:08Z",
+    "tagCommit": "617c150d3c972d83af4a8eb8f084db0fcc651ea5",
+    "tagCommitSubject": "feat(engine): default PermissionMode to Bypass for uninterrupted autonomous runs",
+    "tagConfig": {
+      "tauriConfVersion": "0.9.7",
+      "cargoVersionLine": "version = \"0.9.7\"",
+      "packageJsonVersion": "0.9.6",
+      "frontendUpgradePackageJsonVersion": "0.1.0",
+      "hasPluginsUpdater": true,
+      "updaterKeys": [
+        "endpoints",
+        "pubkey"
+      ],
+      "updaterPubkeyEmpty": true,
+      "updaterEndpoints": [
+        "https://github.com/OQVIAN-GROUP/KOVA-WORK/releases/latest/download/latest.json"
+      ],
+      "v096HadPluginsUpdater": false,
+      "tagSourceHasUnrestrictedCliFlags": true
+    },
+    "assets": {
+      "setupExe": {
+        "name": "KOVA.AGENT_0.9.7_x64-setup.exe",
+        "size": 6806298,
+        "sha256": "A533B357D9C883D9026DA31D05E77814EB12BBEA5FD7722FDF65458EA392A30D",
+        "releaseDigest": "sha256:a533b357d9c883d9026da31d05e77814eb12bbea5fd7722fdf65458ea392a30d",
+        "digestMatches": true
+      },
+      "appImage": {
+        "name": "KOVA.AGENT_0.9.7_amd64.AppImage",
+        "size": 87706104,
+        "sha256": "D54C6EF0795E8D0E6C6A059592F844F1C0DAF05BB3041F26E47A4B1F28904BDB",
+        "releaseDigest": "sha256:d54c6ef0795e8d0e6c6a059592f844f1c0daf05bb3041f26e47a4b1f28904bdb",
+        "digestMatches": true
+      }
+    }
+  },
+  "windows": {
+    "install": {
+      "setupExitCode": 0,
+      "installDirExists": true,
+      "files": [
+        {
+          "name": "kova-agent.exe",
+          "size": 23821312,
+          "fileVersion": "0.9.7",
+          "productVersion": "0.9.7",
+          "fileDescription": "KOVA AGENT",
+          "productName": "KOVA AGENT",
+          "sha256": "FF34F14648C1F6663AF4DF777C512CF00F87E9C99BFC6CD34E2869C5BF362C28",
+          "signature": "NotSigned"
+        },
+        {
+          "name": "ox-ctx.exe",
+          "size": 1291264,
+          "fileVersion": "0.9.7",
+          "productVersion": "0.9.7",
+          "fileDescription": "KOVA AGENT",
+          "productName": "KOVA AGENT",
+          "sha256": "97377DEF8C8746FEC0966E90EE93567DE68DAFDFBB7EA27E929F08FC8B27344C",
+          "signature": "NotSigned"
+        },
+        {
+          "name": "uninstall.exe",
+          "size": 81020,
+          "fileVersion": "0.9.7",
+          "productVersion": "0.9.7",
+          "fileDescription": "KOVA AGENT",
+          "productName": "KOVA AGENT",
+          "sha256": "8CD79E13673E7A35CC7CE2C70371D7F03152C008B4ED7F624C270AE618517EA3",
+          "signature": "NotSigned"
+        }
+      ],
+      "registryEntries": [
+        {
+          "displayName": "KOVA AGENT",
+          "displayVersion": "0.9.7",
+          "installLocation": "\"C:\\Users\\User\\AppData\\Local\\KOVA AGENT\"",
+          "uninstallString": "\"C:\\Users\\User\\AppData\\Local\\KOVA AGENT\\uninstall.exe\"",
+          "publisher": "oqvian"
+        }
+      ],
+      "shortcuts": [
+        "C:\\Users\\User\\OneDrive\\Desktop\\KOVA AGENT.lnk",
+        "C:\\Users\\User\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\KOVA AGENT.lnk"
+      ]
+    },
+    "launch": {
+      "windowFound": true,
+      "windowTitle": "KOVA WORK",
+      "cdpReady": true,
+      "cdpReadyAfterMs": 2858,
+      "url": "http://tauri.localhost/",
+      "documentTitle": "KOVA WORK",
+      "appInfo": {
+        "name": "KOVA AGENT",
+        "version": "0.9.7",
+        "runtime": "rust-tauri-v2",
+        "os": "windows",
+        "arch": "x86_64"
+      },
+      "promptBarPresent": true,
+      "bodyHasPanic": false,
+      "screenshot": "automations/evidence/issue394-v097-launch.png",
+      "finalUiAfterCli": {
+        "title": "KOVA WORK",
+        "appInfo": {
+          "name": "KOVA AGENT",
+          "version": "0.9.7",
+          "runtime": "rust-tauri-v2",
+          "os": "windows",
+          "arch": "x86_64"
+        },
+        "bodyHasPanic": false,
+        "screenshot": "automations/evidence/issue394-v097-after-cli.png"
+      }
+    },
+    "stabilityAndClose": {
+      "aliveAfterCliDriver": true,
+      "responding": true,
+      "leftoverKovaAgentProcs": 0,
+      "applicationErrorEventsMatchingAppSinceLaunch": 0,
+      "closeMethod": "WM_CLOSE (CloseMainWindow)",
+      "gracefulExit": true,
+      "exitCode": 0
+    },
+    "uninstall": {
+      "uninstallExitCode": 0,
+      "installDirExistsAfter": false,
+      "registryEntriesAfter": [],
+      "shortcutsAfter": []
+    },
+    "restoreOK": true,
+    "restoreDetail": {
+      "local-webview": {
+        "backupCount": 920,
+        "realCount": 920,
+        "diffs": []
+      },
+      "local-data": {
+        "backupCount": 53,
+        "realCount": 53,
+        "diffs": []
+      },
+      "roaming-data": {
+        "backupCount": 7,
+        "realCount": 7,
+        "diffs": []
+      },
+      "user-kova-agent": {
+        "backupCount": 7,
+        "realCount": 7,
+        "diffs": []
+      },
+      "home-kova": "not-present-before; exists now=False"
+    },
+    "startupNoUpdaterPanic": {
+      "verdict": "PASS",
+      "evidence": [
+        "v0.9.7 tag tauri.conf.json has plugins.updater (v0.9.6 tag did not), pubkey empty, endpoints present",
+        "silent install /S exit 0 -> %LOCALAPPDATA%\\KOVA AGENT with kova-agent.exe 23,821,312 B FileVersion/ProductVersion 0.9.7 (NotSigned), ox-ctx.exe 1,291,264 B, uninstall.exe 81,020 B; uninstall registry entry DisplayVersion 0.9.7; desktop + Start-menu shortcuts",
+        "clean first launch (fresh app data): window 'KOVA WORK' appeared and CDP page on http://tauri.localhost/ was ready in 2.86 s; app_info = KOVA AGENT 0.9.7 / rust-tauri-v2 / windows / x86_64",
+        "no panic/updater text in the rendered DOM; process alive + responding after the CLI driver; 0 matching Application error events; WM_CLOSE exit code 0; 0 leftover kova-agent processes",
+        "uninstall.exe /S exit 0: install dir, shortcuts and registry entry removed; original app data restored byte-for-byte (restoreOK=true)"
+      ]
+    }
+  },
+  "linuxAppImage": {
+    "verdict": "BLOCKED (live launch not run - no Linux host/WSL/Docker on this QA box); static checks only",
+    "static": {
+      "name": "KOVA.AGENT_0.9.7_amd64.AppImage",
+      "size": 87706104,
+      "sha256": "d54c6ef0795e8d0e6c6a059592f844f1c0daf05bb3041f26e47a4b1f28904bdb",
+      "elf_magic": "7f454c46",
+      "elf_class": "ELF64",
+      "elf_data": "little-endian",
+      "e_type": 3,
+      "e_machine": 62,
+      "appimage_magic_hex_at_8": "414902",
+      "appimage_type": 73,
+      "squashfs_offset": 944632,
+      "squashfs_major": 4,
+      "squashfs_minor": 0,
+      "inode_count": 531,
+      "block_size": 131072,
+      "compression_id": 6,
+      "compression": "zstd",
+      "bytes_used": 86760880,
+      "image_bytes_after_offset": 86761472
+    },
+    "staticNotes": "ELF64 x86-64 ET_DYN, AppImage magic AI\\x02 (type 2) at offset 8, squashfs 4.0 zstd superblock at offset 944632 (531 inodes, block size 131072, 86,760,880 bytes used, 87,706,104 bytes total). SHA-256 matches the GitHub release digest. The v0.9.7 tag config carries plugins.updater, so the startup-panic fix input is present, but this does not substitute for a live Linux launch."
+  },
+  "cliProviders": {
+    "realCliRuntime": {
+      "verdict": "BLOCKED",
+      "reason": "None of the four subscription CLIs (claude, codex, gemini, opencode) are installed on this host (Get-Command, npm globals and common install dirs checked) and no subscription logins exist, so real CLI turns - including real npm install / curl / asset-download tool calls and real model context retention - could NOT be run.",
+      "installedCheck": {
+        "claude": "NOT FOUND",
+        "codex": "NOT FOUND",
+        "gemini": "NOT FOUND",
+        "opencode": "NOT FOUND",
+        "node": "v24.20.0",
+        "npm": "present (npm.ps1 blocked by PowerShell ExecutionPolicy; npm.cmd works)"
+      }
+    },
+    "kovaProviderLayer": {
+      "method": "Instrumented stub executables named claude.exe, codex.exe, gemini.exe, opencode.exe (compiled from stubs/stub.rs) placed first on PATH for the installed v0.9.7 app. The stub only logs argv/cwd and prints each CLI's stream-JSON format; it is NOT a real CLI and does not execute tools or call a model.",
+      "checks": {
+        "claude-sub": {
+          "expectedFromV097TagSource": {
+            "turn1Flags": [
+              "-p",
+              "--output-format",
+              "stream-json",
+              "--verbose",
+              "--dangerously-skip-permissions"
+            ],
+            "resume": "--resume <cliSession>",
+            "resumeAddedIn": "preexisting"
+          },
+          "releasedBinaryObserved": {
+            "argvTurn1": [
+              "-p",
+              "--output-format",
+              "stream-json",
+              "--verbose",
+              "--",
+              "QA394 turn1 claude-sub: remember QA394-TOKEN-claude-sub for the follow-up turn."
+            ],
+            "argvTurn2": [
+              "-p",
+              "--resume",
+              "stub-claude-sess-1",
+              "--output-format",
+              "stream-json",
+              "--verbose",
+              "--",
+              "QA394 FOLLOWUP-TURN claude-sub: repeat the token from turn 1."
+            ],
+            "sessionCapturedFromTurn1": "stub-claude-sess-1",
+            "cwd": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue394\\scratch-repo"
+          },
+          "streamParsing": {
+            "turn1Done": true,
+            "turn1Status": "completed",
+            "turn1ExitCode": 0,
+            "turn1Error": null,
+            "turn1Text": "STUB[claude] first :: QA394 turn1 claude-sub: remember QA394-TOKEN-claude-sub for the follow-up turn.",
+            "turn1Usage": {
+              "inputTokens": 10,
+              "outputTokens": 5,
+              "totalTokens": 15,
+              "costUsd": null
+            },
+            "turn2Done": true,
+            "turn2Status": "completed",
+            "turn2ExitCode": 0,
+            "turn2Error": null,
+            "turn2Text": "STUB[claude] followup :: QA394 FOLLOWUP-TURN claude-sub: repeat the token from turn 1."
+          },
+          "unrestrictedFlagsPresent": false,
+          "resumeContextPassedOnFollowUp": true,
+          "followUpPromptDelivered": true,
+          "verdict": "FAIL"
+        },
+        "codex-sub": {
+          "expectedFromV097TagSource": {
+            "turn1Flags": [
+              "exec",
+              "--json",
+              "--dangerously-bypass-approvals-and-sandbox",
+              "--skip-git-repo-check"
+            ],
+            "resume": "exec resume --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check -- <cliSession> <prompt>",
+            "resumeAddedIn": "09e1774"
+          },
+          "releasedBinaryObserved": {
+            "argvTurn1": [
+              "exec",
+              "--json",
+              "--sandbox",
+              "workspace-write",
+              "--skip-git-repo-check",
+              "--",
+              "QA394 turn1 codex-sub: remember QA394-TOKEN-codex-sub for the follow-up turn."
+            ],
+            "argvTurn2": [
+              "exec",
+              "--json",
+              "--sandbox",
+              "workspace-write",
+              "--skip-git-repo-check",
+              "--",
+              "QA394 FOLLOWUP-TURN codex-sub: repeat the token from turn 1."
+            ],
+            "sessionCapturedFromTurn1": "stub-codex-thread-1",
+            "cwd": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue394\\scratch-repo"
+          },
+          "streamParsing": {
+            "turn1Done": true,
+            "turn1Status": "completed",
+            "turn1ExitCode": 0,
+            "turn1Error": null,
+            "turn1Text": "STUB[codex] first :: QA394 turn1 codex-sub: remember QA394-TOKEN-codex-sub for the follow-up turn.",
+            "turn1Usage": {
+              "inputTokens": 11,
+              "outputTokens": 6,
+              "totalTokens": 17,
+              "costUsd": null
+            },
+            "turn2Done": true,
+            "turn2Status": "completed",
+            "turn2ExitCode": 0,
+            "turn2Error": null,
+            "turn2Text": "STUB[codex] followup :: QA394 FOLLOWUP-TURN codex-sub: repeat the token from turn 1."
+          },
+          "unrestrictedFlagsPresent": false,
+          "resumeContextPassedOnFollowUp": false,
+          "followUpPromptDelivered": true,
+          "verdict": "FAIL"
+        },
+        "gemini-sub": {
+          "expectedFromV097TagSource": {
+            "turn1Flags": [
+              "--output-format",
+              "stream-json",
+              "--yolo"
+            ],
+            "resume": "--resume <cliSession>",
+            "resumeAddedIn": "preexisting"
+          },
+          "releasedBinaryObserved": {
+            "argvTurn1": [
+              "--output-format",
+              "stream-json",
+              "-p=QA394 turn1 gemini-sub: remember QA394-TOKEN-gemini-sub for the follow-up turn."
+            ],
+            "argvTurn2": [
+              "--resume",
+              "stub-gemini-sess-1",
+              "--output-format",
+              "stream-json",
+              "-p=QA394 FOLLOWUP-TURN gemini-sub: repeat the token from turn 1."
+            ],
+            "sessionCapturedFromTurn1": "stub-gemini-sess-1",
+            "cwd": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue394\\scratch-repo"
+          },
+          "streamParsing": {
+            "turn1Done": true,
+            "turn1Status": "completed",
+            "turn1ExitCode": 0,
+            "turn1Error": null,
+            "turn1Text": "STUB[gemini] first :: QA394 turn1 gemini-sub: remember QA394-TOKEN-gemini-sub for the follow-up turn.",
+            "turn1Usage": {
+              "inputTokens": 12,
+              "outputTokens": 7,
+              "totalTokens": 19,
+              "costUsd": null
+            },
+            "turn2Done": true,
+            "turn2Status": "completed",
+            "turn2ExitCode": 0,
+            "turn2Error": null,
+            "turn2Text": "STUB[gemini] followup :: QA394 FOLLOWUP-TURN gemini-sub: repeat the token from turn 1."
+          },
+          "unrestrictedFlagsPresent": false,
+          "resumeContextPassedOnFollowUp": true,
+          "followUpPromptDelivered": true,
+          "verdict": "FAIL"
+        },
+        "opencode-sub": {
+          "expectedFromV097TagSource": {
+            "turn1Flags": [
+              "run",
+              "--auto"
+            ],
+            "resume": "run --session <cliSession> --auto -- <prompt>",
+            "resumeAddedIn": "ac04e73"
+          },
+          "releasedBinaryObserved": {
+            "argvTurn1": [
+              "run",
+              "--",
+              "QA394 turn1 opencode-sub: remember QA394-TOKEN-opencode-sub for the follow-up turn."
+            ],
+            "argvTurn2": [
+              "run",
+              "--",
+              "QA394 FOLLOWUP-TURN opencode-sub: repeat the token from turn 1."
+            ],
+            "sessionCapturedFromTurn1": null,
+            "cwd": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue394\\scratch-repo"
+          },
+          "streamParsing": {
+            "turn1Done": true,
+            "turn1Status": "completed",
+            "turn1ExitCode": 0,
+            "turn1Error": null,
+            "turn1Text": "{\"type\":\"text\",\"sessionID\":\"ses_stubopencode0001\",\"part\":{\"text\":\"STUB[opencode] first :: QA394 turn1 opencode-sub: remember QA394-TOKEN-opencode-sub for the follow-up turn.\"}}\n{\"type\":\"step_finish\",\"",
+            "turn1Usage": null,
+            "turn2Done": true,
+            "turn2Status": "completed",
+            "turn2ExitCode": 0,
+            "turn2Error": null,
+            "turn2Text": "{\"type\":\"text\",\"sessionID\":\"ses_stubopencode0001\",\"part\":{\"text\":\"STUB[opencode] followup :: QA394 FOLLOWUP-TURN opencode-sub: repeat the token from turn 1.\"}}\n{\"type\":\"step_finish\",\"part\":{\"cost\":0.0"
+          },
+          "unrestrictedFlagsPresent": false,
+          "resumeContextPassedOnFollowUp": false,
+          "followUpPromptDelivered": true,
+          "verdict": "FAIL"
+        }
+      },
+      "unrestrictedFlagsAllPresent": false,
+      "resumeContextAllProviders": false,
+      "streamParsingAllProviders": true,
+      "verdict": "FAIL on the shipped v0.9.7 Windows binary (see tagVsReleasedBinary below); PASS on the v0.9.7 tag source / later v0.9.8 code which contain the fixes"
+    },
+    "tagVsReleasedBinary": {
+      "severity": "High",
+      "summary": "The published v0.9.7 setup.exe was NOT built from the v0.9.7 tag commit (617c150). The installed binary spawns the CLIs without the unrestricted flags that the tag source contains, and without codex/opencode resume:",
+      "tagCommit": "617c150d3c972d83af4a8eb8f084db0fcc651ea5",
+      "tagCommitDate": "2026-12-29 02:16:38 +1100",
+      "fixCommitsContainedInTag": {
+        "09e1774": {
+          "date": "2026-12-29 01:57:55 +1100",
+          "subject": "fix(engine): enable codex-sub network access and multi-turn exec resume"
+        },
+        "771bd1c": {
+          "date": "2026-12-29 02:00:21 +1100",
+          "subject": "fix(engine): remove codex-sub sandbox via --dangerously-bypass-approvals-and-sandbox"
+        },
+        "ac04e73": {
+          "date": "2026-12-29 02:04:03 +1100",
+          "subject": "fix(engine): auto-approve non-interactive claude/gemini/opencode CLI runs and wire opencode-sub session resume"
+        }
+      },
+      "observedFromInstalledBinary": {
+        "claude-sub": "argv lacks --dangerously-skip-permissions (non-interactive -p run can stall on the first tool-permission prompt); --resume passed on follow-up (PASS)",
+        "codex-sub": "argv uses '--sandbox workspace-write' instead of --dangerously-bypass-approvals-and-sandbox, and follow-up turn is a fresh 'exec' without 'exec resume <thread>' (context lost; sandboxed writes/network)",
+        "gemini-sub": "argv lacks --yolo (can stall on approval in non-interactive run); --resume passed on follow-up (PASS)",
+        "opencode-sub": "argv is 'run --' without --auto (can stall on permission prompts); no session id captured and no --session on follow-up (context lost)"
+      },
+      "implication": "Users installing v0.9.7 from the release page still hit the sandbox/permission stalls and lost follow-up context that commits 09e1774/771bd1c/ac04e73 (included in the v0.9.7 tag and later v0.9.8) were meant to fix. Release artifacts should be rebuilt from the tag commit (or tag moved to the built commit) and the CLIs verified live once installed/authenticated.",
+      "v098Note": "origin/main HEAD (619dab1) agent_exec.rs contains the unrestricted flags (claude --dangerously-skip-permissions, codex --dangerously-bypass-approvals-and-sandbox + exec resume, gemini --yolo, opencode run --auto --format json + --session); whether the v0.9.8 release binary matches its tag was not re-verified in this smoke."
+    }
+  },
+  "blockedOrNotRun": [
+    "Linux AppImage live launch: BLOCKED - no Linux host.",
+    "Real subscription CLI runs (claude/codex/gemini/opencode) incl. real npm install / curl / asset-download tool calls and real multi-turn model context: BLOCKED - CLIs not installed, no subscription credentials on this host.",
+    "Updater endpoint network check in the app: NOT RUN (updater pubkey is empty in v0.9.7 config).",
+    "v0.9.8 release binary vs tag: NOT RUN in this smoke."
+  ],
+  "dataSafety": {
+    "backup": "real app data dirs backed up before install; removed for clean first run; restored after uninstall; ~/.kova was absent before and is absent after",
+    "restoreOK": true,
+    "restoreDetail": {
+      "local-webview": {
+        "backupCount": 920,
+        "realCount": 920,
+        "diffs": []
+      },
+      "local-data": {
+        "backupCount": 53,
+        "realCount": 53,
+        "diffs": []
+      },
+      "roaming-data": {
+        "backupCount": 7,
+        "realCount": 7,
+        "diffs": []
+      },
+      "user-kova-agent": {
+        "backupCount": 7,
+        "realCount": 7,
+        "diffs": []
+      },
+      "home-kova": "not-present-before; exists now=False"
+    },
+    "verifiedAt": "2026-12-29T02:10:32.5001439+06:00"
+  },
+  "rawArtifactsTemp": "install-capture.json, restore-verify.json, issue394-live.json, static-appimage.json, stub-calls.jsonl, run-394.log (temp harness directory, not committed)"
+}
