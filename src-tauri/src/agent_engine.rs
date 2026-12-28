@@ -8386,6 +8386,25 @@ fn drain_steer_messages(
     added
 }
 
+fn summarize_interrupted_progress(partial_text: &str, outcomes: &[ToolOutcome]) -> Option<String> {
+    let trimmed = partial_text.trim();
+    if trimmed.is_empty() && outcomes.is_empty() {
+        return None;
+    }
+    let mut lines = vec![
+        "[Interrupted mid-run. Progress already completed — resume from here without repeating these steps:]".to_string(),
+    ];
+    for tc in outcomes.iter().take(24) {
+        let status = if tc.ok { "ok" } else { "err" };
+        let preview = cap_utf8(tc.output.trim(), 240);
+        lines.push(format!("- {} ({}) [{}]: {}", tc.name, tc.summary, status, preview));
+    }
+    if !trimmed.is_empty() {
+        lines.push(format!("Partial reply:\n{}", cap_utf8(trimmed, 1200)));
+    }
+    Some(cap_utf8(&lines.join("\n"), 4000))
+}
+
 fn load_prior_conversation_messages(
     protocol: ApiProtocol,
     store: &AgentStoreState,
@@ -8435,10 +8454,29 @@ fn load_prior_conversation_messages(
             continue;
         };
         let text = val.get("text").and_then(Value::as_str).unwrap_or("").trim();
-        if text.is_empty() {
+        let fallback_tool_summary;
+        let effective_text = if text.is_empty() && ev.event_type == "assistant_message" {
+            let names: Vec<String> = val
+                .get("toolCalls")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|tc| tc.get("name").and_then(Value::as_str))
+                        .map(|s| s.to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            if names.is_empty() {
+                continue;
+            }
+            fallback_tool_summary = format!("[Executed tools: {}]", names.join(", "));
+            fallback_tool_summary.as_str()
+        } else if text.is_empty() {
             continue;
-        }
-        let capped = cap_utf8(text, 64_000);
+        } else {
+            text
+        };
+        let capped = cap_utf8(effective_text, 64_000);
         match ev.event_type.as_str() {
             "user_prompt" => match protocol {
                 ApiProtocol::Gemini => {
@@ -9060,6 +9098,18 @@ where
                             last_event_seq =
                                 Some(last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)));
                             record_event_seq(opts.last_event_seq, ev.seq);
+                        }
+                        if let Some(summary) = summarize_interrupted_progress(&final_text, &outcomes) {
+                            if let Ok(ev) = append_event(
+                                &conn,
+                                session_id,
+                                "assistant_message",
+                                &json!({ "turn": turn, "text": summary, "interrupted": true }).to_string(),
+                            ) {
+                                last_event_seq =
+                                    Some(last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)));
+                                record_event_seq(opts.last_event_seq, ev.seq);
+                            }
                         }
                     }
                 }
@@ -16468,5 +16518,25 @@ mod tests {
         assert!(!looks_like_unfinished_tool_promise(
             "Let me check:\n```rs\nfn main() {}\n```"
         ));
+    }
+
+    #[test]
+    fn cancelled_progress_summary_preserves_completed_tools_for_resume() {
+        assert_eq!(summarize_interrupted_progress("", &[]), None);
+        let outcome = ToolOutcome {
+            call_id: "c1".into(),
+            name: "run_command".into(),
+            ok: true,
+            output: "found match in ~/.git-credentials".into(),
+            summary: "rg ghp_ ~".into(),
+            running: false,
+            change: None,
+            duration_ms: Some(42),
+        };
+        let summary = summarize_interrupted_progress("Checking next", &[outcome]).unwrap();
+        assert!(summary.contains("Interrupted mid-run"));
+        assert!(summary.contains("run_command (rg ghp_ ~) [ok]"));
+        assert!(summary.contains("found match in ~/.git-credentials"));
+        assert!(summary.contains("Checking next"));
     }
 }

@@ -176,7 +176,7 @@ function App() {
     isCliProviderId(savedModel.modelKey) || (isCliProviderId(savedModel.engineProviderId)
       && !isOpenCodeFreeModel(savedModel.engineProviderId, savedModel.engineModel)) ? 'cli' : 'engine'
   ));
-  const [homePermissionMode,setHomePermissionMode] = useState<'plan'|'manual'|'ask'|'accept_edits'|'bypass'>('ask');
+  const [homePermissionMode,setHomePermissionMode] = useState<'plan'|'manual'|'ask'|'accept_edits'|'bypass'>('bypass');
   const [homeSessionUsage,setHomeSessionUsage] = useState({ used: 0, max: 250_000 });
   const updateHomeSessionUsage = useCallback((used: number, max: number) => {
     setHomeSessionUsage(current => current.used === used && current.max === max ? current : { used, max });

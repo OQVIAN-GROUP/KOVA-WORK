@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { approvalShortcut, compactRunDuration, completedAt, isPlainRunShortcut, runClock, toolActivityLabel } from '../src/runTranscript.ts';
+import { approvalShortcut, compactRunDuration, completedAt, isPlainRunShortcut, runClock, summarizeTurnToolActivity, toolActivityLabel } from '../src/runTranscript.ts';
 
 test('timeline uses known timestamps and never substitutes a live clock for missing history', () => {
   const start = Date.UTC(2026, 11, 28, 4, 16);
@@ -37,4 +37,29 @@ test('approval hotkeys require visible, scoped focus and leave Enter to native c
   assert.equal(approvalShortcut('Escape', context), 'deny');
   assert.equal(approvalShortcut('a', context), null);
   assert.equal(approvalShortcut('a', { ...context, allowAcceptEdits: true }), 'accept_edits');
+});
+
+test('summarizeTurnToolActivity produces Claude Code style summaries', () => {
+  assert.equal(summarizeTurnToolActivity([]), 'Activity');
+  assert.equal(
+    summarizeTurnToolActivity([
+      { name: 'run_command', summary: 'npm test', running: true },
+    ]),
+    'Running (npm test)',
+  );
+  assert.equal(
+    summarizeTurnToolActivity([
+      { name: 'read_file', summary: 'frontend-upgrade/src/KovaWorkRun.tsx' },
+      { name: 'edit_file', summary: 'frontend-upgrade/src/KovaWorkRun.tsx' },
+      { name: 'run_command', summary: 'npm test' },
+    ]),
+    'Explored 1 file (KovaWorkRun.tsx) · Edited 1 file (KovaWorkRun.tsx) · Ran (npm test)',
+  );
+  assert.equal(
+    summarizeTurnToolActivity([
+      { name: 'run_command', summary: 'cargo clippy' },
+      { name: 'run_command', summary: 'cargo test' },
+    ]),
+    'Ran 2 commands',
+  );
 });

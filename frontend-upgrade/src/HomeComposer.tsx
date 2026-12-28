@@ -262,7 +262,7 @@ export default function HomeComposer({
   savedModel,
   onPersistModel,
   onEffortChange,
-  permissionMode = 'ask',
+  permissionMode = 'bypass',
   onPermissionModeChange,
   sessionUsage,
   onOpenRepos,

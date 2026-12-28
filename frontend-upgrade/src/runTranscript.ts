@@ -10,6 +10,7 @@ const toolLabels: Record<string, [string, string, WorkIconName]> = {
   read_file: ['Reading', 'Read', 'file-text'],
   write_file: ['Writing', 'Wrote', 'pencil'],
   edit_file: ['Editing', 'Edited', 'pencil'],
+  multi_edit: ['Editing', 'Edited', 'pencil'],
   apply_patch: ['Editing', 'Edited', 'pencil'],
   run_command: ['Running', 'Ran', 'code'],
   start_preview: ['Starting preview', 'Started preview', 'laptop'],
@@ -17,7 +18,92 @@ const toolLabels: Record<string, [string, string, WorkIconName]> = {
   web_fetch: ['Fetching', 'Fetched', 'external'],
   list_dir: ['Listing', 'Listed', 'folder'],
   search_text: ['Searching', 'Searched', 'search'],
+  glob_files: ['Searching', 'Searched', 'search'],
 };
+
+export type ToolActivitySummaryInput = {
+  name: string;
+  summary?: string;
+  running?: boolean;
+  change?: { path: string } | null;
+};
+
+function shortBasename(raw?: string): string {
+  if (!raw) return '';
+  const cleaned = raw.trim().replace(/^['"`]|['"`]$/g, '');
+  if (!cleaned) return '';
+  const parts = cleaned.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? cleaned;
+}
+
+export function summarizeTurnToolActivity(toolCalls?: readonly ToolActivitySummaryInput[]): string {
+  if (!toolCalls || toolCalls.length === 0) return 'Activity';
+
+  const active = [...toolCalls].reverse().find(tc => tc.running);
+  if (active) {
+    const { label } = toolActivityLabel({ name: active.name, running: true, changed: Boolean(active.change) });
+    const detail = active.change?.path
+      ? shortBasename(active.change.path)
+      : (active.summary ?? '').trim();
+    const shortDetail = detail.length > 56 ? `${detail.slice(0, 55)}…` : detail;
+    return shortDetail && shortDetail !== active.name ? `${label} (${shortDetail})` : `${label}…`;
+  }
+
+  const exploredFiles = new Set<string>();
+  let exploredCount = 0;
+  const editedFiles = new Set<string>();
+  let editedCount = 0;
+  const commands: string[] = [];
+  let webCount = 0;
+  let otherCount = 0;
+
+  for (const tc of toolCalls) {
+    if (tc.change?.path || tc.name === 'edit_file' || tc.name === 'multi_edit' || tc.name === 'write_file' || tc.name === 'apply_patch') {
+      editedCount += 1;
+      const base = shortBasename(tc.change?.path ?? tc.summary);
+      if (base) editedFiles.add(base);
+    } else if (tc.name === 'read_file' || tc.name === 'search_text' || tc.name === 'glob_files' || tc.name === 'list_dir') {
+      exploredCount += 1;
+      if (tc.name === 'read_file') {
+        const base = shortBasename(tc.summary);
+        if (base) exploredFiles.add(base);
+      }
+    } else if (tc.name === 'run_command') {
+      const cmd = (tc.summary ?? '').trim();
+      commands.push(cmd.length > 44 ? `${cmd.slice(0, 43)}…` : cmd);
+    } else if (tc.name === 'web_search' || tc.name === 'web_fetch') {
+      webCount += 1;
+    } else {
+      otherCount += 1;
+    }
+  }
+
+  const parts: string[] = [];
+  if (exploredCount > 0) {
+    const names = Array.from(exploredFiles);
+    const n = names.length > 0 ? names.length : exploredCount;
+    const suffix = names.length > 0 && names.length <= 2 ? ` (${names.join(', ')})` : '';
+    parts.push(`Explored ${n} ${n === 1 ? 'file' : 'files'}${suffix}`);
+  }
+  if (editedCount > 0) {
+    const names = Array.from(editedFiles);
+    const n = names.length > 0 ? names.length : editedCount;
+    const suffix = names.length > 0 && names.length <= 2 ? ` (${names.join(', ')})` : '';
+    parts.push(`Edited ${n} ${n === 1 ? 'file' : 'files'}${suffix}`);
+  }
+  if (commands.length === 1 && commands[0]) {
+    parts.push(`Ran (${commands[0]})`);
+  } else if (commands.length > 0) {
+    parts.push(`Ran ${commands.length} ${commands.length === 1 ? 'command' : 'commands'}`);
+  }
+  if (webCount > 0) {
+    parts.push(webCount === 1 ? 'Searched web' : `Searched web (${webCount})`);
+  }
+  if (otherCount > 0) {
+    parts.push(`Used ${otherCount} ${otherCount === 1 ? 'tool' : 'tools'}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : `${toolCalls.length} tool ${toolCalls.length === 1 ? 'call' : 'calls'}`;
+}
 
 export function toolActivityLabel({ name, running, changed }: ToolActivity, searching = false) {
   const key = searching ? 'web_search' : changed ? 'edit_file' : name;

@@ -23,7 +23,7 @@ import { loadCapabilities } from './capabilities';
 import { compactTurns, loadSessionTurns, saveSessionTurns } from './sessionTurns';
 import kovaLogo from './assets/kova-logo.png';
 import { Icon } from './screens/work-icons';
-import { approvalShortcut, compactRunDuration, completedAt, isPlainRunShortcut, runClock, toolActivityLabel } from './runTranscript';
+import { approvalShortcut, compactRunDuration, completedAt, isPlainRunShortcut, runClock, summarizeTurnToolActivity, toolActivityLabel } from './runTranscript';
 import { buildRunFooterMetrics, type RunFooterMetrics } from './runMetrics';
 import './kits.css';
 
@@ -80,6 +80,15 @@ type PendingQuestion = {
 };
 
 type ActiveRun = { runId: string; turnId: string; mode: 'cli' | 'engine' };
+
+// Keep active runs alive when switching chats or navigating away, like Claude Code & Codex.
+const BACKGROUND_RUNS = new Map<string, ActiveRun>();
+
+function removeBackgroundRun(runId: string) {
+  for (const [key, entry] of BACKGROUND_RUNS) {
+    if (entry.runId === runId) BACKGROUND_RUNS.delete(key);
+  }
+}
 
 const STREAM_SAVE_THROTTLE_MS = 1000;
 const POLL_INTERVAL_MS = runPollDelay(0);
@@ -266,7 +275,7 @@ function KovaWorkRun({
   chatSessionTitle,
   providerId,
   runMode = 'engine',
-  permissionMode = 'ask',
+  permissionMode = 'bypass',
   onPermissionModeChange,
   onOpenChanges,
   onUsageChange,
@@ -483,6 +492,19 @@ function KovaWorkRun({
     dirtyPersistRef.current = false;
   }
 
+  function detachActiveRunForSwitch(prevKey: string | null) {
+    startSeqRef.current += 1;
+    const current = activeRunRef.current;
+    if (current && prevKey) {
+      BACKGROUND_RUNS.set(prevKey, current);
+    }
+    activeRunRef.current = null;
+    startingTurnIdRef.current = null;
+    setActiveRun(null);
+    setStartingTurnId(null);
+    setPendingApproval(null);
+  }
+
   function cancelActiveRunIfAny() {
     startSeqRef.current += 1;
     const current = activeRunRef.current;
@@ -520,7 +542,7 @@ function KovaWorkRun({
     }
     if (!chatSessionId) {
       if (hydratedSessionRef.current !== null || scopeChanged) {
-        cancelActiveRunIfAny();
+        detachActiveRunForSwitch(hydratedSessionRef.current);
         flushPersist();
         setTurns([]);
         setEngineSession(null);
@@ -536,7 +558,7 @@ function KovaWorkRun({
       return;
     }
     flushPersist();
-    cancelActiveRunIfAny();
+    detachActiveRunForSwitch(hydratedSessionRef.current);
     const saved = loadSessionTurns(scopeKey, chatSessionId);
     nearBottomRef.current = true;
     scrollAnchorRef.current = null;
@@ -545,6 +567,11 @@ function KovaWorkRun({
     setTurns(saved.turns);
     setEngineSession(saved.engineSessionId ?? null);
     hydratedSessionRef.current = targetKey;
+    const resumedBg = BACKGROUND_RUNS.get(targetKey);
+    if (resumedBg) {
+      activeRunRef.current = resumedBg;
+      setActiveRun(resumedBg);
+    }
 
     if (saved.turns.length === 0 && available && !pendingPrompt.trim()) {
       let alive = true;
@@ -633,12 +660,11 @@ function KovaWorkRun({
   useEffect(() => () => {
     startSeqRef.current += 1;
     const current = activeRunRef.current;
+    if (current && hydratedSessionRef.current) {
+      BACKGROUND_RUNS.set(hydratedSessionRef.current, current);
+    }
     activeRunRef.current = null;
     startingTurnIdRef.current = null;
-    if (available && current) {
-      const cmd = current.mode === 'engine' ? 'engine_run_cancel' : 'agent_run_cancel';
-      void invoke(cmd, { runId: current.runId }).catch(() => {});
-    }
     if (saveTimerRef.current !== null) {
       window.clearTimeout(saveTimerRef.current);
       saveTimerRef.current = null;
@@ -1081,10 +1107,10 @@ function KovaWorkRun({
           t.id === turnId
             ? {
               ...t,
-              output: res.text,
+              output: res.text || t.output,
               thinking: res.thinking || t.thinking,
               plan: res.plan || t.plan,
-              toolCalls: res.toolCalls,
+              toolCalls: res.toolCalls.length > 0 ? res.toolCalls : t.toolCalls,
               usage: res.usage,
               steeredMessages: res.steeredMessages && res.steeredMessages.length > 0 ? res.steeredMessages : t.steeredMessages,
               sessionId: res.sessionId,
@@ -1118,6 +1144,7 @@ function KovaWorkRun({
         unchangedPolls++;
       }
       if (res.done) {
+        removeBackgroundRun(runId);
         activeRunRef.current = null;
         setActiveRun(null);
       }
@@ -1261,6 +1288,7 @@ function KovaWorkRun({
     setPendingApproval(null);
     setPendingQuestion(null);
     try {
+      removeBackgroundRun(current.runId);
       const cmd = current.mode === 'engine' ? 'engine_run_cancel' : 'agent_run_cancel';
       await invoke(cmd, { runId: current.runId });
     } catch {
@@ -1785,7 +1813,7 @@ function KovaWorkRun({
               : [];
             const toolCount = turn.toolCalls?.length ?? 0;
             const haveActivity = Boolean(turn.plan || turn.steeredMessages?.length || toolCount);
-            const stepsOpen = expandedThinking[turn.id] ?? (turn.status === 'running');
+            const stepsOpen = expandedThinking[turn.id] ?? (turn.status === 'running' || turn.error === 'Cancelled');
             const elapsed = turn.status === 'running' ? '' : compactRunDuration(turn.durationMs);
             const changes = turn.toolCalls?.flatMap(tool => tool.change ? [{ id: tool.call_id, ...tool.change }] : []) ?? [];
             const changedFileCount = new Set(changes.map(change => change.path)).size;
@@ -1903,7 +1931,7 @@ function KovaWorkRun({
                               onClick={() => setExpandedThinking(prev => ({ ...prev, [turn.id]: !stepsOpen }))}
                             >
                               <Icon name="chevron-down" size={13} />
-                              <span>{toolCount ? `${toolCount} tool ${toolCount === 1 ? 'call' : 'calls'}` : 'Activity'}</span>
+                              <span>{toolCount ? summarizeTurnToolActivity(turn.toolCalls) : 'Activity'}</span>
                               {elapsed && <span aria-label={`Worked for ${elapsed}`} className="kova-steps-duration">{elapsed}</span>}
                             </button>
                             {stepsOpen && (
