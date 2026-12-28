@@ -45,7 +45,7 @@ function previewCapabilities(): Record<string, ProviderCapabilities> {
       isLocal: p.authMethod === 'local',
       supportsStreaming: true,
       supportsTools: true,
-      supportsReasoningEffort: p.id.includes('codex') || p.id.includes('claude') || p.id.includes('gemini') || p.id.includes('o1') || p.id.includes('o3') || p.id.includes('o4'),
+      supportsReasoningEffort: ['openai', 'anthropic', 'gemini', 'codex', 'claude'].some((key) => p.id.toLowerCase().includes(key)),
     };
   }
   return map;
