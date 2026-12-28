@@ -867,6 +867,7 @@ function App() {
     onOpenSettings={() => navigateSection('Workspace settings')}
     onOpenExtensions={() => openSettingsSection('extensions')}
     sessionId={activeEngineSessionId}
+    sessionUsage={homeSessionUsage}
     onOpenMemory={() => setMemoryOpen(true)}
   />;
 
