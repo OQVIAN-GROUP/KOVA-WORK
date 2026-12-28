@@ -580,16 +580,24 @@ export default function AiTeamBackend({
 
   useEffect(() => {
     if (!taskAgentRequest || !onTaskAgentRequestHandled || !scopedAgents) return;
-    if (taskAgentRequest.workspace === workspace && taskAgentRequest.workspaceId === workspaceId) {
-      const target = findTaskAgent(scopedAgents, taskAgentRequest);
-      if (target) {
-        setDepartment(target.department);
-        setSelectedId(target.id);
-        setActiveTab('conversation');
-        setHistoryDraft({ agentId: target.id, request: taskAgentRequest });
-      } else {
-        setNotice(`No unique agent named ${taskAgentRequest.name} is available in this workspace.`);
-      }
+    if (taskAgentRequest.workspace !== workspace) {
+      setNotice(`Task agent request is for workspace "${taskAgentRequest.workspace}", but current workspace is "${workspace}".`);
+      onTaskAgentRequestHandled();
+      return;
+    }
+    if (taskAgentRequest.workspaceId !== workspaceId) {
+      setNotice(`Task agent request workspaceId "${taskAgentRequest.workspaceId}" does not match current workspaceId "${workspaceId}".`);
+      onTaskAgentRequestHandled();
+      return;
+    }
+    const target = findTaskAgent(scopedAgents, taskAgentRequest);
+    if (target) {
+      setDepartment(target.department);
+      setSelectedId(target.id);
+      setActiveTab('conversation');
+      setHistoryDraft({ agentId: target.id, request: taskAgentRequest });
+    } else {
+      setNotice(`No unique agent named "${taskAgentRequest.name}" is available in this workspace.`);
     }
     onTaskAgentRequestHandled();
   }, [taskAgentRequest, onTaskAgentRequestHandled, workspace, workspaceId, scopedAgents, setNotice]);

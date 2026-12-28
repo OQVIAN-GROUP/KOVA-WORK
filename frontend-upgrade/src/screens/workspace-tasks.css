@@ -191,6 +191,12 @@
 }
 .app .astra-task-agent button:hover { background: var(--hover); }
 
+.astra-task-agent-note {
+  margin: 4px 0 0;
+  font-size: 11px;
+  color: var(--muted);
+}
+
 @media (max-width: 850px) {
   .app .ox-screen.ox-v1.astra-tasks[data-has-detail='true'] { grid-template-columns: 1fr; }
   .app .ox-screen.ox-v1.astra-tasks .ox-tasks-detail { position: relative; top: auto; margin-top: 0; height: auto; }
