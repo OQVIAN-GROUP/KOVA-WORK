@@ -1,8 +1,19 @@
+import type { CapabilitiesState } from './capabilities';
+
 export type WorkbenchTab = 'browser' | 'terminal' | 'computer' | 'files' | 'changes' | 'kits';
 
 export type WorkbenchView = 'launcher' | 'diff' | WorkbenchTab;
 
 export type WorkbenchWidthMode = 'dock' | 'wide';
+
+export function workbenchAllowed(view: WorkbenchView, capabilities: CapabilitiesState) {
+  if (view === 'launcher') return true;
+  return capabilities[view === 'changes' || view === 'diff' ? 'gitReview' : view];
+}
+
+export function resizeWorkbenchPreference(start: number, pointerDelta: number, leftDock: boolean): number {
+  return Math.max(360, Math.min(720, Math.round(start + (leftDock ? pointerDelta : -pointerDelta))));
+}
 
 export const WORKBENCH_TABS: ReadonlyArray<{ id: WorkbenchTab; label: string }> = [
   { id: 'kits', label: 'Kits' },

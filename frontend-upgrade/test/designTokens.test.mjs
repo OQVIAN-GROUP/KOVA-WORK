@@ -30,7 +30,9 @@ test('app imports tokens before screen styles and uses the official KOVA mark', 
   const styleImport = main.indexOf("import './style.css'");
   assert.ok(tokensImport >= 0, 'tokens.css must be imported');
   assert.ok(styleImport > tokensImport, 'tokens.css must load before style.css');
-  assert.match(main, /kova-logo\.png/);
+  assert.match(main, /import kovaLogo from '\.\/assets\/kova-logo\.png'/);
+  assert.match(main, /<image href=\{kovaLogo\}/);
+  assert.match(main, /className="astra-brand"[\s\S]*?<KovaMark \/>/);
   assert.equal(existsSync(join(frontendRoot, 'src/assets/kova-logo.png')), true);
 });
 

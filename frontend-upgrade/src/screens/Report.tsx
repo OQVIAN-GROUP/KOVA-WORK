@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { extractWorkspaceTasks, TASK_STATUSES, type TaskRecord, type TaskStatus } from '../tasks';
-import { reportLabels, taskCounts, type ReportTask } from '../reportTasks';
+import { reportLabels, reportTasksForStatus, taskCounts, type ReportTask } from '../reportTasks';
 import TaskParticleChart from './TaskParticleChart';
 import { isPersonRecord } from '../comms';
 import { isMeetingRecord } from '../meetings';
 import { isUsageSummary } from '../overview';
 import { formatUsdCost } from '../formatUsdCost';
+import { Icon } from './work-icons';
+import './workspace-report.css';
 
 type ReportData = {
   tasks?: TaskRecord[];
@@ -21,7 +23,7 @@ export default function Report({ workspaceId, previewTasks, onNavigate }: {
 }) {
   const [snapshot, setSnapshot] = useState<{ id: string; data: ReportData } | null>(null);
   const [revision, setRevision] = useState(0);
-  const [selected, setSelected] = useState<TaskStatus | null>(null);
+  const [selected, setSelected] = useState<TaskStatus | 'all' | null>(null);
   const available = isTauri();
   useEffect(() => {
     if (!available || !workspaceId) return;
@@ -56,28 +58,51 @@ export default function Report({ workspaceId, previewTasks, onNavigate }: {
   const loading = Boolean(available && workspaceId && !data);
   const tasks = available ? data?.tasks : previewTasks ?? undefined;
   const counts = useMemo(() => taskCounts(tasks ?? []), [tasks]);
-  return <main className="report-screen">
-    <header className="report-header"><div><h1>Report</h1><p>Workspace activity and work status</p></div>
-      {available && workspaceId && <button onClick={() => { setSnapshot(null); setRevision(value => value + 1); }}>Refresh</button>}
+  const listStatus = selected ?? 'review';
+  const listHeading = listStatus === 'all' ? 'All tasks' : listStatus === 'review' ? 'Ready for review' : reportLabels[listStatus];
+  const visibleTasks = tasks && reportTasksForStatus(tasks, listStatus);
+  return <main className="report-screen astra-report">
+    <header className="report-header">
+      <div className="astra-report-title">
+        <h1>Workspace report</h1>
+        {!available && <span title="Sample tasks from the task board">Preview tasks</span>}
+      </div>
+      <div className="astra-report-controls">
+        {tasks && <select aria-label="Filter report task list" value={listStatus}
+          onChange={event => setSelected(event.target.value as TaskStatus | 'all')}>
+          <option value="all">All tasks</option>
+          {TASK_STATUSES.map(status => <option key={status} value={status}>
+            {status === 'review' ? 'Ready for review' : reportLabels[status]}
+          </option>)}
+        </select>}
+        {available && workspaceId && <button onClick={() => { setSnapshot(null); setRevision(value => value + 1); }}>Refresh</button>}
+      </div>
     </header>
-    {!available ? <p className="report-note" role="status">Browser preview · Sample tasks from the task board</p> : !workspaceId ? <p className="report-note" role="status">Connect a workspace in the desktop app to load the report. <button onClick={() => onNavigate('Workspace settings')}>Workspace settings</button></p>
-      : !data && <p role="status">Loading report…</p>}
+    {available && (!workspaceId ? <p className="report-note" role="status">Connect a workspace in the desktop app to load the report. <button onClick={() => onNavigate('Workspace settings')}>Workspace settings</button></p>
+      : !data && <p role="status">Loading report…</p>)}
     {!!data?.errors.length && <div className="report-note" role="alert">
       {data.errors.map(error => <p key={error}>{error}</p>)}
       <button type="button" onClick={() => { setSnapshot(null); setRevision(value => value + 1); }}>Retry report</button>
     </div>}
-    <section className="report-section report-task-section">
-      <div className="report-section-head"><div><span className="report-eyebrow">WORKSPACE ACTIVITY</span><h2>Task distribution</h2></div>
-        <button onClick={() => onNavigate('Tasks')}>Open Tasks ›</button>
+    <section className="report-task-section" aria-label="Task distribution">
+      {tasks ? <div className="astra-report-distribution">
+        <div className="astra-report-total">
+          <strong>{tasks.length} {tasks.length === 1 ? 'task' : 'tasks'}</strong>
+          <span>{counts[TASK_STATUSES.indexOf('done')]} complete</span>
+        </div>
+        <TaskParticleChart counts={counts} selected={selected === 'all' ? null : selected} onSelect={setSelected} />
+      </div> : <p role="status">{loading ? 'Loading tasks…' : 'Task data unavailable'}</p>}
+    </section>
+    <section className="astra-report-review" aria-labelledby="report-review-heading">
+      <div className="report-section-head">
+        <h2 id="report-review-heading" aria-live="polite">{listHeading}</h2>
+        <button type="button" onClick={() => onNavigate('Tasks')}>Open Tasks ›</button>
       </div>
-      <p className="particle-caption">{tasks ? `${tasks.length} tasks · Select a status to filter the list` : loading ? 'Loading tasks…' : 'Task data unavailable'}</p>
-      {tasks && <TaskParticleChart counts={counts} selected={selected} onSelect={setSelected} />}
-      {tasks && <div className="report-task-groups">{TASK_STATUSES.filter(status => !selected || status === selected).map(status => {
-        const items = tasks.filter(task => task.status === status);
-        return <div key={status} className={'sand-' + status}><h3><span className="particle-dot" />{reportLabels[status]} <small>{items.length}</small></h3>
-          {items.length ? <ul>{items.map(task => <li key={task.id}><span>{task.title}</span><small>{task.assignee.name}</small></li>)}</ul> : <p>No tasks</p>}
-        </div>;
-      })}</div>}
+      {visibleTasks && (visibleTasks.length ? <ul>
+        {visibleTasks.map(task => <li key={task.id}>
+          <Icon name="file-text" size={20} /><span>{task.title}</span><span>{task.assignee.name}</span>
+        </li>)}
+      </ul> : <p role="status">{listStatus === 'review' ? 'No tasks ready for review.' : 'No matching tasks.'}</p>)}
     </section>
     <div className="report-functions">
       <section className="report-section"><div className="report-section-head"><h2>Agents</h2><button onClick={() => onNavigate('AI Team')}>Open AI Team ›</button></div>

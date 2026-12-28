@@ -55,7 +55,7 @@ test('normalizeBgProcs aligns with engine_bg_list shape and tolerates bad data',
   );
 });
 
-test('BgProcessIndicator is wired to typed IPC and mounted in footer utilities', () => {
+test('BgProcessIndicator is wired to typed IPC and mounted in shell header utilities', () => {
   const ipc = readFileSync(join(root, 'src/engineRuntimeIpc.ts'), 'utf8');
   assert.match(ipc, /export interface BgProcSummary \{\s*id: string;\s*status: string;\s*uptimeSecs: number;\s*lastLine: string;\s*\}/);
   assert.match(ipc, /engine_bg_list/);
@@ -70,6 +70,5 @@ test('BgProcessIndicator is wired to typed IPC and mounted in footer utilities',
 
   const main = readFileSync(join(root, 'src/main.tsx'), 'utf8');
   assert.match(main, /import BgProcessIndicator/);
-  assert.match(main, /variant="sidebar"/);
-  assert.match(main, /variant="rail"/);
+  assert.match(main, /className="astra-header-actions"[\s\S]*?<BgProcessIndicator variant="sidebar" \/>[\s\S]*?<\/header>/);
 });

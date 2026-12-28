@@ -18,6 +18,7 @@ import React, {
 import { animate, useMotionValue, useMotionValueEvent, useReducedMotion } from 'motion/react';
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react';
 import {
+  ArrowDown01Icon,
   Attachment01Icon,
   Calendar03Icon,
   Cancel01Icon,
@@ -27,10 +28,12 @@ import {
   Mail01Icon,
   Mic01Icon,
   PlusSignIcon,
+  Search01Icon,
   Tick02Icon
 } from '@hugeicons/core-free-icons';
 import { modelAuthMode, modelLogo } from '../modelPresentation';
-import { modelGroupLabel } from '../modelIdentity';
+import { groupPickerModels, type ModelAuthMode } from '../modelIdentity';
+import { RECENT_MODELS_STORAGE_KEY } from '../lastModel';
 import { parsePromptToken, type PromptToken } from '../promptTokens';
 import { safeGetItem, safeSetItem } from '../storage';
 import './PromptBar.css';
@@ -111,11 +114,6 @@ type Row = {
   key: string;
   name: string;
   description?: string;
-  tag?: string;
-  group?: string;
-  tier?: string;
-  free?: boolean;
-  execution?: 'direct' | 'tools';
   icon?: ReactNode | IconSvgElement;
   attach?: boolean;
 };
@@ -326,12 +324,16 @@ const PromptBar: React.FC<PromptBarProps> = ({
   }, [defaultModel]);
   const [plusOpen, setPlusOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const modelTriggerRef = useRef<HTMLButtonElement>(null);
+  const modelOptionRef = useRef<HTMLButtonElement>(null);
   const [modelOpen, setModelOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
-  const [modelMode, setModelMode] = useState<'subscription' | 'api'>('api');
+  const [modelMode, setModelMode] = useState<ModelAuthMode>('api');
+  const [modelProviderId, setModelProviderId] = useState<string>();
+  const [activeModelIndex, setActiveModelIndex] = useState<number>();
   const [recentModelKeys, setRecentModelKeys] = useState<string[]>(() => {
     try {
-      const raw = safeGetItem('kova-recent-models');
+      const raw = safeGetItem(RECENT_MODELS_STORAGE_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, 4) : [];
     } catch {
@@ -340,6 +342,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   });
   const [effortOpen, setEffortOpen] = useState(false);
   const model = models.find(m => m.key === modelKey) ?? models[0];
+  const selectedModelLogo = model && modelLogo(model.key, model.name, model.group);
   const efforts = model?.efforts ?? fallbackEfforts;
   const [selection, setEffortIndex] = useState<{ key: string; index: number } | null>(null);
   const [dismissed, setDismissed] = useState(false);
@@ -378,75 +381,64 @@ const PromptBar: React.FC<PromptBarProps> = ({
     : (token?.kind ?? (modelOpen ? 'model' : effortOpen && efforts.length ? 'effort' : null));
   useLayoutEffect(() => {
     if (open !== 'model') return;
+    const menu = menuRef.current;
+    const root = rootRef.current;
+    if (!menu || !root) return;
+    const viewport = window.visualViewport;
+    const header = root.closest('.astra-app')?.querySelector('.astra-header');
     const fitMenu = () => {
-      const menu = menuRef.current;
-      if (menu?.parentElement) {
-        menu.style.maxHeight = `${Math.max(100, menu.parentElement.getBoundingClientRect().top - 16)}px`;
-      }
+      const anchor = root.getBoundingClientRect();
+      const viewportTop = viewport?.offsetTop ?? 0;
+      const top = Math.max(viewportTop, header?.getBoundingClientRect().bottom ?? 0);
+      const bottom = viewportTop + (viewport?.height ?? window.innerHeight);
+      const anchorTop = Math.min(bottom, anchor.top);
+      const anchorBottom = Math.max(top, anchor.bottom);
+      const above = anchorTop - top - 18;
+      const below = bottom - anchorBottom - 18;
+      const placeBelow = above < 220 && below > above;
+      menu.toggleAttribute('data-below', placeBelow);
+      menu.style.setProperty('--pb-menu-room', `${Math.max(0, placeBelow ? below : above)}px`);
+      menu.style.setProperty('--pb-menu-gap', `${7 + (placeBelow ? anchorBottom - anchor.bottom : anchor.top - anchorTop)}px`);
     };
     fitMenu();
+    const target = window.matchMedia('(pointer: coarse)').matches ? 'input:checked' : '.prompt-bar__search';
+    menu.querySelector<HTMLInputElement>(target)?.focus({ preventScroll: true });
     window.addEventListener('resize', fitMenu);
-    return () => window.removeEventListener('resize', fitMenu);
+    window.addEventListener('scroll', fitMenu, true);
+    viewport?.addEventListener('resize', fitMenu);
+    viewport?.addEventListener('scroll', fitMenu);
+    return () => {
+      window.removeEventListener('resize', fitMenu);
+      window.removeEventListener('scroll', fitMenu, true);
+      viewport?.removeEventListener('resize', fitMenu);
+      viewport?.removeEventListener('scroll', fitMenu);
+    };
   }, [open]);
 
   const query = plusOpen ? '' : (token?.query ?? '');
   const list = useMemo<Row[]>(() => {
     if (open === 'at') return sources.filter(s => s.name.toLowerCase().includes(query));
     if (open === 'slash') return commands.filter(c => c.name.replace(/^\//, '').toLowerCase().startsWith(query));
-    if (open === 'model') {
-      const q = modelSearch.trim().toLowerCase();
-      const matches = models.filter(m => modelAuthMode(m.key, m.group) === modelMode).filter(m => !q ||
-        m.name.toLowerCase().includes(q)
-        || (m.group ?? '').toLowerCase().includes(q)
-        || (m.tag ?? '').toLowerCase().includes(q)
-        || (m.tier ?? '').toLowerCase().includes(q)
-        || (Boolean(m.free) && 'free'.includes(q))
-        || (m.execution === 'direct' ? 'direct completion no tools' : 'coding tools').includes(q)
-        || m.key.toLowerCase().includes(q)
-      );
-      const groups = new Map<string, PromptBarModel[]>();
-      for (const m of matches) {
-        const label = modelGroupLabel(m.key, m.name, m.group);
-        const group = groups.get(label);
-        if (group) group.push(m);
-        else groups.set(label, [m]);
-      }
-      return [...groups.values()].flat();
-    }
     return [];
-  }, [open, query, modelSearch, modelMode, sources, commands, models]);
+  }, [open, query, sources, commands]);
 
   const modelGroups = useMemo(() => {
     if (open !== 'model') return [];
-    const groups: Array<{ label: string; rows: Array<{ row: Row; flatIndex: number }> }> = [];
-    const q = modelSearch.trim();
-    if (!q && recentModelKeys.length > 0) {
-      const recentRows = recentModelKeys
-        .map(k => models.find(m => m.key === k))
-        .filter((m): m is PromptBarModel => Boolean(m) && modelAuthMode(m!.key, m!.group) === modelMode);
-      if (recentRows.length > 0) {
-        groups.push({
-          label: 'Recent',
-          rows: recentRows.map((row, idx) => ({ row, flatIndex: idx })),
-        });
-      }
-    }
-    const byGroup = new Map<string, Row[]>();
-    for (const m of list) {
-      const label = modelGroupLabel(m.key, m.name, m.group);
-      const bucket = byGroup.get(label);
-      if (bucket) bucket.push(m);
-      else byGroup.set(label, [m]);
-    }
-    let idx = 0;
-    for (const [label, rows] of byGroup) {
-      groups.push({
-        label,
-        rows: rows.map(row => ({ row, flatIndex: idx++ })),
-      });
-    }
+    const groups = groupPickerModels(models, modelMode, modelSearch);
+    if (modelSearch.trim()) return groups;
+    const recent = recentModelKeys
+      .map(key => models.find(row => row.key === key && modelAuthMode(row.key, row.group, row.execution) === modelMode))
+      .filter((row): row is PromptBarModel => Boolean(row));
+    if (recent.length) groups.push({ id: 'recent', label: 'Recent', brand: '', models: recent });
     return groups;
-  }, [open, modelSearch, modelMode, recentModelKeys, models, list]);
+  }, [open, modelSearch, modelMode, recentModelKeys, models]);
+  const modelGroup = modelGroups.find(group => group.id === modelProviderId)
+    ?? modelGroups.find(group => group.models.some(row => row.key === model?.key))
+    ?? modelGroups[0];
+  const modelList = modelGroup?.models ?? [];
+  const defaultModelIndex = modelList.findIndex(row => row.key === model?.key);
+  const modelCursor = Math.max(0, Math.min(activeModelIndex ?? defaultModelIndex, modelList.length - 1));
+  const modelOptionId = modelList.length ? `${menuId}-model-${modelCursor}` : undefined;
   const cursor = Math.min(active, Math.max(0, list.length - 1));
   const canSend = draft.trim().length > 0 || attachments.length > 0;
   const armed = busy || canSend;
@@ -504,10 +496,27 @@ const PromptBar: React.FC<PromptBarProps> = ({
     }
   }, [open, cursor, list]);
   useLayoutEffect(() => {
-    if (open !== 'model') return;
-    rowRefs.current.length = list.length;
-    rowRefs.current[cursor]?.scrollIntoView?.({ block: 'nearest' });
-  }, [open, cursor, list]);
+    const row = modelOptionRef.current;
+    const scroll = row?.parentElement;
+    if (!row || !scroll) return;
+    if (row.offsetTop < scroll.scrollTop) scroll.scrollTop = row.offsetTop;
+    if (row.offsetTop + row.offsetHeight > scroll.scrollTop + scroll.clientHeight) {
+      scroll.scrollTop = row.offsetTop + row.offsetHeight - scroll.clientHeight;
+    }
+  }, [modelList[modelCursor]?.key, modelGroup?.id]);
+
+  useLayoutEffect(() => {
+    if (!modelGroup) return;
+    const provider = menuRef.current?.querySelector('.prompt-bar__provider:has(input:checked)');
+    const scroll = provider?.parentElement;
+    if (!provider || !scroll) return;
+    const row = provider.getBoundingClientRect();
+    const bounds = scroll.getBoundingClientRect();
+    if (row.top < bounds.top) scroll.scrollTop += row.top - bounds.top;
+    if (row.bottom > bounds.bottom) scroll.scrollTop += row.bottom - bounds.bottom;
+    if (row.left < bounds.left) scroll.scrollLeft += row.left - bounds.left;
+    if (row.right > bounds.right) scroll.scrollLeft += row.right - bounds.right;
+  }, [modelGroup?.id]);
   useEffect(() => {
     if (!open) lastOpen.current = null;
   }, [open]);
@@ -659,22 +668,21 @@ const PromptBar: React.FC<PromptBarProps> = ({
     }
   };
 
+  const pickModel = (row: PromptBarModel) => {
+    setModelKey(row.key);
+    setModelOpen(false);
+    setModelSearch('');
+    setRecentModelKeys(prev => {
+      const next = [row.key, ...prev.filter(k => k !== row.key)].slice(0, 4);
+      safeSetItem(RECENT_MODELS_STORAGE_KEY, JSON.stringify(next));
+      return next;
+    });
+    triggerPulse();
+    latest.current.onModelChange?.(row);
+    focusInput();
+  };
+
   const pick = (row: Row, autocompleteOnly = false) => {
-    if (open === 'model') {
-      setModelKey(row.key);
-      setModelOpen(false);
-      setModelSearch('');
-      setRecentModelKeys(prev => {
-        const next = [row.key, ...prev.filter(k => k !== row.key)].slice(0, 4);
-        safeSetItem('kova-recent-models', JSON.stringify(next));
-        return next;
-      });
-      triggerPulse();
-      const chosen = models.find(m => m.key === row.key);
-      if (chosen) latest.current.onModelChange?.(chosen);
-      focusInput();
-      return;
-    }
     const head = token ? draft.slice(0, token.start) : draft;
     const tail = token ? draft.slice(token.end) : '';
     if (open === 'slash' && !autocompleteOnly && latest.current.onCommandSelect?.(row)) {
@@ -709,6 +717,22 @@ const PromptBar: React.FC<PromptBarProps> = ({
     setPlusOpen(false);
     setDismissed(false);
     focusInput();
+  };
+
+  const onModelKey = (event: KeyboardEvent<HTMLInputElement | HTMLDivElement>) => {
+    if (event.nativeEvent.isComposing || !modelList.length) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      const start = activeModelIndex === undefined && defaultModelIndex < 0 ? (step > 0 ? -1 : 0) : modelCursor;
+      setActiveModelIndex((start + step + modelList.length) % modelList.length);
+    } else if (event.key === 'Enter' || (event.currentTarget.tagName !== 'INPUT' && event.key === ' ')) {
+      event.preventDefault();
+      pickModel(modelList[modelCursor]);
+    } else if (event.currentTarget.tagName !== 'INPUT' && (event.key === 'Home' || event.key === 'End')) {
+      event.preventDefault();
+      setActiveModelIndex(event.key === 'Home' ? 0 : modelList.length - 1);
+    }
   };
 
   const send = () => {
@@ -837,6 +861,14 @@ const PromptBar: React.FC<PromptBarProps> = ({
             open === 'at' ? 'Sources' : open === 'slash' ? 'Commands' : open === 'model' ? 'Models' : 'Effort'
           }
           data-kind={open}
+          onKeyDown={open === 'model' ? event => {
+            if (event.key === 'Tab') event.stopPropagation();
+            if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            event.stopPropagation();
+            setModelOpen(false);
+            modelTriggerRef.current?.focus({ preventScroll: true });
+          } : undefined}
         >
           {open === 'effort' ? (
             <>
@@ -883,101 +915,101 @@ const PromptBar: React.FC<PromptBarProps> = ({
             </>
           ) : open === 'model' ? (
             <div className="prompt-bar__model-panel">
-              <div className="prompt-bar__auth-tabs" role="group" aria-label="Model access method">
-                {(['subscription', 'api'] as const).map(mode => (
-                  <button key={mode} type="button" aria-pressed={modelMode === mode}
-                    onMouseDown={e => e.preventDefault()}
-                    onClick={() => { setModelMode(mode); setActive(0); setModelSearch(''); }}>
-                    {mode === 'subscription' ? 'Subscription' : 'API key'}
-                  </button>
-                ))}
+              <div className="prompt-bar__model-header">
+                <div className="prompt-bar__auth-tabs" role="radiogroup" aria-label="Model access method">
+                  {(['subscription', 'api'] as const).map(mode => (
+                    <label key={mode}>
+                      <input type="radio" name={`${menuId}-access`} checked={modelMode === mode}
+                        onChange={() => {
+                          setModelMode(mode);
+                          setModelProviderId(undefined);
+                          setActiveModelIndex(undefined);
+                          setModelSearch('');
+                        }} />
+                      <span>{mode === 'subscription' ? 'Subscription' : 'API key'}</span>
+                    </label>
+                  ))}
+                </div>
+                <label className="prompt-bar__search-wrap">
+                  <HugeiconsIcon icon={Search01Icon} size={16} strokeWidth={1.7} aria-hidden="true" />
+                  <input
+                    type="text"
+                    className="prompt-bar__search"
+                    placeholder="Search models"
+                    aria-label="Search models"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded="true"
+                    aria-controls={`${menuId}-models`}
+                    aria-activedescendant={modelOptionId}
+                    value={modelSearch}
+                    onChange={e => { setModelSearch(e.target.value); setActiveModelIndex(undefined); }}
+                    onKeyDown={onModelKey}
+                  />
+                </label>
               </div>
-              <div className="prompt-bar__search-wrap">
-                <input
-                  type="text"
-                  className="prompt-bar__search"
-                  placeholder="Search models"
-                  aria-label="Search models"
-                  role="combobox"
-                  aria-expanded="true"
-                  aria-controls={`${menuId}-models`}
-                  aria-activedescendant={list.length > 0 ? `${menuId}-${cursor}` : undefined}
-                  autoFocus
-                  value={modelSearch}
-                  onChange={e => { setModelSearch(e.target.value); setActive(0); }}
-                  onKeyDown={e => {
-                    if (e.key === 'ArrowUp' && !open && !(value ?? '').trim() && onRecallLastPrompt) {
-      e.preventDefault();
-      onRecallLastPrompt();
-      return;
-    }
-    if (e.key === 'Escape') {
-                      e.stopPropagation();
-                      setModelOpen(false);
-                      setModelSearch('');
-                      focusInput();
-                    } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && list.length > 0) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setActive((cursor + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length);
-                    } else if (e.key === 'Enter' && list.length > 0) {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      pick(list[cursor]);
-                    } else {
-                      e.stopPropagation();
-                    }
-                  }}
-                />
-              </div>
-              <div className="prompt-bar__model-scroll" role="listbox" id={`${menuId}-models`} aria-label="Models">
-                {modelGroups.map(group => (
-                  <div key={group.label} className="prompt-bar__group">
-                    <div className="prompt-bar__group-label">{group.label}</div>
-                    {group.rows.map(({ row, flatIndex }) => {
-                      const activeRow = row.key === model?.key;
-                      const isMainGroup = group.label !== 'Recent';
-                      const isCursorRow = isMainGroup && flatIndex === cursor;
-                      const logo = modelLogo(row.key, row.name, row.group);
-                      const glyph = (row.group ?? row.name).trim().charAt(0).toUpperCase() || 'K';
+              <div className="prompt-bar__model-columns">
+                {modelGroups.length > 0 && (
+                  <div className="prompt-bar__providers" role="radiogroup" aria-label="Model providers">
+                    {modelGroups.map(group => {
+                      const logo = modelLogo(group.brand, group.label);
                       return (
-                        <button
-                          key={`${group.label}-${row.key}`}
-                          ref={isMainGroup ? el => { rowRefs.current[flatIndex] = el; } : undefined}
-                          id={isMainGroup ? `${menuId}-${flatIndex}` : undefined}
-                          type="button"
-                          role="option"
-                          tabIndex={-1}
-                          aria-selected={isMainGroup ? isCursorRow : activeRow}
-                          className="prompt-bar__row prompt-bar__model-row"
-                          data-current={isCursorRow ? '' : undefined}
-                          onMouseDown={e => e.preventDefault()}
-                          onPointerMove={e => {
-                            if (isMainGroup && e.pointerType === 'mouse') setActive(flatIndex);
-                          }}
-                          onClick={() => pick(row)}
-                        >
+                        <label key={group.id} className="prompt-bar__provider" title={group.label}>
+                          <input type="radio" name={`${menuId}-providers`} checked={group.id === modelGroup?.id}
+                            onChange={() => { setModelProviderId(group.id); setActiveModelIndex(undefined); }} />
                           <span className="prompt-bar__model-glyph" aria-hidden="true">
-                            {row.icon ? renderIcon(row.icon, 13) : logo ? <img className="prompt-bar__brand-mark" src={logo} alt="" /> : glyph}
+                            {logo ? <img className="prompt-bar__brand-mark" src={logo} alt="" /> : group.label.charAt(0).toUpperCase()}
                           </span>
-                          <span className="prompt-bar__row-name">{row.name}</span>
-                          {row.execution ? (
-                            <span className="prompt-bar__row-mode" data-mode={row.execution}>
-                              {row.execution === 'direct' ? 'Direct completion · no tools' : 'Coding tools'}
-                            </span>
-                          ) : null}
-                          {row.tier ? <span className="prompt-bar__row-tier">{row.tier}</span> : null}
-                          {row.free ? <span className="prompt-bar__row-free">Free</span> : null}
-                          {!row.tier && !row.free && row.tag ? <span className="prompt-bar__row-tier">{row.tag}</span> : null}
-                          <span className="prompt-bar__row-check" data-on={activeRow ? '' : undefined}>
-                            <HugeiconsIcon icon={Tick02Icon} size={13} strokeWidth={2.5} />
-                          </span>
-                        </button>
+                          <span className="prompt-bar__row-name">{group.label}</span>
+                        </label>
                       );
                     })}
                   </div>
-                ))}
-                {list.length === 0 ? <div className="prompt-bar__empty">No models match “{modelSearch}”</div> : null}
+                )}
+                <div className="prompt-bar__model-scroll" role="listbox" id={`${menuId}-models`}
+                  aria-label={modelGroup ? `${modelGroup.label} models` : 'Models'}
+                  aria-activedescendant={modelOptionId} tabIndex={modelList.length ? 0 : -1} onKeyDown={onModelKey}>
+                  {modelList.map((row, i) => {
+                    const selected = row.key === model?.key;
+                    const logo = modelLogo(row.key, row.name, row.group);
+                    return (
+                      <button
+                        key={row.key}
+                        ref={i === modelCursor ? modelOptionRef : undefined}
+                        id={`${menuId}-model-${i}`}
+                        type="button"
+                        role="option"
+                        tabIndex={-1}
+                        aria-selected={selected}
+                        aria-description={row.execution === 'direct' ? 'Direct completion · no tools' : undefined}
+                        className="prompt-bar__row prompt-bar__model-row"
+                        data-current={i === modelCursor ? '' : undefined}
+                        title={row.name}
+                        onMouseDown={e => e.preventDefault()}
+                        onClick={() => pickModel(row)}
+                      >
+                        <span className="prompt-bar__model-glyph" aria-hidden="true">
+                          {row.icon ? renderIcon(row.icon, 16) : logo ? <img className="prompt-bar__brand-mark" src={logo} alt="" /> : row.name.charAt(0).toUpperCase()}
+                        </span>
+                        <span className="prompt-bar__row-name">{row.name}</span>
+                        {row.execution === 'direct' && (
+                          <span className="prompt-bar__row-mode" data-mode="direct" aria-hidden="true">Direct</span>
+                        )}
+                        {row.tier ? <span className="prompt-bar__row-tier">{row.tier}</span> : null}
+                        {row.free ? <span className="prompt-bar__row-free">Free</span> : null}
+                        {!row.tier && !row.free && row.tag ? <span className="prompt-bar__row-tier">{row.tag}</span> : null}
+                        <span className="prompt-bar__row-check" data-on={selected ? '' : undefined} aria-hidden="true">
+                          <HugeiconsIcon icon={Tick02Icon} size={16} strokeWidth={2.5} />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {modelList.length === 0 && (
+                  <div className="prompt-bar__empty" role="status">
+                    {modelSearch.trim() ? `No models match “${modelSearch.trim()}”` : 'No models available for this access method'}
+                  </div>
+                )}
               </div>
             </div>
           ) : (
@@ -1066,8 +1098,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
           placeholder={listening ? 'Listening…' : placeholder}
           aria-label="Prompt"
           aria-autocomplete="list"
-          aria-controls={open ? menuId : undefined}
-          aria-activedescendant={open && list.length ? `${menuId}-${cursor}` : undefined}
+          aria-controls={open === 'at' || open === 'slash' ? menuId : undefined}
+          aria-activedescendant={list.length ? `${menuId}-${cursor}` : undefined}
+          onFocus={modelOpen ? () => setModelOpen(false) : undefined}
           onChange={e => {
             setDraft(e.target.value);
             setCaret(e.target.selectionStart);
@@ -1109,8 +1142,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
           ) : null}
           <span className="prompt-bar__spacer" />
           <div className="prompt-bar__meta-picks">
-            {models.length > 0 ? (
+            {model ? (
               <button
+                ref={modelTriggerRef}
                 type="button"
                 className="prompt-bar__pick prompt-bar__pick--model"
                 aria-label="Choose model"
@@ -1122,24 +1156,33 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   : model.name}
                 aria-haspopup="dialog"
                 aria-expanded={modelOpen}
+                aria-controls={modelOpen ? menuId : undefined}
                 data-on={modelOpen ? '' : undefined}
                 onMouseDown={e => e.preventDefault()}
                 onClick={() => {
+                  if (modelOpen) {
+                    setModelOpen(false);
+                    modelTriggerRef.current?.focus({ preventScroll: true });
+                    return;
+                  }
                   setDismissed(true);
                   setPlusOpen(false);
                   setEffortOpen(false);
                   setModelSearch('');
-                  setModelMode(modelAuthMode(model.key, model.group));
-                  setActive(0);
-                  setModelOpen(v => !v);
+                  setModelMode(modelAuthMode(model.key, model.group, model.execution));
+                  setModelProviderId(undefined);
+                  setActiveModelIndex(undefined);
+                  setModelOpen(true);
                 }}
               >
+                {selectedModelLogo && <img className="prompt-bar__brand-mark" src={selectedModelLogo} alt="" />}
                 <span key={model.key} className="prompt-bar__swap" data-dir="up">{model.name}</span>
-                {model.execution ? (
-                  <span className="prompt-bar__pick-mode" data-mode={model.execution}>
-                    {model.execution === 'direct' ? 'Direct · no tools' : 'Coding tools'}
+                {model.execution === 'direct' ? (
+                  <span className="prompt-bar__pick-mode" data-mode="direct">
+                    Direct
                   </span>
                 ) : null}
+                <HugeiconsIcon icon={ArrowDown01Icon} size={13} strokeWidth={1.8} aria-hidden="true" />
               </button>
             ) : null}
             {efforts.length > 0 ? (
@@ -1162,6 +1205,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 }}
               >
                 <span key={level} className="prompt-bar__swap" data-dir={effortDir}>{level}</span>
+                <HugeiconsIcon icon={ArrowDown01Icon} size={12} strokeWidth={1.8} aria-hidden="true" />
               </button>
             ) : null}
           </div>
@@ -1186,50 +1230,34 @@ const PromptBar: React.FC<PromptBarProps> = ({
               )}
             </button>
           ) : null}
-          {!armed && onDictate ? (
-            <button
-              type="button"
-              className="prompt-bar__send prompt-bar__voice"
-              aria-label={listening ? 'Stop voice mode' : 'Voice mode'}
-              onMouseDown={e => e.preventDefault()}
-              onClick={toggleListen}
-            >
-              <svg className="prompt-bar__wave" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round">
-                <path d="M5 10.5v3M8.5 7.5v9M12 5v14M15.5 8v8M19 10.5v3" />
-              </svg>
-            </button>
-          ) : (
-            <>
-            {busy && canSend && onSteer && (
-              <button type="button" className="composer-run-btn" onClick={() => {
-                if (onSteer(draft.trim(), { attachments, model, effort: level })) {
-                  if (value !== undefined) onChange?.('');
-                  else setDraft('');
-                  setAttachments([]);
-                }
-              }}>Steer</button>
-            )}
-            <button
-              type="button"
-              className="prompt-bar__send"
-              disabled={!armed}
-              aria-label={busy && canSend && onQueue ? 'Queue message' : busy ? 'Stop' : 'Send'}
-              data-armed={armed ? '' : undefined}
-              data-pressed={pressed ? '' : undefined}
-              onMouseDown={e => e.preventDefault()}
-              onPointerDown={down}
-              onPointerUp={up}
-              onPointerCancel={up}
-              onPointerLeave={up}
-              onClick={() => {
-                if (busy && !(canSend && onQueue)) latest.current.onStop?.();
-                else send();
-              }}
-            >
-              <SendGlyph busy={busy && !(canSend && onQueue)} morphDuration={morphDuration} squash={squash} tilt={tilt} />
-            </button>
-            </>
+          {busy && canSend && onSteer && (
+            <button type="button" className="composer-run-btn" onClick={() => {
+              if (onSteer(draft.trim(), { attachments, model, effort: level })) {
+                if (value !== undefined) onChange?.('');
+                else setDraft('');
+                setAttachments([]);
+              }
+            }}>Steer</button>
           )}
+          <button
+            type="button"
+            className="prompt-bar__send"
+            disabled={!armed}
+            aria-label={busy && canSend && onQueue ? 'Queue message' : busy ? 'Stop' : 'Send'}
+            data-armed={armed ? '' : undefined}
+            data-pressed={pressed ? '' : undefined}
+            onMouseDown={e => e.preventDefault()}
+            onPointerDown={down}
+            onPointerUp={up}
+            onPointerCancel={up}
+            onPointerLeave={up}
+            onClick={() => {
+              if (busy && !(canSend && onQueue)) latest.current.onStop?.();
+              else send();
+            }}
+          >
+            <SendGlyph busy={busy && !(canSend && onQueue)} morphDuration={morphDuration} squash={squash} tilt={tilt} />
+          </button>
         </div>
       </div>
     </div>

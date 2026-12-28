@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   AI_AGENT_APPROVALS,
@@ -42,6 +42,8 @@ import { AgentMark, Icon, type WorkIconName } from './work-icons';
 import { DemoTag, DemoToast, MenuButton, useTransientNotice, WorkDialog } from './work-ui';
 import './work.css';
 import './work-v1.css';
+import './workspace-ai-team.css';
+import { findTaskAgent, type TaskAgentRequest } from '../taskAgentRequest';
 
 type Workspace = 'company' | 'personal';
 type AgentTab = 'conversation' | 'tasks' | 'activity' | 'memory';
@@ -269,10 +271,16 @@ function AgentSessionHistory({
   workspaceId,
   agentId,
   agentName,
+  taskDraft,
+  onTaskDraftHandled,
+  children,
 }: {
   workspaceId: string;
   agentId: string;
   agentName: string;
+  taskDraft?: TaskAgentRequest;
+  onTaskDraftHandled: () => void;
+  children: ReactNode;
 }) {
   const [rows, setRows] = useState<HistoryRow[] | null>(null);
   const [error, setError] = useState('');
@@ -281,6 +289,13 @@ function AgentSessionHistory({
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
   const gate = useRef(createRequestGate());
+  const entryRef = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (taskDraft === undefined) return;
+    setText(taskDraft.draft);
+    entryRef.current?.focus();
+    onTaskDraftHandled();
+  }, [taskDraft, onTaskDraftHandled]);
 
   useEffect(() => () => { gate.current.invalidate(); }, []);
 
@@ -316,7 +331,7 @@ function AgentSessionHistory({
 
   async function addEntry(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || rows === null) return;
     setError('');
     setNotice('');
     let cleanWorkspace: string;
@@ -350,18 +365,45 @@ function AgentSessionHistory({
     }
   }
 
-  return <section aria-label={`Session history for ${agentName}`}>
-    <div className="ox-tab-head">
-      <div>
-        <h2>Session history</h2>
-        <p>Workspace-scoped command history stored in the local SQLite database for {agentName}.</p>
-      </div>
-      {rows && <span className="ox-badge">{rows.length} {rows.length === 1 ? 'entry' : 'entries'}</span>}
+  return <section className="astra-agent-history" aria-label={`Session history for ${agentName}`}>
+    <div className="ox-thread" tabIndex={0} role="region" aria-label="Agent history and assignments">
+      {children}
+      <section className="astra-history-log" aria-label="Saved session history">
+        <div className="ox-tab-head">
+          <div>
+            <h2>Session history</h2>
+            <p>Save commands, prompts, and notes for {agentName} in this workspace. Entries stay in session history.</p>
+          </div>
+          {rows && <span className="ox-badge">{rows.length} {rows.length === 1 ? 'entry' : 'entries'}</span>}
+        </div>
+        {rows === null
+          ? <p role="status">Loading session history…</p>
+          : rows.length
+            ? <ol className="ox-timeline ox-timeline--roomy">
+                {rows.map(row => <li key={row.id} className="ox-timeline-item ox-timeline-item--system">
+                  <span className="ox-timeline-dot" aria-hidden="true" />
+                  <div>
+                    <p className="ox-activity-title"><strong>{row.agentId}</strong> · {row.text}</p>
+                    <p className="ox-activity-meta">{formatAgentTime(row.createdAt)} · workspace {row.workspaceId}</p>
+                  </div>
+                </li>)}
+              </ol>
+            : <div className="ox-tab-empty">
+                <Icon name="list" size={28} />
+                <h3>No session history yet</h3>
+                <p>Entries saved for {agentName} in this workspace will appear here.</p>
+              </div>}
+      </section>
     </div>
+    {notice && <p role="status" className="ox-form-note">{notice}</p>}
+    {error && <div role="alert"><p>{error}</p>
+      <button type="button" className="ox-btn ox-btn--outline" disabled={busy} onClick={() => setRevision(value => value + 1)}>Retry history</button>
+    </div>}
     <form className="ox-form" onSubmit={addEntry} noValidate>
       <div className="ox-field ox-field--full">
         <label htmlFor="ox-backend-history-text">Add session history entry</label>
         <textarea
+          ref={entryRef}
           id="ox-backend-history-text"
           rows={2}
           maxLength={8192}
@@ -372,33 +414,12 @@ function AgentSessionHistory({
         />
       </div>
       <div className="ox-form-actions">
-        <button type="submit" className="ox-btn ox-btn--primary" disabled={busy || !text.trim()}>
+        <button type="submit" className="ox-btn ox-btn--primary" disabled={busy || rows === null || !text.trim()}>
           <Icon name="plus" size={16} />
           {busy ? 'Saving…' : 'Save entry'}
         </button>
       </div>
     </form>
-    {notice && <p role="status" className="ox-form-note">{notice}</p>}
-    {error && <div role="alert"><p>{error}</p>
-      <button type="button" className="ox-btn ox-btn--outline" disabled={busy} onClick={() => setRevision(value => value + 1)}>Retry history</button>
-    </div>}
-    {rows === null
-      ? <p role="status">Loading session history…</p>
-      : rows.length
-        ? <ol className="ox-timeline ox-timeline--roomy">
-            {rows.map(row => <li key={row.id} className="ox-timeline-item ox-timeline-item--system">
-              <span className="ox-timeline-dot" aria-hidden="true" />
-              <div>
-                <p className="ox-activity-title"><strong>{row.agentId}</strong> · {row.text}</p>
-                <p className="ox-activity-meta">{formatAgentTime(row.createdAt)} · workspace {row.workspaceId}</p>
-              </div>
-            </li>)}
-          </ol>
-        : <div className="ox-tab-empty">
-            <Icon name="list" size={28} />
-            <h3>No session history yet</h3>
-            <p>Entries saved for {agentName} in this workspace will appear here.</p>
-          </div>}
   </section>;
 }
 
@@ -408,11 +429,15 @@ export default function AiTeamBackend({
   workspaceId,
   onOpenTasks,
   conversationsOnly = false,
+  taskAgentRequest,
+  onTaskAgentRequestHandled,
 }: {
   workspace: Workspace;
   workspaceId: string | null;
   onOpenTasks?: (workspace: Workspace) => void;
   conversationsOnly?: boolean;
+  taskAgentRequest?: TaskAgentRequest | null;
+  onTaskAgentRequestHandled?: () => void;
 }) {
   const isCompany = workspace === 'company';
   const [agents, setAgents] = useState<AiAgentRecord[] | null>(null);
@@ -426,6 +451,8 @@ export default function AiTeamBackend({
   const [activeTab, setActiveTab] = useState<AgentTab>('conversation');
   const [dialog, setDialog] = useState<'create' | 'edit' | null>(null);
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [historyDraft, setHistoryDraft] = useState<{ agentId: string; request: TaskAgentRequest } | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useTransientNotice();
   const loadGate = useRef(createRequestGate());
@@ -445,6 +472,8 @@ export default function AiTeamBackend({
       setActiveTab('conversation');
       setDialog(null);
       setReviewOpen(false);
+      setSettingsOpen(false);
+      setHistoryDraft(null);
       setSaving(false);
       return;
     }
@@ -461,6 +490,8 @@ export default function AiTeamBackend({
     setActiveTab('conversation');
     setDialog(null);
     setReviewOpen(false);
+    setSettingsOpen(false);
+    setHistoryDraft(null);
     setSaving(false);
     Promise.all([
       invoke<unknown>('ai_team_list', { workspaceId }),
@@ -547,31 +578,21 @@ export default function AiTeamBackend({
     return items.sort((a, b) => b.at - a.at || a.id.localeCompare(b.id)).slice(0, 50);
   }, [selected, agentTasks]);
 
-  const groups = useMemo(() => {
-    const definitions: { id: string; label: string; items: AiAgentRecord[] }[] = [
-      { id: 'orchestrator', label: 'ORCHESTRATOR', items: team.filter((agent) => agent.kind === 'orchestrator') },
-      { id: 'managers', label: 'MANAGERS', items: team.filter((agent) => agent.kind === 'manager') },
-    ];
-    if (!isCompany) {
-      definitions.push({
-        id: 'assistant',
-        label: 'PERSONAL ASSISTANT',
-        items: team.filter((agent) => agent.kind === 'assistant'),
-      });
-    } else if (team.some((agent) => agent.kind === 'assistant')) {
-      definitions.push({
-        id: 'assistant',
-        label: 'ASSISTANTS',
-        items: team.filter((agent) => agent.kind === 'assistant'),
-      });
+  useEffect(() => {
+    if (!taskAgentRequest || !onTaskAgentRequestHandled || !scopedAgents) return;
+    if (taskAgentRequest.workspace === workspace && taskAgentRequest.workspaceId === workspaceId) {
+      const target = findTaskAgent(scopedAgents, taskAgentRequest);
+      if (target) {
+        setDepartment(target.department);
+        setSelectedId(target.id);
+        setActiveTab('conversation');
+        setHistoryDraft({ agentId: target.id, request: taskAgentRequest });
+      } else {
+        setNotice(`No unique agent named ${taskAgentRequest.name} is available in this workspace.`);
+      }
     }
-    definitions.push({
-      id: 'employees',
-      label: isCompany ? 'EMPLOYEES' : 'SPECIALISTS',
-      items: team.filter((agent) => agent.kind === 'employee'),
-    });
-    return definitions;
-  }, [team, isCompany]);
+    onTaskAgentRequestHandled();
+  }, [taskAgentRequest, onTaskAgentRequestHandled, workspace, workspaceId, scopedAgents, setNotice]);
 
   function refresh() {
     if (saving) return;
@@ -582,11 +603,13 @@ export default function AiTeamBackend({
 
   function selectAgent(id: string) {
     setSelectedId(id);
+    setHistoryDraft(null);
     setActiveTab('conversation');
     setActionError('');
   }
 
   function changeDepartment(nextDepartment: string) {
+    setHistoryDraft(null);
     setDepartment(nextDepartment);
     const nextTeam = (scopedAgents ?? []).filter((agent) => agent.department === nextDepartment);
     const nextAgent = nextTeam.find((agent) => agent.kind === 'orchestrator') ?? nextTeam[0];
@@ -735,94 +758,46 @@ export default function AiTeamBackend({
     : [];
 
   return (
-    <div className="ox-screen ox-v1 ox-ai" data-workspace={workspace} data-screen="ai-team">
-      <aside className="ox-ai-side" aria-label={isCompany ? 'AI organization directory' : 'Personal AI directory'}>
-        <div className="ox-side-head">
-          <h1>AI organization</h1>
-          <p>{isCompany ? 'Company AI team and agents' : 'Your private AI team and assistant'}</p>
-        </div>
-        <hr className="ox-rule" />
-
-        {isCompany ? (
-          <>
-            <h2 className="ox-side-label">DEPARTMENT</h2>
+    <div className="ox-screen ox-v1 ox-ai astra-ai" data-workspace={workspace} data-screen="ai-team">
+      <header className="astra-ai-header">
+        <h1>AI Team</h1>
+        <div className="astra-ai-controls">
+          {isCompany ? (
             <label className="ox-dept-select">
               <span className="ox-sr">Department</span>
-              <Icon name="code" size={20} />
-              <select
-                value={department}
-                disabled={loading || saving || agents === null}
-                onChange={(event) => changeDepartment(event.target.value)}
-              >
-                {departments.map((name) => (
-                  <option key={name}>{name}</option>
-                ))}
+              <select value={department} disabled={loading || saving || agents === null} onChange={event => changeDepartment(event.target.value)}>
+                {departments.map(name => <option key={name}>{name}</option>)}
               </select>
               <Icon name="chevron-down" size={18} className="ox-select-chevron" />
             </label>
-          </>
-        ) : (
-          <>
-            <h2 className="ox-side-label">WORKSPACE</h2>
-            <div className="ox-scope-pill">
-              <Icon name="user" size={20} />
-              <span>Personal workspace</span>
-              <span className="ox-scope-private">Private</span>
-            </div>
-          </>
-        )}
-
-        <hr className="ox-rule" />
-
-        {groups.map((group) => (
-          <section key={group.id} className="ox-team-group" aria-label={group.label.toLowerCase()}>
-            <h2 className="ox-side-label">{group.label}</h2>
-            {group.items.length === 0 ? (
-              <p className="ox-team-empty">None added yet.</p>
-            ) : (
-              <div className="ox-team-list">
-                {group.items.map((agent) => {
-                  const isSelected = agent.id === selected?.id;
-                  return (
-                    <button
-                      key={agent.id}
-                      type="button"
-                      className={`ox-agent-item ${isSelected ? 'is-active' : ''}`}
-                      aria-pressed={isSelected}
-                      onClick={() => selectAgent(agent.id)}
-                    >
-                      <AgentGlyph agent={agent} size={34} />
-                      <span className="ox-agent-item-body">
-                        <span className="ox-agent-item-name">
-                          <strong>{agent.name}</strong>
-                          <span className="ox-badge">AI</span>
-                        </span>
-                        <span className="ox-agent-item-role">{agent.role}</span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            {group.id !== 'employees' && <hr className="ox-rule ox-rule--soft" />}
-          </section>
-        ))}
-
-        <hr className="ox-rule" />
-        <button
-          type="button"
-          className="ox-create-agent"
-          onClick={() => setDialog('create')}
-          disabled={loading || saving || agents === null}
-        >
-          <Icon name="plus" size={19} />
-          Create agent
+          ) : <span className="ox-scope-pill"><Icon name="user" size={16} /> Personal workspace</span>}
+          {selected && <button type="button" className="ox-icon-btn" aria-label={`Settings for ${selected.name}`} aria-haspopup="dialog" onClick={() => setSettingsOpen(true)}>
+            <Icon name="gear" size={21} />
+          </button>}
+        </div>
+      </header>
+      <div className="astra-ai-roster">
+        <div className="ox-team-list" role="group" aria-label="Agents in this workspace">
+          {team.map(agent => (
+            <button
+              key={agent.id}
+              type="button"
+              className={`ox-agent-item ${agent.id === selected?.id ? 'is-active' : ''}`}
+              aria-pressed={agent.id === selected?.id}
+              onClick={() => selectAgent(agent.id)}
+            >
+              <AgentGlyph agent={agent} size={42} />
+              <span className="ox-agent-item-body">
+                <span className="ox-agent-item-name"><strong>{agent.name}</strong></span>
+                <span className="ox-agent-item-role" title={agent.role}>{agent.role}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+        <button type="button" className="ox-create-agent" aria-label="Create agent" title="Create agent" onClick={() => setDialog('create')} disabled={loading || saving || agents === null}>
+          <Icon name="plus" size={24} />
         </button>
-        <p className="ox-side-note">
-          <DemoTag>Rust backend</DemoTag>
-          Workspace-scoped · {scopedAgents?.length ?? 0} agent{scopedAgents?.length === 1 ? '' : 's'}
-        </p>
-      </aside>
+      </div>
 
       <main className="ox-ai-main">
         {actionError && (
@@ -866,17 +841,7 @@ export default function AiTeamBackend({
         ) : selected ? (
           <>
             <header className="ox-agent-head">
-              <AgentGlyph agent={selected} size={54} />
-              <div className="ox-agent-title">
-                <div className="ox-agent-name-row">
-                  <h1>{selected.name}</h1>
-                  <span className="ox-badge ox-badge--lg">AI</span>
-                </div>
-                <p>
-                  {selected.role}
-                  {!isCompany ? ' · Personal workspace' : ` · ${selected.department}`}
-                </p>
-              </div>
+              <h2 className="ox-sr">{selected.name}</h2>
               <div className="ox-agent-head-actions">
                 <span className={`ox-status ox-status--${statusClass(selected.status)}`}>
                   <span className="ox-status-dot" aria-hidden="true" />
@@ -922,7 +887,14 @@ export default function AiTeamBackend({
               aria-labelledby={conversationsOnly ? undefined : `ox-backend-tab-${activeTab}`}
             >
               {activeTab === 'conversation' && (
-                <div className="ox-thread">
+                <AgentSessionHistory
+                  key={selected.id}
+                  workspaceId={workspaceId}
+                  agentId={selected.id}
+                  taskDraft={historyDraft?.agentId === selected.id ? historyDraft.request : undefined}
+                  onTaskDraftHandled={() => setHistoryDraft(null)}
+                  agentName={selected.name}
+                >
                   <div className="ox-msg ox-msg--agent">
                     <AgentGlyph agent={selected} size={44} />
                     <div className="ox-msg-body">
@@ -931,48 +903,20 @@ export default function AiTeamBackend({
                         <span className="ox-badge">AI</span>
                         <time>{formatAgentTime(selected.updatedAt)}</time>
                       </div>
-                      <p className="ox-msg-text">
-                        {selected.role} in {selected.department}. Provider label: {selected.provider};
-                        device label: {selected.device}.
-                      </p>
+                      <p className="ox-msg-text">{selected.role} · {selected.department}</p>
                     </div>
                   </div>
 
                   <div className="ox-reply-block">
-                    <div className="ox-table-wrap">
-                      <table className="ox-delegation">
-                        <caption className="ox-sr">Workspace tasks assigned to {selected.name}</caption>
-                        <thead>
-                          <tr>
-                            <th scope="col">Task</th>
-                            <th scope="col">Area</th>
-                            <th scope="col">Status</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {agentTasks.length ? agentTasks.slice(0, 5).map((task) => (
-                            <tr key={task.id}>
-                              <td>
-                                <span className="ox-delegation-agent">
-                                  <Icon name="check-square" size={20} />
-                                  <strong>{task.title}</strong>
-                                </span>
-                              </td>
-                              <td>{task.area}</td>
-                              <td>
-                                <span className={`ox-status-chip ox-status-chip--${task.status}`}>
-                                  {taskStatusLabel(task.status)}
-                                </span>
-                              </td>
-                            </tr>
-                          )) : (
-                            <tr>
-                              <td colSpan={3}>No workspace tasks are assigned to this agent yet.</td>
-                            </tr>
-                          )}
-                        </tbody>
-                      </table>
-                    </div>
+                    {agentTasks.length ? (
+                      <ul className="astra-delegation" aria-label={`Workspace tasks assigned to ${selected.name}`}>
+                        {agentTasks.slice(0, 5).map(task => <li key={task.id}>
+                          <span className="astra-delegation-agent"><Icon name="check-square" size={20} /><strong>{task.title}</strong></span>
+                          <span>{task.area}</span>
+                          <span className={`ox-status-chip ox-status-chip--${task.status}`}>{taskStatusLabel(task.status)}</span>
+                        </li>)}
+                      </ul>
+                    ) : <p className="ox-form-note">No workspace tasks assigned to {selected.name}.</p>}
 
                     <div className="ox-reply-actions">
                       <button
@@ -985,25 +929,15 @@ export default function AiTeamBackend({
                       </button>
                       <button
                         type="button"
-                        className="ox-btn ox-btn--outline"
+                        className="ox-btn ox-btn--outline astra-open-tasks"
                         onClick={openTasks}
                       >
                         <Icon name="external" size={18} />
-                        Open in Tasks
+                        Open tasks
                       </button>
                     </div>
-
-                    <p className="ox-form-note" style={{ marginTop: 12 }}>
-                      Roster, settings and assigned tasks come from the workspace Rust backend.
-                      Session history is connected below; live agent chat and execution are not connected from this screen.
-                    </p>
-                    <AgentSessionHistory
-                      workspaceId={workspaceId}
-                      agentId={selected.id}
-                      agentName={selected.name}
-                    />
                   </div>
-                </div>
+                </AgentSessionHistory>
               )}
 
               {activeTab === 'tasks' && (
@@ -1015,7 +949,7 @@ export default function AiTeamBackend({
                     </div>
                     <button type="button" className="ox-btn ox-btn--outline" onClick={openTasks}>
                       <Icon name="external" size={17} />
-                      Open in Tasks
+                      Open tasks
                     </button>
                   </div>
                   {agentTasks.length ? (
@@ -1141,127 +1075,118 @@ export default function AiTeamBackend({
         )}
       </main>
 
-      <aside className="ox-ai-settings" aria-label="Agent settings">
-        {selected && (
-          <>
-            <div className="ox-settings-head">
-              <h2>Agent settings</h2>
-              <p>
-                Configure {selected.name} for {isCompany ? selected.department : 'personal use'}
-              </p>
-            </div>
-            <hr className="ox-rule" />
-            <dl className="ox-settings-list">
-              <div className="ox-setting-row">
-                <dt>
-                  <Icon name="cube" size={21} />
-                  Provider
-                </dt>
-                <dd className="ox-setting-static">{selected.provider}</dd>
-              </div>
-              <div className="ox-setting-row">
-                <dt>
-                  <Icon name="laptop" size={21} />
-                  Device
-                </dt>
-                <dd className="ox-setting-device">
-                  <span>
-                    {selected.device} · <span className="ox-online-dot" aria-hidden="true" />{' '}
-                    {selected.online ? 'Online' : 'Offline'}
-                  </span>
-                </dd>
-              </div>
-              <div className="ox-setting-row">
-                <dt>
-                  <Icon name="shield" size={21} />
-                  <label htmlFor="ox-backend-permissions">Permissions</label>
-                </dt>
-                <dd>
-                  <span className="ox-setting-select">
-                    <select
-                      id="ox-backend-permissions"
-                      value={selected.permissions}
-                      disabled={saving}
-                      onChange={(event) => changeSetting(
-                        { permissions: event.target.value as AiAgentPermission },
-                        `Saved ${selected.name}'s permissions.`,
-                      )}
-                    >
-                      {AI_AGENT_PERMISSIONS.map((permission) => (
-                        <option key={permission}>{permission}</option>
-                      ))}
-                    </select>
-                    <Icon name="chevron-down" size={17} />
-                  </span>
-                </dd>
-              </div>
-              <div className="ox-setting-row">
-                <dt>
-                  <Icon name="wallet" size={21} />
-                  <label htmlFor="ox-backend-budget">Budget per run</label>
-                </dt>
-                <dd>
-                  <span className="ox-setting-select">
-                    <select
-                      id="ox-backend-budget"
-                      value={selected.budget}
-                      disabled={saving}
-                      onChange={(event) => changeSetting(
-                        { budget: event.target.value as AiAgentBudget },
-                        `Saved ${selected.name}'s budget label.`,
-                      )}
-                    >
-                      {AI_AGENT_BUDGETS.map((budget) => (
-                        <option key={budget}>{budget}</option>
-                      ))}
-                    </select>
-                    <Icon name="chevron-down" size={17} />
-                  </span>
-                </dd>
-              </div>
-              <div className="ox-setting-row">
-                <dt>
-                  <Icon name="check-circle" size={21} />
-                  <label htmlFor="ox-backend-approvals">Approvals</label>
-                </dt>
-                <dd>
-                  <span className="ox-setting-select">
-                    <select
-                      id="ox-backend-approvals"
-                      value={selected.approvals}
-                      disabled={saving}
-                      onChange={(event) => changeSetting(
-                        { approvals: event.target.value as AiAgentApproval },
-                        `Saved ${selected.name}'s approval setting.`,
-                      )}
-                    >
-                      {AI_AGENT_APPROVALS.map((approval) => (
-                        <option key={approval}>{approval}</option>
-                      ))}
-                    </select>
-                    <Icon name="chevron-down" size={17} />
-                  </span>
-                </dd>
-              </div>
-            </dl>
-            <hr className="ox-rule" />
-            <button
-              type="button"
-              className="ox-edit-agent"
-              onClick={() => setDialog('edit')}
-              disabled={saving}
-            >
-              <Icon name="pencil" size={18} />
-              Edit agent
-            </button>
-            <p className="ox-settings-note">
-              <DemoTag>Rust backend</DemoTag>
-              Settings persist to this workspace's AI team database. Provider and device are labels
-              only; no process is launched.
-            </p>
-          </>
-        )}
-      </aside>
+      {settingsOpen && selected && (
+        <WorkDialog title={`Settings for ${selected.name}`} onClose={() => setSettingsOpen(false)}>
+        <dl className="ox-settings-list">
+          <div className="ox-setting-row">
+            <dt>
+              <Icon name="cube" size={21} />
+              Provider
+            </dt>
+            <dd className="ox-setting-static">{selected.provider}</dd>
+          </div>
+          <div className="ox-setting-row">
+            <dt>
+              <Icon name="laptop" size={21} />
+              Device
+            </dt>
+            <dd className="ox-setting-device">
+              <span>
+                {selected.device} · <span className="ox-online-dot" aria-hidden="true" />{' '}
+                {selected.online ? 'Online' : 'Offline'}
+              </span>
+            </dd>
+          </div>
+          <div className="ox-setting-row">
+            <dt>
+              <Icon name="shield" size={21} />
+              <label htmlFor="ox-backend-permissions">Permissions</label>
+            </dt>
+            <dd>
+              <span className="ox-setting-select">
+                <select
+                  id="ox-backend-permissions"
+                  value={selected.permissions}
+                  disabled={saving}
+                  onChange={(event) => changeSetting(
+                    { permissions: event.target.value as AiAgentPermission },
+                    `Saved ${selected.name}'s permissions.`,
+                  )}
+                >
+                  {AI_AGENT_PERMISSIONS.map((permission) => (
+                    <option key={permission}>{permission}</option>
+                  ))}
+                </select>
+                <Icon name="chevron-down" size={17} />
+              </span>
+            </dd>
+          </div>
+          <div className="ox-setting-row">
+            <dt>
+              <Icon name="wallet" size={21} />
+              <label htmlFor="ox-backend-budget">Budget per run</label>
+            </dt>
+            <dd>
+              <span className="ox-setting-select">
+                <select
+                  id="ox-backend-budget"
+                  value={selected.budget}
+                  disabled={saving}
+                  onChange={(event) => changeSetting(
+                    { budget: event.target.value as AiAgentBudget },
+                    `Saved ${selected.name}'s budget label.`,
+                  )}
+                >
+                  {AI_AGENT_BUDGETS.map((budget) => (
+                    <option key={budget}>{budget}</option>
+                  ))}
+                </select>
+                <Icon name="chevron-down" size={17} />
+              </span>
+            </dd>
+          </div>
+          <div className="ox-setting-row">
+            <dt>
+              <Icon name="check-circle" size={21} />
+              <label htmlFor="ox-backend-approvals">Approvals</label>
+            </dt>
+            <dd>
+              <span className="ox-setting-select">
+                <select
+                  id="ox-backend-approvals"
+                  value={selected.approvals}
+                  disabled={saving}
+                  onChange={(event) => changeSetting(
+                    { approvals: event.target.value as AiAgentApproval },
+                    `Saved ${selected.name}'s approval setting.`,
+                  )}
+                >
+                  {AI_AGENT_APPROVALS.map((approval) => (
+                    <option key={approval}>{approval}</option>
+                  ))}
+                </select>
+                <Icon name="chevron-down" size={17} />
+              </span>
+            </dd>
+          </div>
+        </dl>
+        <hr className="ox-rule" />
+        <button
+          type="button"
+          className="ox-edit-agent"
+          onClick={() => { setSettingsOpen(false); setDialog('edit'); }}
+          disabled={saving}
+        >
+          <Icon name="pencil" size={18} />
+          Edit agent
+        </button>
+        <p className="ox-settings-note">
+          <DemoTag>Rust backend</DemoTag>
+          Settings persist to this workspace's AI team database. Provider and device are labels
+          only; no process is launched.
+        </p>
+        </WorkDialog>
+      )}
 
       {reviewOpen && selected && (
         <WorkDialog
@@ -1313,7 +1238,7 @@ export default function AiTeamBackend({
                 }}
               >
                 <Icon name="external" size={18} />
-                Open in Tasks
+                Open tasks
               </button>
             </div>
           </div>

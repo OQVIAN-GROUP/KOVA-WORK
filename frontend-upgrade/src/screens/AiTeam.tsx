@@ -1,22 +1,33 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import AiTeamBackend from './AiTeamBackend';
 import ThoughtLine from '../components/ThoughtLine';
 import { demoThought, type DemoThought } from '../demoThought';
 import './work.css';
 import './work-v1.css';
+import './workspace-ai-team.css';
+import { findTaskAgent, type TaskAgentRequest } from '../taskAgentRequest';
 import { AgentMark, Icon, type WorkIconName } from './work-icons';
-import { Avatar, DemoTag, DemoToast, MenuButton, WorkDialog, useTransientNotice } from './work-ui';
-import ahnafLargePhoto from '../assets/avatars/ahnaf-lg.png';
+import { DemoTag, DemoToast, MenuButton, WorkDialog, useTransientNotice } from './work-ui';
 
 export type Workspace = 'company' | 'personal';
 export type AiTeamScreenProps = {
   workspace: Workspace;
   workspaceId?: string | null;
   conversationsOnly?: boolean;
-  /** Optional shell hook: called by the "Open in Tasks" buttons. */
+  taskAgentRequest?: TaskAgentRequest | null;
+  onTaskAgentRequestHandled?: () => void;
+  /** Optional shell hook: called by the "Open tasks" buttons. */
   onOpenTasks?: (workspace: Workspace) => void;
 };
+
+const ENGINEERING_ROLES = new Map([
+  ['Engineering orchestrator', 'Orchestrator'],
+  ['Engineering execution agent', 'Engineering'],
+  ['Requirements & planning agent', 'Planning'],
+  ['Testing & quality agent', 'Testing'],
+  ['Release & operations manager', 'Operations'],
+]);
 
 type AgentKind = 'orchestrator' | 'manager' | 'assistant' | 'employee';
 type AgentIcon = WorkIconName | 'brand';
@@ -90,8 +101,6 @@ type Directory = {
 };
 
 type ReactionState = { thumb: number; check: number; thumbed: boolean; checked: boolean };
-
-const USER = { kind: 'human' as const, name: 'Ahnaf', photo: ahnafLargePhoto };
 
 const TABS: { id: AgentTab; label: string; icon: WorkIconName }[] = [
   { id: 'conversation', label: 'Conversation', icon: 'message' },
@@ -379,7 +388,7 @@ function engineeringTeam(): Agent[] {
     ],
   });
 
-  return [atlas, leadOps, forge, nova, testPilot];
+  return [atlas, forge, nova, testPilot, leadOps];
 }
 
 function genericTeam(department: string, definitions: { name: string; role: string; kind: AgentKind; icon: AgentIcon }[]): Agent[] {
@@ -790,7 +799,7 @@ function AgentFormDialog({
   );
 }
 
-function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
+function AiTeamDemo({ workspace, workspaceId = null, onOpenTasks, taskAgentRequest, onTaskAgentRequestHandled }: AiTeamScreenProps) {
   const isCompany = workspace === 'company';
   const [directory, setDirectory] = useState<Directory>(() => makeDirectory(workspace));
   const [department, setDepartment] = useState(isCompany ? 'Engineering' : 'Personal');
@@ -804,9 +813,12 @@ function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
   );
   const [draft, setDraft] = useState('');
   const [reviewOpen, setReviewOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [agentDialog, setAgentDialog] = useState<'create' | 'edit' | null>(null);
   const [notice, setNotice] = useTransientNotice();
   const threadEndRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLInputElement>(null);
+  const previousThread = useRef<{ agentId: string; length: number } | null>(null);
   const replyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const replyAgent = useRef<string | null>(null);
   const [pendingAgent, setPendingAgent] = useState<string | null>(null);
@@ -834,6 +846,7 @@ function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
     setActiveTab('conversation');
     setDraft('');
     setReviewOpen(false);
+    setSettingsOpen(false);
     setAgentDialog(null);
   }, [workspace]);
 
@@ -844,24 +857,29 @@ function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
   const hasTabs = TABS;
 
   useEffect(() => {
-    if (activeTab !== 'conversation') return;
-    threadEndRef.current?.scrollIntoView({ block: 'end' });
+    const previous = previousThread.current;
+    previousThread.current = { agentId: selectedId, length: messages.length };
+    if (activeTab === 'conversation' && previous?.agentId === selectedId && previous.length < messages.length) {
+      threadEndRef.current?.scrollIntoView({ block: 'nearest' });
+    }
   }, [activeTab, messages.length, selectedId]);
 
-  const groups = useMemo(() => {
-    if (isCompany) {
-      return [
-        { id: 'orchestrator', label: 'ORCHESTRATOR', items: team.filter((entry) => entry.kind === 'orchestrator') },
-        { id: 'managers', label: 'MANAGERS', items: team.filter((entry) => entry.kind === 'manager') },
-        { id: 'employees', label: 'EMPLOYEES', items: team.filter((entry) => entry.kind === 'employee') },
-      ];
+  useEffect(() => {
+    if (!taskAgentRequest || !onTaskAgentRequestHandled) return;
+    if (taskAgentRequest.workspace === workspace && taskAgentRequest.workspaceId === workspaceId) {
+      const target = findTaskAgent(Object.values(directory.teams).flat(), taskAgentRequest);
+      if (target) {
+        setDepartment(target.department);
+        setSelectedId(target.id);
+        setActiveTab('conversation');
+        setDraft(taskAgentRequest.draft);
+        requestAnimationFrame(() => composerRef.current?.focus());
+      } else {
+        setNotice(`No unique agent named ${taskAgentRequest.name} is available in this workspace.`);
+      }
     }
-    return [
-      { id: 'orchestrator', label: 'ORCHESTRATOR', items: team.filter((entry) => entry.kind === 'orchestrator') },
-      { id: 'assistant', label: 'PERSONAL ASSISTANT', items: team.filter((entry) => entry.kind === 'assistant') },
-      { id: 'employees', label: 'SPECIALISTS', items: team.filter((entry) => entry.kind === 'employee') },
-    ];
-  }, [isCompany, team]);
+    onTaskAgentRequestHandled();
+  }, [taskAgentRequest, onTaskAgentRequestHandled, workspace, workspaceId, directory.teams, setNotice]);
 
   function selectAgent(id: string) {
     setSelectedId(id);
@@ -949,6 +967,7 @@ function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
     setActiveTab('conversation');
     setDraft('');
     setReviewOpen(false);
+    setSettingsOpen(false);
     setAgentDialog(null);
     setNotice('Demo workspace reset to its original sample data.');
   }
@@ -1059,101 +1078,53 @@ function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
     : [];
 
   return (
-    <div className="ox-screen ox-v1 ox-ai" data-workspace={workspace}>
-      <aside className="ox-ai-side" aria-label={isCompany ? 'AI organization directory' : 'Personal AI directory'}>
-        <div className="ox-side-head">
-          <h1>AI organization</h1>
-          <p>{isCompany ? 'Company AI team and agents' : 'Your private AI team and assistant'}</p>
-        </div>
-        <hr className="ox-rule" />
-
-        {isCompany ? (
-          <>
-            <h2 className="ox-side-label">DEPARTMENT</h2>
+    <div className="ox-screen ox-v1 ox-ai astra-ai" data-workspace={workspace}>
+      <header className="astra-ai-header">
+        <h1>AI Team</h1>
+        <DemoTag>Local preview</DemoTag>
+        <div className="astra-ai-controls">
+          {isCompany ? (
             <label className="ox-dept-select">
               <span className="ox-sr">Department</span>
-              <Icon name="code" size={20} />
-              <select value={department} onChange={(event) => changeDepartment(event.target.value)}>
-                {directory.departments.map((name) => (
-                  <option key={name}>{name}</option>
-                ))}
+              <select value={department} onChange={event => changeDepartment(event.target.value)}>
+                {directory.departments.map(name => <option key={name}>{name}</option>)}
               </select>
               <Icon name="chevron-down" size={18} className="ox-select-chevron" />
             </label>
-          </>
-        ) : (
-          <>
-            <h2 className="ox-side-label">WORKSPACE</h2>
-            <div className="ox-scope-pill">
-              <Icon name="user" size={20} />
-              <span>Personal workspace</span>
-              <span className="ox-scope-private">Private</span>
-            </div>
-          </>
-        )}
-
-        <hr className="ox-rule" />
-
-        {groups.map((group) => (
-          <section key={group.id} className="ox-team-group" aria-label={group.label.toLowerCase()}>
-            <h2 className="ox-side-label">{group.label}</h2>
-            {group.items.length === 0 ? (
-              <p className="ox-team-empty">None added yet.</p>
-            ) : (
-              <div className="ox-team-list">
-                {group.items.map((entry) => {
-                  const isSelected = entry.id === agent?.id;
-                  return (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      className={`ox-agent-item ${isSelected ? 'is-active' : ''}`}
-                      aria-pressed={isSelected}
-                      onClick={() => selectAgent(entry.id)}
-                    >
-                      <AgentGlyph agent={entry} size={34} />
-                      <span className="ox-agent-item-body">
-                        <span className="ox-agent-item-name">
-                          <strong>{entry.name}</strong>
-                          <span className="ox-badge">AI</span>
-                        </span>
-                        <span className="ox-agent-item-role">{entry.role}</span>
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-            {group.id !== 'employees' && <hr className="ox-rule ox-rule--soft" />}
-          </section>
-        ))}
-
-        <hr className="ox-rule" />
-        <button type="button" className="ox-create-agent" onClick={() => setAgentDialog('create')}>
-          <Icon name="plus" size={19} />
-          Create agent
+          ) : <span className="ox-scope-pill"><Icon name="user" size={16} /> Personal workspace</span>}
+          {agent && <button type="button" className="ox-icon-btn" aria-label={`Settings for ${agent.name}`} aria-haspopup="dialog" onClick={() => setSettingsOpen(true)}>
+            <Icon name="gear" size={21} />
+          </button>}
+        </div>
+      </header>
+      <div className="astra-ai-roster">
+        <div className="ox-team-list" role="group" aria-label="Agents in this workspace">
+          {team.map(entry => (
+            <button
+              key={entry.id}
+              type="button"
+              className={`ox-agent-item ${entry.id === agent?.id ? 'is-active' : ''}`}
+              aria-pressed={entry.id === agent?.id}
+              onClick={() => selectAgent(entry.id)}
+            >
+              <AgentGlyph agent={entry} size={42} />
+              <span className="ox-agent-item-body">
+                <span className="ox-agent-item-name"><strong>{entry.name}</strong></span>
+                <span className="ox-agent-item-role" title={entry.role}><span aria-hidden="true">{ENGINEERING_ROLES.get(entry.role) ?? entry.role}</span><span className="ox-sr">{entry.role}</span></span>
+              </span>
+            </button>
+          ))}
+        </div>
+        <button type="button" className="ox-create-agent" aria-label="Create agent" title="Create agent" onClick={() => setAgentDialog('create')}>
+          <Icon name="plus" size={24} />
         </button>
-        <p className="ox-side-note">
-          <DemoTag>Demo data</DemoTag>
-          Local only · no agents connected
-        </p>
-      </aside>
+      </div>
 
       <main className="ox-ai-main">
         {agent ? (
           <>
             <header className="ox-agent-head">
-              <AgentGlyph agent={agent} size={54} />
-              <div className="ox-agent-title">
-                <div className="ox-agent-name-row">
-                  <h1>{agent.name}</h1>
-                  <span className="ox-badge ox-badge--lg">AI</span>
-                </div>
-                <p>
-                  {agent.role}
-                  {!isCompany && agent.kind === 'assistant' ? ' · Personal workspace' : !isCompany ? ' · Personal workspace' : ''}
-                </p>
-              </div>
+              <h2 className="ox-sr">{agent.name}</h2>
               <div className="ox-agent-head-actions">
                 <span className={`ox-status ox-status--${statusClass(agent.status)}`}>
                   <span className="ox-status-dot" aria-hidden="true" />
@@ -1193,16 +1164,12 @@ function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
             >
               {activeTab === 'conversation' && (
                 <>
-                  <div className="ox-thread">
+                  <div className="ox-thread" tabIndex={0} role="region" aria-label="Conversation history">
                     {messages.map((message) => {
                       const isUser = message.sender === 'user';
                       return (
                         <div key={message.id} className={`ox-msg ${isUser ? 'ox-msg--user' : 'ox-msg--agent'}`}>
-                          {isUser ? (
-                            <Avatar actor={USER} size={44} />
-                          ) : (
-                            <AgentGlyph agent={agent} size={44} />
-                          )}
+                          {!isUser && <AgentGlyph agent={agent} size={44} />}
                           <div className="ox-msg-body">
                             <div className="ox-msg-by">
                               <strong>{isUser ? 'Ahnaf' : agent.name}</strong>
@@ -1222,43 +1189,22 @@ function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
                     })}
 
                     <div className="ox-reply-block">
-                      <div className="ox-table-wrap">
-                        <table className="ox-delegation">
-                          <caption className="ox-sr">Proposed assignments for {agent.name}</caption>
-                          <thead>
-                            <tr>
-                              <th scope="col">Agent</th>
-                              <th scope="col">Assignment</th>
-                              <th scope="col">Status</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {agent.delegation.map((row) => (
-                              <tr key={row.id}>
-                                <td>
-                                  <span className="ox-delegation-agent">
-                                    <Icon name={row.icon} size={20} />
-                                    <strong>{row.agent}</strong>
-                                  </span>
-                                </td>
-                                <td>{row.assignment}</td>
-                                <td>
-                                  <span className={`ox-dep-chip ox-dep-chip--${statusClass(row.status)}`}>{row.status}</span>
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+                      {agent.delegation.length > 0 && <ul className="astra-delegation" aria-label={`Proposed assignments for ${agent.name}`}>
+                        {agent.delegation.map(row => <li key={row.id}>
+                          <span className="astra-delegation-agent"><Icon name={row.icon} size={20} /><strong>{row.agent}</strong></span>
+                          <span>{row.assignment}</span>
+                          <span className={`ox-dep-chip ox-dep-chip--${statusClass(row.status)}`}>{row.status}</span>
+                        </li>)}
+                      </ul>}
 
                       <div className="ox-reply-actions">
                         <button type="button" className="ox-btn ox-btn--primary" onClick={() => setReviewOpen(true)}>
                           <Icon name="play" size={18} />
                           {agent.actionLabel}
                         </button>
-                        <button type="button" className="ox-btn ox-btn--outline" onClick={openTasks}>
+                        <button type="button" className="ox-btn ox-btn--outline astra-open-tasks" onClick={openTasks}>
                           <Icon name="external" size={18} />
-                          Open in Tasks
+                          Open tasks
                         </button>
                       </div>
 
@@ -1302,6 +1248,7 @@ function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
                     <label className="ox-composer-input">
                       <span className="ox-sr">Message {agent.name} (local demo)</span>
                       <input
+                        ref={composerRef}
                         value={draft}
                         onChange={(event) => setDraft(event.target.value)}
                         placeholder={`Message ${agent.name}...`}
@@ -1337,7 +1284,7 @@ function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
                     </div>
                     <button type="button" className="ox-btn ox-btn--outline" onClick={openTasks}>
                       <Icon name="external" size={17} />
-                      Open in Tasks
+                      Open tasks
                     </button>
                   </div>
                   {agent.tasks.length ? (
@@ -1433,123 +1380,114 @@ function AiTeamDemo({ workspace, onOpenTasks }: AiTeamScreenProps) {
           <div className="ox-tab-empty">
             <Icon name="users" size={30} />
             <h2>No agent selected</h2>
-            <p>Choose an agent in the left list or create a local demo agent.</p>
+            <p>Choose an agent above or create a local demo agent.</p>
           </div>
         )}
       </main>
 
-      <aside className="ox-ai-settings" aria-label="Agent settings">
-        {agent && (
-          <>
-            <div className="ox-settings-head">
-              <h2>Agent settings</h2>
-              <p>
-                Configure {agent.name} for {isCompany ? department : 'personal use'}
-              </p>
-            </div>
-            <hr className="ox-rule" />
-            <dl className="ox-settings-list">
-              <div className="ox-setting-row">
-                <dt>
-                  <Icon name="cube" size={21} />
-                  Provider
-                </dt>
-                <dd className="ox-setting-static">{agent.provider}</dd>
-              </div>
-              <div className="ox-setting-row">
-                <dt>
-                  <Icon name="laptop" size={21} />
-                  Device
-                </dt>
-                <dd className="ox-setting-device">
-                  <span>
-                    {agent.device} · <span className="ox-online-dot" aria-hidden="true" /> {agent.online ? 'Online' : 'Offline'}
-                  </span>
-                </dd>
-              </div>
-              <div className="ox-setting-row">
-                <dt>
-                  <Icon name="shield" size={21} />
-                  <label htmlFor="ox-permissions">Permissions</label>
-                </dt>
-                <dd>
-                  <span className="ox-setting-select">
-                    <select
-                      id="ox-permissions"
-                      value={agent.permissions}
-                      onChange={(event) => {
-                        updateAgent(agent.id, { permissions: event.target.value as Permissions });
-                        setNotice('Demo setting saved locally. No real agent permissions changed.');
-                      }}
-                    >
-                      <option>Read-only</option>
-                      <option>Draft only</option>
-                      <option>Edit with approval</option>
-                      {!isCompany && <option>Local drafts only</option>}
-                    </select>
-                    <Icon name="chevron-down" size={17} />
-                  </span>
-                </dd>
-              </div>
-              <div className="ox-setting-row">
-                <dt>
-                  <Icon name="wallet" size={21} />
-                  <label htmlFor="ox-budget">Budget per run</label>
-                </dt>
-                <dd>
-                  <span className="ox-setting-select">
-                    <select
-                      id="ox-budget"
-                      value={agent.budget}
-                      onChange={(event) => {
-                        updateAgent(agent.id, { budget: event.target.value as Budget });
-                        setNotice('Demo budget saved locally. No real billing or usage limit changed.');
-                      }}
-                    >
-                      <option>$1.00</option>
-                      <option>$2.00</option>
-                      <option>$5.00</option>
-                    </select>
-                    <Icon name="chevron-down" size={17} />
-                  </span>
-                </dd>
-              </div>
-              <div className="ox-setting-row">
-                <dt>
-                  <Icon name="check-circle" size={21} />
-                  <label htmlFor="ox-approvals">Approvals</label>
-                </dt>
-                <dd>
-                  <span className="ox-setting-select">
-                    <select
-                      id="ox-approvals"
-                      value={agent.approvals}
-                      onChange={(event) => {
-                        updateAgent(agent.id, { approvals: event.target.value as Approvals });
-                        setNotice('Demo approval setting saved locally. External actions remain unavailable.');
-                      }}
-                    >
-                      <option>Required</option>
-                      <option>Ask first</option>
-                      <option>Not required</option>
-                    </select>
-                    <Icon name="chevron-down" size={17} />
-                  </span>
-                </dd>
-              </div>
-            </dl>
-            <hr className="ox-rule" />
-            <button type="button" className="ox-edit-agent" onClick={() => setAgentDialog('edit')}>
-              <Icon name="pencil" size={18} />
-              Edit agent
-            </button>
-            <p className="ox-settings-note">
-              <DemoTag>Demo</DemoTag>
-              Settings are local to this preview and do not configure a real agent.
-            </p>
-          </>
-        )}
-      </aside>
+      {settingsOpen && agent && (
+        <WorkDialog title={`Settings for ${agent.name}`} onClose={() => setSettingsOpen(false)}>
+        <dl className="ox-settings-list">
+          <div className="ox-setting-row">
+            <dt>
+              <Icon name="cube" size={21} />
+              Provider
+            </dt>
+            <dd className="ox-setting-static">{agent.provider}</dd>
+          </div>
+          <div className="ox-setting-row">
+            <dt>
+              <Icon name="laptop" size={21} />
+              Device
+            </dt>
+            <dd className="ox-setting-device">
+              <span>
+                {agent.device} · <span className="ox-online-dot" aria-hidden="true" /> {agent.online ? 'Online' : 'Offline'}
+              </span>
+            </dd>
+          </div>
+          <div className="ox-setting-row">
+            <dt>
+              <Icon name="shield" size={21} />
+              <label htmlFor="ox-permissions">Permissions</label>
+            </dt>
+            <dd>
+              <span className="ox-setting-select">
+                <select
+                  id="ox-permissions"
+                  value={agent.permissions}
+                  onChange={(event) => {
+                    updateAgent(agent.id, { permissions: event.target.value as Permissions });
+                    setNotice('Demo setting saved locally. No real agent permissions changed.');
+                  }}
+                >
+                  <option>Read-only</option>
+                  <option>Draft only</option>
+                  <option>Edit with approval</option>
+                  {!isCompany && <option>Local drafts only</option>}
+                </select>
+                <Icon name="chevron-down" size={17} />
+              </span>
+            </dd>
+          </div>
+          <div className="ox-setting-row">
+            <dt>
+              <Icon name="wallet" size={21} />
+              <label htmlFor="ox-budget">Budget per run</label>
+            </dt>
+            <dd>
+              <span className="ox-setting-select">
+                <select
+                  id="ox-budget"
+                  value={agent.budget}
+                  onChange={(event) => {
+                    updateAgent(agent.id, { budget: event.target.value as Budget });
+                    setNotice('Demo budget saved locally. No real billing or usage limit changed.');
+                  }}
+                >
+                  <option>$1.00</option>
+                  <option>$2.00</option>
+                  <option>$5.00</option>
+                </select>
+                <Icon name="chevron-down" size={17} />
+              </span>
+            </dd>
+          </div>
+          <div className="ox-setting-row">
+            <dt>
+              <Icon name="check-circle" size={21} />
+              <label htmlFor="ox-approvals">Approvals</label>
+            </dt>
+            <dd>
+              <span className="ox-setting-select">
+                <select
+                  id="ox-approvals"
+                  value={agent.approvals}
+                  onChange={(event) => {
+                    updateAgent(agent.id, { approvals: event.target.value as Approvals });
+                    setNotice('Demo approval setting saved locally. External actions remain unavailable.');
+                  }}
+                >
+                  <option>Required</option>
+                  <option>Ask first</option>
+                  <option>Not required</option>
+                </select>
+                <Icon name="chevron-down" size={17} />
+              </span>
+            </dd>
+          </div>
+        </dl>
+        <hr className="ox-rule" />
+        <button type="button" className="ox-edit-agent" onClick={() => { setSettingsOpen(false); setAgentDialog('edit'); }}>
+          <Icon name="pencil" size={18} />
+          Edit agent
+        </button>
+        <p className="ox-settings-note">
+          <DemoTag>Demo</DemoTag>
+          Settings are local to this preview and do not configure a real agent.
+        </p>
+        </WorkDialog>
+      )}
 
       {reviewOpen && agent && (
         <WorkDialog
@@ -1625,6 +1563,8 @@ export default function AiTeam(props: AiTeamScreenProps) {
           workspaceId={props.workspaceId ?? null}
           onOpenTasks={props.onOpenTasks}
           conversationsOnly={props.conversationsOnly}
+          taskAgentRequest={props.taskAgentRequest}
+          onTaskAgentRequestHandled={props.onTaskAgentRequestHandled}
         />
       )
     : <AiTeamDemo {...props} />;

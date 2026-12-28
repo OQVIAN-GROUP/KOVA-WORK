@@ -31,6 +31,7 @@ pub mod scheduler;
 mod secrets;
 pub mod skills_auto;
 mod usage;
+mod updater;
 pub mod util;
 mod webhooks;
 mod workspaces;
@@ -72,7 +73,10 @@ pub fn run() {
     let agent_store_state =
         agent_store::AgentStoreState::init().expect("failed to initialize KOVA AGENT engine store");
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    builder
         .manage(config::ConfigLock::default())
         .manage(audit::AuditLock::default())
         .manage(pty::PtyManager::default())
@@ -99,6 +103,8 @@ pub fn run() {
         .manage(agent_store_state)
         .invoke_handler(tauri::generate_handler![
             app_info,
+            updater::app_check_update,
+            updater::app_install_update,
             hive::hive_health,
             hive::ensure_harness_home,
             hive::hive_list_agents,
