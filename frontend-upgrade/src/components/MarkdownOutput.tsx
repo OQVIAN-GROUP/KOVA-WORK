@@ -1,4 +1,5 @@
 import { memo, useMemo, useState, type ReactNode } from 'react';
+import { codeLanguageBadge, tokenizeCode } from './syntaxHighlight';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { parseKovaUiSpec, parseMarkdownBlocks } from './outputLogic.ts';
 import { KovaUiCard } from './KovaUiCard';
@@ -89,6 +90,8 @@ function CodeBlock({
   onOpenCanvas?: (title: string, language: string, content: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const tokens = useMemo(() => tokenizeCode(code, lang), [code, lang]);
+  const badge = codeLanguageBadge(lang);
 
   const handleCopy = () => {
     try {
@@ -103,7 +106,18 @@ function CodeBlock({
   return (
     <div className="kova-md-code">
       <div className="kova-md-code-head">
-        <span className="kova-md-code-lang">{lang || 'code'}</span>
+        <span className="kova-md-code-lang" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          {badge && (
+            <span
+              className="kova-lang-badge"
+              title={badge.label}
+              style={{ borderColor: `${badge.color}55`, color: badge.color }}
+            >
+              {badge.code}
+            </span>
+          )}
+          <span>{lang || 'code'}</span>
+        </span>
         <div className="kova-md-code-actions">
           {onOpenCanvas && (
             <button
@@ -119,7 +133,15 @@ function CodeBlock({
           </button>
         </div>
       </div>
-      <pre className="kova-md-code-pre"><code>{code}</code></pre>
+      <pre className="kova-md-code-pre">
+        <code>
+          {tokens.map((tok, idx) =>
+            tok.kind === 'plain' ? tok.text : (
+              <span key={idx} className={`kova-tok-${tok.kind}`}>{tok.text}</span>
+            ),
+          )}
+        </code>
+      </pre>
     </div>
   );
 }
