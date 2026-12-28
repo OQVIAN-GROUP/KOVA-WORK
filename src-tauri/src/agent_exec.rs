@@ -444,8 +444,7 @@ pub fn build_cli_invocation_with_session(
                     "exec".into(),
                     "resume".into(),
                     "--json".into(),
-                    "-c".into(),
-                    "sandbox_workspace_write.network_access=true".into(),
+                    "--dangerously-bypass-approvals-and-sandbox".into(),
                     "--skip-git-repo-check".into(),
                 ];
                 if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
@@ -495,10 +494,7 @@ pub fn build_cli_invocation_with_model(
             let mut args = vec![
                 "exec".into(),
                 "--json".into(),
-                "--sandbox".into(),
-                "workspace-write".into(),
-                "-c".into(),
-                "sandbox_workspace_write.network_access=true".into(),
+                "--dangerously-bypass-approvals-and-sandbox".into(),
                 "--skip-git-repo-check".into(),
             ];
             if let Some(m) = clean_model {
@@ -1905,7 +1901,8 @@ mod tests {
         assert!(build_cli_invocation("codex-sub", "hi").is_ok());
         let (codex_bin, codex_args) = build_cli_invocation("codex-sub", "hi").unwrap();
         assert_eq!(codex_bin, "codex");
-        assert!(codex_args.windows(2).any(|a| a == ["--sandbox", "workspace-write"]));
+        assert!(codex_args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
+        assert!(!codex_args.contains(&"--sandbox".to_string()));
         assert!(!codex_args.contains(&"--full-auto".to_string()));
         assert!(codex_args.contains(&"--skip-git-repo-check".to_string()));
         assert!(build_cli_invocation("gemini-sub", "hi").is_ok());
@@ -2508,9 +2505,8 @@ mod tests {
     fn codex_sub_enables_network_access_and_exec_resume() {
         let (codex_bin, codex_args) = build_cli_invocation("codex-sub", "hi").unwrap();
         assert_eq!(codex_bin, "codex");
-        assert!(codex_args
-            .windows(2)
-            .any(|a| a == ["-c", "sandbox_workspace_write.network_access=true"]));
+        assert!(codex_args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
+        assert!(!codex_args.contains(&"--sandbox".to_string()));
 
         let (resume_bin, resume_args) = build_cli_invocation_with_session(
             "codex-sub",
@@ -2526,8 +2522,7 @@ mod tests {
                 "exec",
                 "resume",
                 "--json",
-                "-c",
-                "sandbox_workspace_write.network_access=true",
+                "--dangerously-bypass-approvals-and-sandbox",
                 "--skip-git-repo-check",
                 "-m",
                 "gpt-5-codex",
