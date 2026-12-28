@@ -55,6 +55,9 @@ export function codeLanguageBadge(lang?: string): CodeLanguageBadge | null {
     return { code: 'JS', label: 'JavaScript', color: '#eab308' };
   }
   if (clean === 'go' || clean === 'golang') return { code: 'GO', label: 'Go', color: '#00add8' };
+  if (clean === 'ps1' || clean === 'powershell' || clean === 'pwsh') {
+    return { code: 'PS1', label: 'PowerShell', color: '#2563eb' };
+  }
   if (clean === 'sh' || clean === 'bash' || clean === 'zsh' || clean === 'shell') {
     return { code: 'SH', label: 'Shell', color: '#4eaa25' };
   }

@@ -1,5 +1,6 @@
 import PromptRail from './PromptRail';
 import CheckpointRestoreDialog from './CheckpointRestoreDialog';
+import { LanguageLogo } from './components/LanguageLogo';
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -2029,15 +2030,7 @@ function KovaWorkRun({
                                       <summary>
                                         <Icon name={icon} size={15} strokeWidth={1.55} />
                                         <span>{label}</span>
-                                        {lang && (
-                                          <span
-                                            className="kova-lang-badge"
-                                            title={lang.label}
-                                            style={{ borderColor: `${lang.color}55`, color: lang.color }}
-                                          >
-                                            {lang.code}
-                                          </span>
-                                        )}
+                                        {lang && <LanguageLogo code={lang.code} label={lang.label} />}
                                         {display && display !== tc.name && <span title={tc.change?.path ?? display} className={tc.change ? 'kova-activity-file' : 'kova-activity-text'}>{display}</span>}
                                         {tc.change && <><b className="change-added">+{tc.change.added}</b><b className="change-removed">−{tc.change.removed}</b></>}
                                         {duration && <span className="kova-activity-duration">{duration}</span>}

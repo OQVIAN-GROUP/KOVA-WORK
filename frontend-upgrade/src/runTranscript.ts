@@ -182,6 +182,7 @@ export function detectToolLanguage(name: string, pathOrCmd?: string): ToolLangua
     if (/(^|\s)(node|npm|npx|pnpm|bun|vite|jest)(\s|$)/.test(raw)) return { code: 'JS', label: 'JavaScript', color: '#eab308' };
     if (/(^|\s)go(\s|$)/.test(raw)) return { code: 'GO', label: 'Go', color: '#00add8' };
     if (/(^|\s)git(\s|$)/.test(raw)) return { code: 'GIT', label: 'Git', color: '#f05032' };
+    if (/(^|\s)(powershell|pwsh)(\s|$)/.test(raw)) return { code: 'PS1', label: 'PowerShell', color: '#2563eb' };
     if (/(^|\s)(bash|sh|zsh|rg|grep|find|ls|sed|awk|curl)(\s|$)/.test(raw)) return { code: 'SH', label: 'Shell', color: '#4eaa25' };
     return null;
   }
@@ -198,6 +199,7 @@ export function detectToolLanguage(name: string, pathOrCmd?: string): ToolLangua
   if (cleanPath.endsWith('.sql')) return { code: 'SQL', label: 'SQL', color: '#f59e0b' };
   if (cleanPath.endsWith('.md')) return { code: 'MD', label: 'Markdown', color: '#94a3b8' };
   if (cleanPath.endsWith('.toml')) return { code: 'TOML', label: 'TOML', color: '#9c4221' };
+  if (cleanPath.endsWith('.ps1')) return { code: 'PS1', label: 'PowerShell', color: '#2563eb' };
   if (cleanPath.endsWith('.sh') || cleanPath.endsWith('.bash')) return { code: 'SH', label: 'Shell', color: '#4eaa25' };
   return null;
 }

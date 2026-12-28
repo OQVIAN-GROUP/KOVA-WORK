@@ -1,4 +1,5 @@
 import { memo, useMemo, useState, type ReactNode } from 'react';
+import { LanguageLogo } from './LanguageLogo';
 import { codeLanguageBadge, tokenizeCode } from './syntaxHighlight';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { parseKovaUiSpec, parseMarkdownBlocks } from './outputLogic.ts';
@@ -107,15 +108,7 @@ function CodeBlock({
     <div className="kova-md-code">
       <div className="kova-md-code-head">
         <span className="kova-md-code-lang" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          {badge && (
-            <span
-              className="kova-lang-badge"
-              title={badge.label}
-              style={{ borderColor: `${badge.color}55`, color: badge.color }}
-            >
-              {badge.code}
-            </span>
-          )}
+          {badge && <LanguageLogo code={badge.code} label={badge.label} size={14} />}
           <span>{lang || 'code'}</span>
         </span>
         <div className="kova-md-code-actions">
