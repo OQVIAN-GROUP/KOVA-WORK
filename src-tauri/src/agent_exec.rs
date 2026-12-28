@@ -185,6 +185,26 @@ fn opencode_event(line: &str) -> (Option<String>, Option<String>, Option<String>
     (text, error, session)
 }
 
+fn opencode_event_usage(line: &str) -> Option<AgentRunUsage> {
+    let event = serde_json::from_str::<Value>(line).ok()?;
+    if event.get("type").and_then(Value::as_str) != Some("step_finish") {
+        return None;
+    }
+    let tokens = event.pointer("/part/tokens")?;
+    let input_tokens = tokens.get("input").and_then(Value::as_u64).unwrap_or(0);
+    let output_tokens = tokens.get("output").and_then(Value::as_u64).unwrap_or(0);
+    if input_tokens == 0 && output_tokens == 0 {
+        return None;
+    }
+    let cost_usd = event.pointer("/part/cost").and_then(Value::as_f64);
+    Some(AgentRunUsage {
+        input_tokens,
+        output_tokens,
+        total_tokens: input_tokens.saturating_add(output_tokens),
+        cost_usd,
+    })
+}
+
 // Only assistant content belongs in the conversation; CLI diagnostics and tool events do not.
 fn subscription_event(
     provider: &str,
@@ -525,7 +545,7 @@ pub fn build_cli_invocation_with_model(
             Ok(("gemini", args))
         }
         "opencode-sub" => {
-            let mut args = vec!["run".into(), "--auto".into()];
+            let mut args = vec!["run".into(), "--auto".into(), "--format".into(), "json".into()];
             if let Some(m) = clean_model {
                 args.push("-m".into());
                 args.push(m);
@@ -1395,14 +1415,12 @@ fn start_cli_run(
             [
                 "--standalone".into(),
                 "run".into(),
-                "--format".into(),
-                "json".into(),
                 "--agent".into(),
                 "kova-chat".into(),
             ],
         );
         if let Some(session) = cli_session.as_deref().filter(|s| valid_opencode_session(s)) {
-            args.splice(6..6, ["--session".into(), session.into()]);
+            args.splice(4..4, ["--session".into(), session.into()]);
         }
         dir
     } else {
@@ -1485,10 +1503,11 @@ fn start_cli_run(
                 }
                 return;
             }
-            if free_chat {
+            if free_chat || cli_provider == "opencode-sub" {
                 use std::io::BufRead;
                 for line in std::io::BufReader::new(so).lines().map_while(Result::ok) {
                     let (text, error, session) = opencode_event(&line);
+                    let usage = opencode_event_usage(&line);
                     if let Ok(mut guard) = b.lock() {
                         if let Some(text) = text {
                             append_capped(&mut guard, text.as_bytes());
@@ -1498,6 +1517,9 @@ fn start_cli_run(
                         }
                         if session.is_some() {
                             guard.cli_session = session;
+                        }
+                        if usage.is_some() {
+                            guard.usage = usage;
                         }
                     }
                 }
@@ -1930,10 +1952,21 @@ mod tests {
         assert_eq!(oc_bin, "opencode");
         assert_eq!(
             oc_args,
-            vec!["run", "--auto", "-m", "opencode-go/kimi-k3", "--", "hi"]
+            vec!["run", "--auto", "--format", "json", "-m", "opencode-go/kimi-k3", "--", "hi"]
         );
         assert!(build_cli_invocation_with_model("opencode-sub", "hi", Some("--evil")).is_err());
         assert!(build_cli_invocation_with_model("opencode-sub", "hi", Some("a;rm -rf /")).is_err());
+    }
+
+    #[test]
+    fn opencode_event_usage_extracts_tokens() {
+        let line = r#"{"type":"step_finish","part":{"cost":0.012,"tokens":{"input":1200,"output":340}}}"#;
+        let usage = opencode_event_usage(line).expect("should parse usage");
+        assert_eq!(usage.input_tokens, 1200);
+        assert_eq!(usage.output_tokens, 340);
+        assert_eq!(usage.total_tokens, 1540);
+        assert_eq!(usage.cost_usd, Some(0.012));
+        assert!(opencode_event_usage(r#"{"type":"text","part":{"text":"hi"}}"#).is_none());
     }
 
     #[test]
@@ -2512,6 +2545,7 @@ mod tests {
         assert_eq!(oc_args[1], "--session");
         assert_eq!(oc_args[2], "ses_abc123");
         assert!(oc_args.contains(&"--auto".to_string()));
+        assert!(oc_args.windows(2).any(|w| w == ["--format", "json"]));
 
         assert!(
             build_cli_invocation_with_session("claude-sub", "hi", None, Some("--evil")).is_err()
