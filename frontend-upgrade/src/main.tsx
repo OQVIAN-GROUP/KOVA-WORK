@@ -185,6 +185,31 @@ function App() {
     setHomeRunPrompt('');
     setHomeRunImages(undefined);
   }, []);
+  const handleRunOpenChanges = useCallback((filePath?: string) => {
+    setWorkbenchOpen(true);
+    setWorkbenchView('changes');
+    if (filePath) {
+      workbenchFocusTokenRef.current += 1;
+      setWorkbenchFocusFile({ path: filePath, token: workbenchFocusTokenRef.current });
+    } else {
+      setWorkbenchFocusFile(null);
+    }
+  }, []);
+  const handleRunOpenSettings = useCallback((target?: 'models' | 'vault' | 'repos') => {
+    openSettingsSection(target ?? 'repos');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const handleRunOpenConnectors = useCallback(() => {
+    navigateSection('Connectors');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const handleRunOpenKit = useCallback((kit: KitItem) => {
+    upsertKits([kit]);
+    setActiveKitId(kit.id);
+    setWorkbenchOpen(true);
+    setWorkbenchView('kits');
+  }, [upsertKits]);
+  const handleRunRevertPrompt = useCallback((prompt: string) => setHomeDraft(prompt), []);
   const [homeExportSignal,setHomeExportSignal] = useState(0);
   const [homeUndoSignal,setHomeUndoSignal] = useState(0);
   const [availableUpdate,setAvailableUpdate] = useState<{ version: string; url: string } | null>(null);
@@ -1104,16 +1129,7 @@ function App() {
           permissionMode={homePermissionMode}
           onPermissionModeChange={setHomePermissionMode}
           onUsageChange={updateHomeSessionUsage}
-          onOpenChanges={filePath => {
-            setWorkbenchOpen(true);
-            setWorkbenchView('changes');
-            if (filePath) {
-              workbenchFocusTokenRef.current += 1;
-              setWorkbenchFocusFile({ path: filePath, token: workbenchFocusTokenRef.current });
-            } else {
-              setWorkbenchFocusFile(null);
-            }
-          }}
+          onOpenChanges={handleRunOpenChanges}
           engineProviderId={homeEngineProviderId}
           engineModel={homeEngineModel}
           engineEffort={homeEffort}
@@ -1122,8 +1138,8 @@ function App() {
           pendingImages={homeRunImages}
           resetKey={sessionResetTick}
           onClearPending={clearHomeRunPrompt}
-          onOpenSettings={target => openSettingsSection(target ?? 'repos')}
-          onOpenConnectors={() => navigateSection('Connectors')}
+          onOpenSettings={handleRunOpenSettings}
+          onOpenConnectors={handleRunOpenConnectors}
           onBusyChange={setHomeRunBusy}
           onCompactingChange={setHomeCompacting}
           onActiveChange={setHomeHasTurns}
@@ -1134,12 +1150,7 @@ function App() {
           undoSignal={homeUndoSignal}
           onKitsExtracted={capabilities.kits ? upsertKits : undefined}
           kitsEnabled={capabilities.kits}
-          onOpenKit={kit => {
-            upsertKits([kit]);
-            setActiveKitId(kit.id);
-            setWorkbenchOpen(true);
-            setWorkbenchView('kits');
-          }}
+          onOpenKit={handleRunOpenKit}
           onForkPrompt={prompt => {
             const added = prependChatSession(chatSessions, prompt);
             if (added) {
@@ -1150,7 +1161,7 @@ function App() {
             }
             setHomeDraft(prompt);
           }}
-          onRevertPrompt={prompt => setHomeDraft(prompt)}
+          onRevertPrompt={handleRunRevertPrompt}
         />
         <div id="kova-prompt-approval" />
         {inChat && <HomeComposer
