@@ -1369,6 +1369,7 @@ pub fn spawn_routine_scheduler(app: AppHandle) {
     });
 }
 
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod tests {
     use super::*;

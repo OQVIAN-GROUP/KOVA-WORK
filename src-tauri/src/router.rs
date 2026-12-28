@@ -660,6 +660,7 @@ pub fn router_estimate_cost(
     })
 }
 
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod tests {
     use super::*;
