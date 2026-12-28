@@ -439,6 +439,25 @@ pub fn build_cli_invocation_with_session(
                 args.insert(0, raw.to_string());
                 args.insert(0, "--resume".to_string());
             }
+            "codex-sub" => {
+                let mut resume_args = vec![
+                    "exec".into(),
+                    "resume".into(),
+                    "--json".into(),
+                    "-c".into(),
+                    "sandbox_workspace_write.network_access=true".into(),
+                    "--skip-git-repo-check".into(),
+                ];
+                if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+                    let clean_model = validate_cli_model(m)?;
+                    resume_args.push("-m".into());
+                    resume_args.push(clean_model);
+                }
+                resume_args.push("--".into());
+                resume_args.push(raw.to_string());
+                resume_args.push(prompt.trim().to_string());
+                return Ok(("codex", resume_args));
+            }
             _ => {}
         }
     }
@@ -478,6 +497,8 @@ pub fn build_cli_invocation_with_model(
                 "--json".into(),
                 "--sandbox".into(),
                 "workspace-write".into(),
+                "-c".into(),
+                "sandbox_workspace_write.network_access=true".into(),
                 "--skip-git-repo-check".into(),
             ];
             if let Some(m) = clean_model {
@@ -2480,6 +2501,44 @@ mod tests {
         assert!(
             build_cli_invocation_with_session("claude-sub", "hi", None, Some("a;rm -rf /"))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn codex_sub_enables_network_access_and_exec_resume() {
+        let (codex_bin, codex_args) = build_cli_invocation("codex-sub", "hi").unwrap();
+        assert_eq!(codex_bin, "codex");
+        assert!(codex_args
+            .windows(2)
+            .any(|a| a == ["-c", "sandbox_workspace_write.network_access=true"]));
+
+        let (resume_bin, resume_args) = build_cli_invocation_with_session(
+            "codex-sub",
+            "follow up",
+            Some("gpt-5-codex"),
+            Some("01a2b828-6bd5-7c62-81c8-729112e94055"),
+        )
+        .unwrap();
+        assert_eq!(resume_bin, "codex");
+        assert_eq!(
+            resume_args,
+            vec![
+                "exec",
+                "resume",
+                "--json",
+                "-c",
+                "sandbox_workspace_write.network_access=true",
+                "--skip-git-repo-check",
+                "-m",
+                "gpt-5-codex",
+                "--",
+                "01a2b828-6bd5-7c62-81c8-729112e94055",
+                "follow up",
+            ]
+        );
+        assert!(!resume_args.contains(&"--sandbox".to_string()));
+        assert!(
+            build_cli_invocation_with_session("codex-sub", "hi", None, Some("--evil")).is_err()
         );
     }
 
