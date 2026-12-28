@@ -166,6 +166,8 @@ fn is_read_only_tool(name: &str) -> bool {
             | "git_status_diff"
             | "lsp_diagnostics"
             | "memory_recall"
+            | "memory_note_read"
+            | "todo_read"
             | "load_skill"
             | "web_search"
             | "web_fetch"
@@ -659,7 +661,8 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
                 "path": { "type": "string" },
                 "include": { "type": "string" },
                 "caseInsensitive": { "type": "boolean" },
-                "contextLines": { "type": "integer", "minimum": 0, "maximum": 3 },
+                "contextLines": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "filesOnly": { "type": "boolean" },
                 "maxResults": { "type": "integer" }
             }}
         }}),
@@ -805,6 +808,36 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
                 "target": { "type": "string", "enum": ["memory", "user"], "description": "Which file to update: 'memory' (MEMORY.md) or 'user' (USER.md)" },
                 "append": { "type": "boolean", "description": "Append to existing content (default true) or overwrite" }
             }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "memory_note_read",
+            "description": "Read persistent notes from ~/.kova/MEMORY.md or ~/.kova/USER.md.",
+            "parameters": { "type": "object", "properties": {
+                "target": { "type": "string", "enum": ["memory", "user"], "description": "Which file to read: 'memory' (MEMORY.md) or 'user' (USER.md)" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "todo_write",
+            "description": "Replace the current workspace task checklist persisted at ~/.kova/todos/.",
+            "parameters": { "type": "object", "required": ["todos"], "properties": {
+                "todos": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["id", "content", "status"],
+                        "properties": {
+                            "id": { "type": "string" },
+                            "content": { "type": "string" },
+                            "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
+                        }
+                    }
+                }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "todo_read",
+            "description": "Read the current workspace task checklist from ~/.kova/todos/.",
+            "parameters": { "type": "object", "properties": {} }
         }}),
         json!({ "type": "function", "function": {
             "name": "spawn_subagent",
@@ -1225,6 +1258,93 @@ fn save_kova_memory_file(
         final_body.len(),
         path.display()
     ))
+}
+
+fn read_kova_memory_file(base_dir: &Path, target: &str) -> Result<String, String> {
+    let filename = match target.trim().to_ascii_lowercase().as_str() {
+        "user" => "USER.md",
+        "memory" | "" => "MEMORY.md",
+        other => {
+            return Err(format!(
+                "Invalid memory target '{other}' (use 'memory' or 'user')"
+            ))
+        }
+    };
+    let path = base_dir.join(filename);
+    match fs::read_to_string(&path) {
+        Ok(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Ok("(empty)".into())
+            } else {
+                Ok(cap_utf8(trimmed, MAX_INSTRUCTION_FILE_BYTES))
+            }
+        }
+        Err(_) => Ok("(empty)".into()),
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+struct TodoItem {
+    id: String,
+    content: String,
+    status: String,
+}
+
+fn sanitize_todo_workspace_id(workspace_id: &str) -> String {
+    let s: String = workspace_id
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if s.is_empty() {
+        "default".into()
+    } else {
+        s
+    }
+}
+
+fn save_workspace_todos(
+    base_dir: &Path,
+    workspace_id: &str,
+    items: &[TodoItem],
+) -> Result<String, String> {
+    for item in items {
+        if !matches!(
+            item.status.as_str(),
+            "pending" | "in_progress" | "completed"
+        ) {
+            return Err(format!(
+                "Invalid todo status '{}' for '{}' (use pending | in_progress | completed)",
+                item.status, item.id
+            ));
+        }
+    }
+    let dir = base_dir.join("todos");
+    fs::create_dir_all(&dir).map_err(|e| format!("failed creating todos dir: {e}"))?;
+    let path = dir.join(format!("{}.json", sanitize_todo_workspace_id(workspace_id)));
+    let body = serde_json::to_string_pretty(items)
+        .map_err(|e| format!("failed serializing todos: {e}"))?;
+    crate::util::atomic_write_bytes(&path, body.as_bytes())
+        .map_err(|e| format!("failed writing todos: {e}"))?;
+    Ok(format!("Updated {} todo item(s).", items.len()))
+}
+
+fn load_workspace_todos(base_dir: &Path, workspace_id: &str) -> Result<Vec<TodoItem>, String> {
+    let path = base_dir
+        .join("todos")
+        .join(format!("{}.json", sanitize_todo_workspace_id(workspace_id)));
+    match fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str::<Vec<TodoItem>>(&raw)
+            .map_err(|e| format!("failed parsing todos: {e}")),
+        Err(_) => Ok(Vec::new()),
+    }
 }
 
 /// Auto-loads global user `.md` files (`~/.kova/{SOUL,USER,MEMORY,TOOLS}.md`) and
@@ -4421,13 +4541,18 @@ pub(crate) fn execute_tool_with_runtime(
                     .collect();
                 return Ok(format!("[{} symbol(s)]\n{}", syms.len(), lines.join("\n")));
             }
+            let files_only = call
+                .args
+                .get("filesOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let context_lines = call
                 .args
                 .get("contextLines")
                 .and_then(Value::as_u64)
                 .map(|n| n as usize)
                 .unwrap_or(0)
-                .min(3);
+                .min(20);
             let mut matches = Vec::new();
             search_recursive(
                 &root,
@@ -4435,13 +4560,23 @@ pub(crate) fn execute_tool_with_runtime(
                 query,
                 case_insensitive,
                 include_glob,
-                context_lines,
+                if files_only { 0 } else { context_lines },
                 &rules,
                 &mut matches,
                 max,
             );
             Ok(if matches.is_empty() {
                 "No matches found.".into()
+            } else if files_only {
+                let mut seen = std::collections::HashSet::new();
+                let files: Vec<String> = matches
+                    .iter()
+                    .filter_map(|line| line.split(':').next())
+                    .filter(|f| seen.insert(*f))
+                    .map(str::to_string)
+                    .collect();
+                let header = format!("[Found {} file(s)]\n", files.len());
+                cap_utf8(&format!("{header}{}", files.join("\n")), MAX_TOOL_OUTPUT_BYTES)
             } else {
                 let suffix = if matches.len() >= max { "+ (capped)" } else { "" };
                 let header = format!("[Found {}{suffix} match(es)]\n", matches.len());
@@ -4888,6 +5023,44 @@ pub(crate) fn execute_tool_with_runtime(
                 .ok_or_else(|| "Home directory unavailable".to_string())?
                 .join(".kova");
             save_kova_memory_file(&base_dir, target, content, append)
+        })(),
+        "memory_note_read" => (|| -> Result<String, String> {
+            let target = call
+                .args
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or("memory");
+            let base_dir = dirs::home_dir()
+                .ok_or_else(|| "Home directory unavailable".to_string())?
+                .join(".kova");
+            read_kova_memory_file(&base_dir, target)
+        })(),
+        "todo_write" => (|| -> Result<String, String> {
+            let raw = call
+                .args
+                .get("todos")
+                .ok_or_else(|| "todo_write requires 'todos' array".to_string())?;
+            let items: Vec<TodoItem> = serde_json::from_value(raw.clone())
+                .map_err(|e| format!("invalid todos array: {e}"))?;
+            let base_dir = dirs::home_dir()
+                .ok_or_else(|| "Home directory unavailable".to_string())?
+                .join(".kova");
+            save_workspace_todos(&base_dir, workspace_id, &items)
+        })(),
+        "todo_read" => (|| -> Result<String, String> {
+            let base_dir = dirs::home_dir()
+                .ok_or_else(|| "Home directory unavailable".to_string())?
+                .join(".kova");
+            let items = load_workspace_todos(&base_dir, workspace_id)?;
+            if items.is_empty() {
+                Ok("(no todos)".into())
+            } else {
+                let lines: Vec<String> = items
+                    .iter()
+                    .map(|t| format!("[{}] {}: {}", t.status, t.id, t.content))
+                    .collect();
+                Ok(lines.join("\n"))
+            }
         })(),
         "load_skill" => (|| -> Result<String, String> {
             let id = call.args.get("id").and_then(Value::as_str).unwrap_or("");
@@ -5348,6 +5521,9 @@ fn is_known_builtin_tool_name(name: &str) -> bool {
             | "start_preview"
             | "ask_user"
             | "memory_note_save"
+            | "memory_note_read"
+            | "todo_write"
+            | "todo_read"
             | "spawn_subagent"
             | "bg_start"
             | "bg_logs"
@@ -11195,6 +11371,76 @@ mod tests {
     }
 
     #[test]
+    fn workspace_todos_roundtrip_and_reject_invalid_status() {
+        let dir = temp_repo("todos");
+        assert!(load_workspace_todos(&dir, "company").unwrap().is_empty());
+        let items = vec![
+            TodoItem {
+                id: "1".into(),
+                content: "Write tests".into(),
+                status: "completed".into(),
+            },
+            TodoItem {
+                id: "2".into(),
+                content: "Push commit".into(),
+                status: "in_progress".into(),
+            },
+        ];
+        save_workspace_todos(&dir, "company", &items).unwrap();
+        assert_eq!(load_workspace_todos(&dir, "company").unwrap(), items);
+        let bad = vec![TodoItem {
+            id: "3".into(),
+            content: "Invalid".into(),
+            status: "bogus".into(),
+        }];
+        assert!(save_workspace_todos(&dir, "company", &bad).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn memory_note_read_returns_saved_content_or_empty() {
+        let dir = temp_repo("mem-read");
+        assert_eq!(read_kova_memory_file(&dir, "memory").unwrap(), "(empty)");
+        save_kova_memory_file(&dir, "memory", "Use cargo", false).unwrap();
+        assert_eq!(read_kova_memory_file(&dir, "memory").unwrap(), "Use cargo");
+        assert!(read_kova_memory_file(&dir, "invalid").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_text_supports_files_only_and_high_context_lines() {
+        let repo = temp_repo("grep-parity");
+        fs::write(repo.join("a.txt"), "l1\nl2\nl3\nl4\nl5\nNEEDLE\nl7\nl8\nl9\nl10\n").unwrap();
+        fs::write(repo.join("b.txt"), "NEEDLE again\nNEEDLE twice\n").unwrap();
+        let res_files = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "f1".into(),
+                name: "search_text".into(),
+                args: json!({ "query": "NEEDLE", "filesOnly": true }),
+            },
+        );
+        assert!(res_files.ok, "{}", res_files.output);
+        assert!(res_files.output.contains("[Found 2 file(s)]"));
+        assert!(res_files.output.contains("a.txt") && res_files.output.contains("b.txt"));
+        let res_ctx = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "c1".into(),
+                name: "search_text".into(),
+                args: json!({ "query": "NEEDLE", "include": "a.txt", "contextLines": 5 }),
+            },
+        );
+        assert!(res_ctx.ok, "{}", res_ctx.output);
+        assert!(res_ctx.output.contains("l1") && res_ctx.output.contains("l10"));
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
     fn loop_recovery_notice_appended_before_hard_brake() {
         let repo = temp_repo("notice");
         let cancelled = AtomicBool::new(false);
@@ -11562,8 +11808,8 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 29);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 30);
+        assert_eq!(base_tools.as_array().unwrap().len(), 32);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 33);
         for required in [
             "edit_file",
             "create_dir",
@@ -12615,7 +12861,7 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 5);
-        assert_eq!(full_tools.as_array().unwrap().len(), 29);
+        assert_eq!(full_tools.as_array().unwrap().len(), 32);
         assert!(is_read_only_tool("load_skill") && is_untrusted_external_tool("load_skill"));
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(
