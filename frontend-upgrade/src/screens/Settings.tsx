@@ -8,6 +8,7 @@ import { TrustedReposPanel, CliRuntimePanel, SchedulesPanel } from './settings/S
 import { EngineSessionsMemoryPanel } from './settings/SettingsEnginePanel';
 import { LocalServersPanel, IntegrationsPanel, ExtensionsSettingsPanel } from './settings/SettingsServicesPanels';
 import { SecretVaultPanel, ContextCachePanel } from './settings/SettingsStoragePanels';
+import { UpdateBanner, UpdatesPanel, useAppUpdater } from './settings/SettingsUpdatesPanel';
 import { previewWorkspaceInvoke } from '../previewWorkspaces';
 import { parseWorkspaceSnapshot, type WorkspaceRecord } from '../workspace';
 import {
@@ -62,6 +63,7 @@ import './settings-page.css';
 
 const CORE_SETTINGS_IDS: ReadonlySet<SettingsSectionId> = new Set([
   'general',
+  'updates',
   'capabilities',
   'models',
   'repos',
@@ -631,6 +633,7 @@ export default function Settings({
   const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([]);
   const [workspaceError, setWorkspaceError] = useState('');
   const [confirmReset, setConfirmReset] = useState<ResettableSectionId | 'all' | null>(null);
+  const updater = useAppUpdater({ visible, fallbackVersion: meta?.appVersion });
 
   const initialBotRef = useRef(botEnabled);
   const initialSidebarRef = useRef(sidebarHidden);
@@ -1075,6 +1078,8 @@ export default function Settings({
             </div>
           </header>
 
+          <UpdateBanner updater={updater} />
+
           {!available && (
             <div className="sp-banner" role="status">
               <span>Browser preview saves App and Safety limits in localStorage. Open the Tauri desktop app for config.json, model router, budgets, repos, CLIs, schedules, local servers, Vault, and cache controls.</span>
@@ -1222,6 +1227,8 @@ export default function Settings({
                   {renderConfirmStrip(activeSection === 'appearance' ? 'appearance' : 'general', activeSection === 'appearance' ? 'Appearance' : 'General')}
                 </section>
               )}
+
+              {activeSection === 'updates' && <UpdatesPanel updater={updater} />}
 
               {activeSection === 'capabilities' && (
                 <CapabilitiesSheet onBotEnabledChange={onBotEnabledChange} />
