@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { extractReleaseUpdate } from './engineRouting';
 import { type OperationsTab } from './screens/OperationsHub';
@@ -43,7 +44,7 @@ import HomeComposer from './HomeComposer';
 import KovaStatusPanel from './KovaStatusPanel';
 import KovaWorkRun from './KovaWorkRun';
 import KovaWorkbench from './KovaWorkbench';
-import { WORKBENCH_LAUNCHER_ITEMS, type WorkbenchView, type WorkbenchWidthMode } from './workbenchLogic';
+import { WORKBENCH_LAUNCHER_ITEMS, workbenchAllowed, type WorkbenchView, type WorkbenchWidthMode } from './workbenchLogic';
 import FloatingAgent from './FloatingAgent';
 import BgProcessIndicator from './components/BgProcessIndicator';
 import { isShortcutsHelpTrigger } from './shortcuts';
@@ -58,10 +59,15 @@ import { loadKits, mergeKits, saveKits, type KitItem, type KitKind } from './kit
 import { CAPABILITIES_CHANGED_EVENT, loadCapabilities, saveCapabilities, type CapabilitiesState } from './capabilities';
 import { isValidRoomId } from './relayChat';
 import { applyReducedMotion, applyTheme, formatSettingsHash, parseSettingsSectionFromHash, persistBrowserPreferences, readBrowserSettings } from './settingsLogic';
-import kovaLogo from './assets/kova-logo.png';
 import './screens/settings.css';
 import './compact-type.css';
+import kovaLogo from './assets/kova-logo.png';
 import type { ReportTask } from './reportTasks';
+import type { TaskAgentRequest } from './taskAgentRequest';
+import { groupThreadsByDate, recentThreadAge, resolveShellLayout } from './shellLayout';
+import './astra-shell.css';
+
+declare const __KOVA_APP_VERSION__: string;
 
 const MeetingRoomView = React.memo(MeetingRoom);
 const TasksView = React.memo(Tasks);
@@ -77,60 +83,32 @@ const pageIcons: Record<string, WorkIconName> = {
   'Webhook server': 'branch', 'Workspace settings': 'gear', 'Checkpoints': 'check-circle', 'Vault': 'database',
   'Extensions': 'cube', 'MCP': 'branch', 'Plugins': 'cube', 'Skills': 'sparkle', 'Connectors': 'activity',
 };
-type SidebarMode = 'chat' | 'workspace';
-type SidebarItem = { id: string; label: string; icon: WorkIconName };
-const chatSidebarItems: SidebarItem[] = [
-  { id: 'KOVA Agent', label: 'New session', icon: 'pencil' },
-  { id: 'Recent', label: 'Recent', icon: 'message' },
-  { id: 'Connected', label: 'Connected', icon: 'user' },
-  { id: 'Groups', label: 'Groups', icon: 'users' },
-];
-const workspaceSidebarItems: SidebarItem[] = [
-  { id: 'Meetings', label: 'Meetings', icon: 'calendar' },
-  { id: 'Tasks', label: 'Tasks', icon: 'check-square' },
-  { id: 'AI Team', label: 'AI Team', icon: 'layers' },
-  { id: 'MCP', label: 'MCP', icon: 'branch' },
-  { id: 'Plugins', label: 'Plugins', icon: 'cube' },
-  { id: 'Skills', label: 'Skills', icon: 'sparkle' },
-  { id: 'Connectors', label: 'Connectors', icon: 'activity' },
-  { id: 'Terminal', label: 'Terminal', icon: 'code' },
-  { id: 'Report', label: 'Report', icon: 'file-text' },
-  { id: 'Operations', label: 'Operations', icon: 'activity' },
-];
-const sidebarItems: SidebarItem[] = [...chatSidebarItems, ...workspaceSidebarItems];
-const chatItemIds = new Set(chatSidebarItems.map(item => item.id));
-const workspaceItemIds = new Set(workspaceSidebarItems.map(item => item.id));
-function modeForSection(sectionId: string): SidebarMode | null {
-  if (chatItemIds.has(sectionId)) return 'chat';
-  if (workspaceItemIds.has(sectionId) || isOperationsTab(sectionId)) return 'workspace';
-  return null;
-}
+const quickWorkspacePages = ['Tasks', 'AI Team', 'Report'];
+const chatPages = ['KOVA Agent', 'Recent', 'Connected', 'Groups'];
 const sections = Object.keys(pageIcons);
-const paths: Record<string, string> = {
-  home: 'M3 10 12 3l9 7v10h-6v-6H9v6H3z',
-  chat: 'M4 5h16v11H9l-5 4z',
-  grid: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
-  activity: 'M3 12h4l3-8 4 16 3-8h4',
-  settings: 'M12 3l3 2 4 1 1 4 2 2-2 3-1 4-4 1-3 2-3-2-4-1-1-4-2-3 2-2 1-4 4-1z M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0',
-  search: 'M16 16l5 5 M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0',
-};
-function Icon({ name }: { name: string }) {
-  return <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name] ?? paths.grid} /></svg>;
+
+function KovaMark() {
+  return <svg className="astra-mark" viewBox="108 120 296 272" aria-hidden="true">
+    <mask id="astra-kova-mark" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <image href={kovaLogo} width="512" height="512" />
+      <rect x="149" y="365" width="90" height="29" fill="black" />
+    </mask>
+    <rect x="108" y="120" width="296" height="272" fill="currentColor" mask="url(#astra-kova-mark)" />
+  </svg>;
 }
+
 function App() {
   const [workspace,setWorkspace] = useState<Workspace>('company');
   const [workspaceId,setWorkspaceId] = useState<string | null>(null);
   const [previewTasks,setPreviewTasks] = useState<ReportTask[] | null>(null);
+  const [agentRequest,setAgentRequest] = useState<TaskAgentRequest | null>(null);
   const available = isTauri();
   const [section,setSection] = useState(() => parseSettingsSectionFromHash(window.location.hash) ? 'Workspace settings' : 'KOVA Agent');
   const [opsTab,setOpsTab] = useState<OperationsTab>('Live dashboard');
-  const [sidebarMode,setSidebarMode] = useState<SidebarMode>('chat');
-  const [lastChatSection,setLastChatSection] = useState('KOVA Agent');
   const [lastWorkspaceSection,setLastWorkspaceSection] = useState('Tasks');
   const [lastSection,setLastSection] = useState('KOVA Agent');
   const inSettings = section === 'Workspace settings';
   const inOperations = section === 'Operations' || isOperationsTab(section);
-  const visibleSidebarItems = sidebarMode === 'chat' ? chatSidebarItems : workspaceSidebarItems;
   function navigateSection(rawNext: string) {
     if (rawNext === 'Appearance') {
       openSettingsSection('appearance');
@@ -140,38 +118,38 @@ function App() {
     if (section !== 'Workspace settings' && next === 'Workspace settings') {
       setLastSection(section);
     }
-    const nextMode = modeForSection(next);
-    if (nextMode === 'chat') {
-      setSidebarMode('chat');
-      setLastChatSection(next);
-    } else if (nextMode === 'workspace') {
-      setSidebarMode('workspace');
-      setLastWorkspaceSection(isOperationsTab(next) ? 'Operations' : next);
-    }
     if (isOperationsTab(next)) {
       setOpsTab(next);
+      setLastWorkspaceSection('Operations');
       setSection('Operations');
       return;
     }
+    if (!chatPages.includes(next) && next !== 'Workspace settings') setLastWorkspaceSection(next);
     setSection(next);
   }
   const openTasksFromTeam = useCallback(() => {
-    setSidebarMode('workspace');
     setLastWorkspaceSection('Tasks');
     setSection('Tasks');
   }, []);
-  function switchSidebarMode(nextMode: SidebarMode) {
-    setSidebarMode(nextMode);
-    if (modeForSection(section) === nextMode) return;
-    setSection(nextMode === 'chat' ? lastChatSection : lastWorkspaceSection);
-  }
   function openSettingsSection(settingsSection: 'general' | 'models' | 'vault' | 'services' | 'repos' | 'extensions' | 'appearance' | 'capabilities' | 'schedules') {
     if (section !== 'Workspace settings') setLastSection(section);
     window.history.replaceState(null, '', formatSettingsHash(settingsSection));
     window.dispatchEvent(new HashChangeEvent('hashchange'));
     setSection('Workspace settings');
   }
-  const [menu,setMenu] = useState(false);
+  const [menu,setMenu] = useState<'profile' | 'pages' | null>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const [focusMode,setFocusMode] = useState(false);
+  const [focusThreadsOpen,setFocusThreadsOpen] = useState(false);
+  const [threadPeekOpen,setThreadPeekOpen] = useState(false);
+  const threadLibraryTrigger = useRef<HTMLButtonElement>(null);
+  const [compactShell,setCompactShell] = useState(() => window.matchMedia('(max-width: 810px)').matches);
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 810px)');
+    const onChange = (event: MediaQueryListEvent) => setCompactShell(event.matches);
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
+  }, []);
   const [homeDraft,setHomeDraft] = useState('');
   const [homeRunPrompt,setHomeRunPrompt] = useState('');
   const [homeRunBusy,setHomeRunBusy] = useState(false);
@@ -197,7 +175,11 @@ function App() {
       && !isOpenCodeFreeModel(savedModel.engineProviderId, savedModel.engineModel)) ? 'cli' : 'engine'
   ));
   const [homePermissionMode,setHomePermissionMode] = useState<'plan'|'manual'|'ask'|'accept_edits'|'bypass'>('ask');
-  const [homeSessionUsage,setHomeSessionUsage] = useState<{ used: number; max: number }>({ used: 0, max: 250_000 });
+  const [homeSessionUsage,setHomeSessionUsage] = useState({ used: 0, max: 250_000 });
+  const updateHomeSessionUsage = useCallback((used: number, max: number) => {
+    setHomeSessionUsage(current => current.used === used && current.max === max ? current : { used, max });
+  }, []);
+  const clearHomeRunPrompt = useCallback(() => setHomeRunPrompt(''), []);
   const [homeExportSignal,setHomeExportSignal] = useState(0);
   const [homeUndoSignal,setHomeUndoSignal] = useState(0);
   const [availableUpdate,setAvailableUpdate] = useState<{ version: string; url: string } | null>(null);
@@ -211,7 +193,7 @@ function App() {
       .then(r => (r.ok ? r.json() : null))
       .then(data => {
         if (!alive || !data) return;
-        const next = extractReleaseUpdate(data, '0.9.4');
+        const next = extractReleaseUpdate(data, __KOVA_APP_VERSION__);
         if (next) setAvailableUpdate(next);
       })
       .catch(() => {});
@@ -249,7 +231,7 @@ function App() {
     } catch { return []; }
   });
   const [pinnedOpen,setPinnedOpen] = useState(true);
-  const [threadsOpen,setThreadsOpen] = useState(true);
+  const [threadSearchOpen,setThreadSearchOpen] = useState(false);
   const [threadFilter,setThreadFilter] = useState<'all' | 'chats' | 'rooms'>('all');
   const [activeSessionId,setActiveSessionId] = useState<string | null>(null);
   const [activeEngineSessionId,setActiveEngineSessionId] = useState<string | null>(null);
@@ -461,7 +443,7 @@ function App() {
         reason => emitToast({
           category: 'question_permission',
           title: 'Session removal not synced',
-          body: errorText(reason, 'Removed from sidebar.'),
+          body: errorText(reason, 'Removed from thread history.'),
         }),
       );
     }
@@ -469,6 +451,7 @@ function App() {
     setChatSessions(next);
     setRemoteSearchResults(prev => (prev ? prev.filter(row => row.id !== id && row.id !== engineId) : prev));
     deleteSessionTurns(sessionScope, id);
+    if (pinnedIds.includes(id)) togglePinSession(id);
     if (editingSessionId === id) {
       skipRenameSaveRef.current = true;
       setEditingSessionId(null);
@@ -594,6 +577,14 @@ function App() {
     }
   }, [section]);
   useEffect(() => {
+    if (!menu) return;
+    const closeOnOutside = (e: PointerEvent) => {
+      if (!(e.target instanceof Element) || !e.target.closest('.astra-dropdown')) setMenu(null);
+    };
+    document.addEventListener('pointerdown', closeOnOutside);
+    return () => document.removeEventListener('pointerdown', closeOnOutside);
+  }, [menu]);
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isShortcutsHelpTrigger(e)) { e.preventDefault(); if (!e.repeat) setShortcutsOpen(true); return; }
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === ',' && !e.isComposing) {
@@ -611,365 +602,373 @@ function App() {
           if (!e.repeat) {
             setWorkbenchOpen(true);
             setWorkbenchView(match.id);
+            setSection('KOVA Agent');
           }
         }
-      } else if (e.key === 'Escape') {
-        setMenu(false);
+      } else if (e.key === 'Escape' && menu) {
+        setMenu(null);
+        menuTriggerRef.current?.focus();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
-  function renderUtilities(inSidebar: boolean) {
-    if (!inSidebar) {
-      return (
-        <>
-          <BgProcessIndicator variant="rail" active={sidebarHidden || inSettings} />
-          <button type="button" title="Search pages (Ctrl K)" aria-label="Search pages" onClick={() => setPaletteOpen(true)}><Icon name="search" /></button>
-          <div className="profile rail-profile">
-            <button type="button" title="Account & Settings" aria-label="Account & Settings" aria-expanded={menu} onClick={() => setMenu(!menu)}>
-              <span className="rail-avatar"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="4" /><path d="M4 21a8 8 0 0 1 16 0" /></svg></span>
-            </button>
-            {menu && (
-              <div className="menu kova-account-menu" role="menu">
-                <button type="button" role="menuitem" onClick={() => { navigateSection('Workspace settings'); setMenu(false); }}>
-                  <PageIcon name="gear" size={14} strokeWidth={1.7} /><span>Settings</span><kbd>Ctrl+,</kbd>
-                </button>
-                <button type="button" role="menuitem" onClick={() => { openSettingsSection('general'); setMenu(false); }}>
-                  <PageIcon name="users" size={14} strokeWidth={1.7} /><span>Profile</span>
-                </button>
-                <button type="button" role="menuitem" onClick={() => { setShortcutsOpen(true); setMenu(false); }}>
-                  <PageIcon name="list" size={14} strokeWidth={1.7} /><span>Help</span><span className="kova-menu-arrow">›</span>
-                </button>
-                <button type="button" role="menuitem" onClick={() => {
-                  const url = 'https://oqviangroup.com/';
-                  if (available) void invoke('shell_open_url', { url }).catch(() => {});
-                  else window.open(url, '_blank', 'noopener,noreferrer');
-                  setMenu(false);
-                }}>
-                  <PageIcon name="message" size={14} strokeWidth={1.7} /><span>Contact us</span><span className="kova-menu-arrow">↗</span>
-                </button>
-              </div>
-            )}
-          </div>
-          <button type="button" title="Settings (Ctrl+,)" aria-label="Settings" aria-current={inSettings ? 'page' : undefined} aria-pressed={inSettings} onClick={() => { navigateSection('Workspace settings'); setMenu(false); }}><PageIcon name="gear" size={14} strokeWidth={1.65} /></button>
-        </>
-      );
+  }, [section, menu]);
+
+  const inChat = section === 'KOVA Agent';
+  const inWorkspace = !chatPages.includes(section) && !inSettings;
+  const activeWorkbench = workbenchAllowed(workbenchView, capabilities) ? workbenchView : 'launcher';
+  const layout = resolveShellLayout({
+    inChat, inSettings, hasThread: Boolean(activeSessionId || homeHasTurns),
+    busy: homeRunBusy, focused: focusMode, workbench: workbenchOpen ? activeWorkbench : null,
+  });
+  const dockThreadLibrary = layout === 'thread' && !compactShell;
+  const showThreadLibrary = inChat && !workbenchOpen &&
+    (layout === 'focus' ? focusThreadsOpen : dockThreadLibrary ? !sidebarHidden : threadPeekOpen);
+  const activeThread = chatSessions.find(s => s.id === activeSessionId);
+  const pinnedSet = new Set(pinnedIds);
+  const localFiltered = filterChatSessions(chatSessions, sessionQuery);
+  const visibleSessions = shouldRunSessionSearch(sessionQuery) && remoteSearchResults
+    ? mergeSessionSearchResults(chatSessions, localFiltered, remoteSearchResults, engineSessionIdForItem)
+    : localFiltered;
+  const pinnedSessions = threadFilter === 'rooms' ? [] : visibleSessions.filter(item => pinnedSet.has(item.id));
+  const unpinnedSessions = threadFilter === 'rooms' ? [] : visibleSessions.filter(item => !pinnedSet.has(item.id));
+  const roomQuery = sessionQuery.trim().toLowerCase().replace(/^#/, '');
+  const visibleRooms = threadFilter === 'chats' ? [] : relayRooms.filter(room => room.toLowerCase().includes(roomQuery));
+  const recentSessions = [...chatSessions].sort((a, b) => b.createdAt - a.createdAt).slice(0, 3);
+
+  function newThread() {
+    setActiveSessionId(null);
+    setHomeDraft('');
+    setFocusMode(false);
+    setFocusThreadsOpen(false);
+    setWorkbenchOpen(false);
+    setThreadPeekOpen(false);
+    setThreadSearchOpen(false);
+    setSessionQuery('');
+    setSessionResetTick(t => t + 1);
+    navigateSection('KOVA Agent');
+  }
+
+  function getBackToChat() {
+    if (inChat) setWorkbenchOpen(false);
+    navigateSection('KOVA Agent');
+  }
+
+  function openWorkbench(tab: WorkbenchView) {
+    setWorkbenchOpen(true);
+    setWorkbenchView(tab);
+    navigateSection('KOVA Agent');
+  }
+
+  function setLibraryHidden(hidden: boolean) {
+    setSidebarHidden(hidden);
+    safeSetItem('kova-sidebar-hidden', String(hidden));
+  }
+
+  function toggleThreadLibrary() {
+    if (showThreadLibrary) (threadLibraryTrigger.current ?? menuTriggerRef.current)?.focus();
+    if (workbenchOpen) {
+      setWorkbenchOpen(false);
+      setThreadPeekOpen(!focusMode || homeRunBusy);
+      setFocusThreadsOpen(focusMode);
+      setLibraryHidden(false);
+    } else if (layout === 'focus') {
+      setFocusThreadsOpen(open => !open);
+    } else if (dockThreadLibrary) {
+      setLibraryHidden(showThreadLibrary);
+    } else {
+      setThreadPeekOpen(open => !open);
     }
+  }
+
+  function toggleShellMenu(kind: 'profile' | 'pages', trigger: HTMLButtonElement) {
+    menuTriggerRef.current = trigger;
+    setMenu(current => current === kind ? null : kind);
+  }
+
+  function renderSessionRow(item: ChatSessionItem, recent = false) {
+    const isPinned = pinnedSet.has(item.id);
+    const isEditing = editingSessionId === item.id;
+    const age = recent ? recentThreadAge(item.createdAt) : null;
     return (
-      <>
-        <BgProcessIndicator variant="sidebar" active={!sidebarHidden && !inSettings} />
-        <div className="profile kova-account-footer">
-        {menu && (
-          <div className="menu sidebar-profile-menu kova-account-menu" role="menu">
-            <button type="button" role="menuitem" onClick={() => { navigateSection('Workspace settings'); setMenu(false); }}>
-              <PageIcon name="gear" size={14} strokeWidth={1.7} /><span>Settings</span><kbd>Ctrl+,</kbd>
+      <li key={item.id} className="astra-thread-row" data-current={activeSessionId === item.id || undefined}>
+        {isEditing ? (
+          <form className="astra-thread-rename" onSubmit={e => { e.preventDefault(); commitRenameChatSession(item); }}>
+            <input
+              aria-label={`Rename session ${item.title}`}
+              value={renameDraft}
+              maxLength={LOCAL_SESSION_TITLE_MAX_CHARS}
+              autoFocus
+              onFocus={e => e.currentTarget.select()}
+              onChange={e => setRenameDraft(e.target.value)}
+              onBlur={() => commitRenameChatSession(item)}
+              onKeyDown={e => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  cancelRenameChatSession();
+                }
+              }}
+            />
+          </form>
+        ) : (
+          <>
+            <button
+              type="button"
+              className="astra-thread-select"
+              aria-current={activeSessionId === item.id ? 'true' : undefined}
+              title={item.title}
+              onClick={() => { setThreadPeekOpen(false); setFocusThreadsOpen(false); openChatSession(item); }}
+            >
+              {recent && <PageIcon name={isPinned ? 'flag' : 'message'} size={17} strokeWidth={1.55} />}
+              <span>{item.title}</span>
+              {age && <small>{age}</small>}
             </button>
-            <button type="button" role="menuitem" onClick={() => { openSettingsSection('general'); setMenu(false); }}>
-              <PageIcon name="users" size={14} strokeWidth={1.7} /><span>Profile</span>
-            </button>
-            <button type="button" role="menuitem" onClick={() => { setShortcutsOpen(true); setMenu(false); }}>
-              <PageIcon name="list" size={14} strokeWidth={1.7} /><span>Help</span><span className="kova-menu-arrow">›</span>
-            </button>
-            <button type="button" role="menuitem" onClick={() => {
-              const url = 'https://oqviangroup.com/';
-              if (available) void invoke('shell_open_url', { url }).catch(() => {});
-              else window.open(url, '_blank', 'noopener,noreferrer');
-              setMenu(false);
-            }}>
-              <PageIcon name="message" size={14} strokeWidth={1.7} /><span>Contact us</span><span className="kova-menu-arrow">↗</span>
-            </button>
-          </div>
+            <span className="astra-thread-actions">
+              <button type="button" className="astra-icon" aria-label={`Rename session ${item.title}`} title="Rename session"
+                onClick={() => startRenameChatSession(item)}>
+                <PageIcon name="pencil" size={13} />
+              </button>
+              <button type="button" className="astra-icon" aria-label={isPinned ? `Unpin ${item.title}` : `Pin ${item.title}`}
+                title={isPinned ? 'Unpin' : 'Pin'} aria-pressed={isPinned} onClick={() => togglePinSession(item.id)}>
+                <PageIcon name="flag" size={13} />
+              </button>
+              <button type="button" className="astra-icon" aria-label={`Delete session ${item.title}`} title="Delete session"
+                onClick={() => deleteChatSession(item.id)}>
+                <PageIcon name="trash" size={13} />
+              </button>
+            </span>
+          </>
         )}
-        <button type="button" className="kova-account-trigger" aria-expanded={menu} aria-haspopup="menu" onClick={() => setMenu(v => !v)}>
-          <span className="kova-account-avatar" aria-hidden="true">K</span>
-          <span className="kova-account-label">
-            <strong>KOVA</strong>
-            <small>· {available ? 'Local' : 'Preview'}</small>
-          </span>
-          <PageIcon name="chevron-down" size={12} strokeWidth={1.9} className={menu ? 'kova-account-chev is-open' : 'kova-account-chev'} />
-        </button>
-        </div>
-      </>
+      </li>
     );
   }
+
+  const history = (
+    <aside id="kova-thread-library" className="astra-thread-library" aria-label="Thread history" hidden={!showThreadLibrary}>
+      {showThreadLibrary && <>
+      <header className="astra-threads-head">
+        <h2>Threads</h2>
+        <button type="button" className="astra-icon" title="New thread" aria-label="New thread" onClick={newThread}><PageIcon name="plus" size={18} /></button>
+        <button type="button" className="astra-icon" title="Search threads" aria-label="Search threads" aria-expanded={threadSearchOpen}
+          onClick={() => { setThreadSearchOpen(open => !open); setSessionQuery(''); }}><PageIcon name="search" size={18} /></button>
+        <button type="button" className="astra-icon" title="Close threads" aria-label="Close threads" onClick={toggleThreadLibrary}><PageIcon name="close" size={17} /></button>
+      </header>
+      {threadSearchOpen && (
+        <input type="search" className="astra-thread-search" aria-label="Search sessions" placeholder="Search threads…"
+          autoFocus value={sessionQuery} onChange={e => setSessionQuery(e.target.value)}
+          onKeyDown={e => { if (e.key === 'Escape') setSessionQuery(''); }} />
+      )}
+      {sessionSearchLoading && shouldRunSessionSearch(sessionQuery) && <p className="astra-thread-empty" role="status">Searching saved sessions…</p>}
+      <label className="astra-thread-filter">
+        <span>Show</span>
+        <select aria-label="Filter threads" value={threadFilter} onChange={e => setThreadFilter(e.target.value as typeof threadFilter)}>
+          <option value="all">All</option>
+          <option value="chats">Chats</option>
+          <option value="rooms">Rooms</option>
+        </select>
+      </label>
+      <div className="astra-thread-scroll">
+        {pinnedSessions.length > 0 && (
+          <section className="astra-thread-group" aria-label="Pinned threads">
+            <button type="button" className="astra-thread-group-title" aria-expanded={pinnedOpen} onClick={() => setPinnedOpen(open => !open)}>
+              Pinned <PageIcon name="chevron-down" size={12} />
+            </button>
+            {pinnedOpen && <ul>{pinnedSessions.map(item => renderSessionRow(item))}</ul>}
+          </section>
+        )}
+        {groupThreadsByDate(unpinnedSessions).map(({ label, items }) => (
+          <section key={label} className="astra-thread-group" aria-label={label}>
+            <h3>{label}</h3>
+            <ul>{items.map(item => renderSessionRow(item))}</ul>
+          </section>
+        ))}
+        {visibleRooms.length > 0 && (
+          <section className="astra-thread-group" aria-label="Shared rooms">
+            <h3>Rooms</h3>
+            <ul>
+              {visibleRooms.map(room => (
+                <li key={room} className="astra-thread-row">
+                  <button className="astra-thread-select" type="button" title={`#${room}`}
+                    onClick={() => { setRecentRelayTick(t => t + 1); navigateSection('Recent'); }}>
+                    <span>#{room}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+        {!pinnedSessions.length && !unpinnedSessions.length && !visibleRooms.length && !sessionSearchLoading && (
+          <p className="astra-thread-empty">{sessionQuery.trim() ? 'No matching threads' : threadFilter === 'rooms' ? 'No rooms yet' : 'No threads yet'}</p>
+        )}
+      </div>
+      </>}
+    </aside>
+  );
+
+  const statusPanel = inChat && <KovaStatusPanel
+    workspace={workspace}
+    workspaceId={workspaceId ?? workspace}
+    engineProvider={homeEngineProviderId}
+    engineModel={homeEngineModel}
+    draft={homeDraft}
+    modelName={homeModel}
+    runMode={homeRunMode}
+    cliProviderId={homeProviderId}
+    onRunModeChange={setHomeRunMode}
+    onCliProviderChange={id => {
+      setHomeProviderId(id);
+      if (['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(id)) {
+        persistLastModel({ ...savedModel, cliProviderId: id as CliProviderId });
+      }
+    }}
+    tasks={previewTasks}
+    workbenchOpen={workbenchOpen}
+    workbenchWidth={workbenchWidth}
+    onToggleWorkbench={() => setWorkbenchOpen(prev => !prev)}
+    onOpenSettings={() => navigateSection('Workspace settings')}
+    onOpenExtensions={() => openSettingsSection('extensions')}
+    sessionId={activeEngineSessionId}
+    onOpenMemory={() => setMemoryOpen(true)}
+  />;
+
   return <div
-    className="app"
-    data-sidebar-hidden={sidebarHidden || inSettings}
+    className="app astra-app"
+    data-kova-layout={layout}
     data-in-settings={inSettings}
-    data-workbench={section === 'KOVA Agent' && workbenchOpen ? workbenchWidth : undefined}
-    style={section === 'KOVA Agent' && workbenchOpen ? ({ '--kwb-w': `${workbenchPx}px` } as React.CSSProperties) : undefined}
+    data-thread-library={showThreadLibrary || undefined}
+    data-release-update={inChat && availableUpdate && !updateDismissed ? 'true' : undefined}
+    data-workbench={inChat && workbenchOpen ? workbenchWidth : undefined}
+    style={inChat && workbenchOpen ? ({ '--kwb-w': `${workbenchPx}px` } as React.CSSProperties) : undefined}
   >
     <SplashFeather />
     <a className="skip-link" href="#kova-main-content">Skip to content</a>
-    <nav className="app-rail" aria-label="KOVA navigation" hidden={!sidebarHidden && !inSettings}>
-      {sidebarHidden && !inSettings && <button className="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} aria-expanded={!sidebarHidden} aria-controls="kova-sidebar" title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} onClick={()=>{setSidebarHidden(!sidebarHidden);safeSetItem('kova-sidebar-hidden',String(!sidebarHidden));}}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button>}
-      {sidebarHidden && !inSettings && <div className="rail-pages">
-        {sidebarItems.map(item => <button key={item.id} title={item.label} aria-label={item.label}
-          aria-current={(item.id === 'Operations' ? inOperations : section === item.id) ? 'page' : undefined}
-          onClick={() => navigateSection(item.id)}>
-          <PageIcon name={item.icon} size={15} strokeWidth={1.65}/>
-        </button>)}
-      </div>}
-      <div className="rail-bottom">{renderUtilities(false)}</div>
-    </nav>
-    <aside className="app-sidebar" id="kova-sidebar" hidden={sidebarHidden || inSettings}>
-      <div className="sidebar-brand"><div className="sidebar-brand-id"><img src={kovaLogo} alt="" width={24} height={24} className="sidebar-brand-logo"/><strong>KOVA WORK</strong></div><button className="sidebar-toggle" aria-label={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} aria-expanded={!sidebarHidden} aria-controls="kova-sidebar" title={sidebarHidden ? 'Show sidebar' : 'Hide sidebar'} onClick={()=>{setSidebarHidden(!sidebarHidden);safeSetItem('kova-sidebar-hidden',String(!sidebarHidden));}}><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/></svg></button></div>
-      <div className="sidebar-mode-wrap">
-        <div className="sidebar-mode-switch" role="group" aria-label="Sidebar view" data-mode={sidebarMode}>
-          <span className="sidebar-mode-thumb" aria-hidden="true" />
-          <button type="button" className="sidebar-mode-btn" aria-pressed={sidebarMode === 'chat'} onClick={() => switchSidebarMode('chat')}>Chat</button>
-          <button type="button" className="sidebar-mode-btn" aria-pressed={sidebarMode === 'workspace'} onClick={() => switchSidebarMode('workspace')}>Workspace</button>
+    <header className="astra-header">
+      <div className="astra-header-start">
+        <button type="button" className="astra-brand" aria-label="KOVA Work Chat" onClick={getBackToChat}>
+          <KovaMark /><span>KOVA WORK</span>
+        </button>
+        <div className="astra-workspace-context">
+          <WorkspaceSwitcher onChange={selected => {
+            if (workspaceId !== selected.id) {
+              setHomeDraft('');
+              setPreviewTasks(null);
+              setAgentRequest(null);
+              setFocusMode(false);
+              setFocusThreadsOpen(false);
+              setThreadPeekOpen(false);
+              setSessionQuery('');
+            }
+            setWorkspaceId(selected.id);
+            setWorkspace(selected.kind);
+          }} />
         </div>
+        {activeThread && inChat && layout !== 'focus' && (
+          <span className="astra-thread-title" title={activeThread.title}>{activeThread.title}</span>
+        )}
       </div>
-      <div className="sidebar-workspaces" hidden={sidebarMode !== 'workspace'}>
-        <WorkspaceSwitcher onChange={selected => {
-          if (workspaceId !== selected.id) { setHomeDraft(''); setPreviewTasks(null); }
-          setWorkspaceId(selected.id);
-          setWorkspace(selected.kind);
-        }} />
-      </div>
-      <div className="sidebar-scroll">
-        {sidebarMode === 'chat' ? (
-          <nav className="flat-nav" aria-label="Primary navigation">
-            <button
-              type="button"
-              className="flat-nav-item"
-              aria-current={section === 'KOVA Agent' && !workbenchOpen ? 'page' : undefined}
-              onClick={() => { setActiveSessionId(null); setHomeDraft(''); setSessionResetTick(t => t + 1); navigateSection('KOVA Agent'); }}
-            >
-              <PageIcon name="plus" size={14} strokeWidth={1.85} />
-              <span>New</span>
-            </button>
-            <button type="button" className="flat-nav-item" onClick={() => setPaletteOpen(true)}>
-              <PageIcon name="search" size={14} strokeWidth={1.65} />
-              <span>Find</span>
-            </button>
-            <button type="button" className="flat-nav-item" onClick={() => setMemoryOpen(true)}>
-              <PageIcon name="database" size={14} strokeWidth={1.65} />
-              <span>Memory</span>
-            </button>
-            <button type="button" className="flat-nav-item" aria-current={section === 'Tasks' ? 'page' : undefined} onClick={() => navigateSection('Tasks')}>
-              <PageIcon name="folder" size={14} strokeWidth={1.65} />
-              <span>Spaces</span>
-            </button>
-            {capabilities.kits && (
-              <button
-                type="button"
-                className="flat-nav-item"
-                aria-current={section === 'KOVA Agent' && workbenchOpen && workbenchView === 'kits' ? 'page' : undefined}
-                onClick={() => { navigateSection('KOVA Agent'); setWorkbenchOpen(true); setWorkbenchView('kits'); }}
-              >
-                <PageIcon name="layers" size={14} strokeWidth={1.65} />
-                <span>Kits</span>
+      <nav className="astra-nav" aria-label="Main navigation">
+        <button type="button" aria-current={chatPages.includes(section) && !(inChat && workbenchOpen) ? 'page' : undefined} onClick={getBackToChat}>Chat</button>
+        {(!inWorkspace || !quickWorkspacePages.includes(section)) && (
+          <button type="button" aria-current={inWorkspace ? 'page' : undefined} onClick={() => navigateSection(lastWorkspaceSection)}>Workspace</button>
+        )}
+        {inWorkspace && quickWorkspacePages.map(page => (
+          <button key={page} type="button" aria-current={section === page ? 'page' : undefined} onClick={() => navigateSection(page)}>{page}</button>
+        ))}
+        {inChat && workbenchOpen && (
+          <button type="button" aria-current="page" onClick={() => setWorkbenchOpen(false)}>
+            {layout === 'review' ? 'Review' : layout === 'browser' ? 'Browser' : 'Tools'}
+          </button>
+        )}
+      </nav>
+      <div className="astra-header-actions">
+        {layout === 'focus' ? (
+          <button type="button" className="astra-exit-focus" onClick={() => { setFocusMode(false); setFocusThreadsOpen(false); }}>
+            Exit focus
+          </button>
+        ) : (
+          <>
+            {layout !== 'start' && statusPanel}
+            {inChat && layout !== 'activity' && layout !== 'start' && (
+              <button ref={threadLibraryTrigger} type="button" className="astra-icon" title={showThreadLibrary ? 'Hide threads' : 'Show threads'}
+                aria-label={showThreadLibrary ? 'Hide threads' : 'Show threads'} aria-expanded={showThreadLibrary}
+                aria-controls="kova-thread-library" onClick={toggleThreadLibrary}>
+                <PageIcon name="board" size={19} strokeWidth={1.6} />
               </button>
             )}
-            <button type="button" className="flat-nav-item" aria-current={section === 'Connectors' ? 'page' : undefined} onClick={() => navigateSection('Connectors')}>
-              <PageIcon name="sparkle" size={14} strokeWidth={1.65} />
-              <span>Connectors</span>
-              <em className="sidebar-nav-badge">New</em>
+            {layout === 'thread' && (
+              <button type="button" className="astra-icon" title="Focus mode" aria-label="Focus mode" onClick={() => setFocusMode(true)}>
+                <PageIcon name="list" size={19} strokeWidth={1.6} />
+              </button>
+            )}
+            <BgProcessIndicator variant="sidebar" />
+            <button type="button" className={inWorkspace ? 'astra-search' : 'astra-icon'} title="Search pages (Ctrl K)" aria-label="Search pages"
+              onClick={() => setPaletteOpen(true)}>
+              <PageIcon name="search" size={18} strokeWidth={1.65} />{inWorkspace && <span>Search</span>}
             </button>
-            <button type="button" className="flat-nav-item" aria-current={section === 'Plugins' ? 'page' : undefined} onClick={() => navigateSection('Plugins')}>
-              <PageIcon name="cube" size={14} strokeWidth={1.65} />
-              <span>Plugins</span>
-            </button>
-            <button type="button" className="flat-nav-item" onClick={() => openSettingsSection('schedules')}>
-              <PageIcon name="calendar" size={14} strokeWidth={1.65} />
-              <span>Routines</span>
-            </button>
-            <button type="button" className="flat-nav-item" onClick={() => openSettingsSection('capabilities')}>
-              <PageIcon name="gear" size={14} strokeWidth={1.65} />
-              <span>Tune</span>
-            </button>
-          </nav>
-        ) : (
-          <nav className="flat-nav" key={sidebarMode} aria-label="Workspace navigation">
-            {visibleSidebarItems.map(item => {
-              const active = item.id === 'Operations' ? inOperations : section === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  className="flat-nav-item"
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => navigateSection(item.id)}
-                >
-                  <PageIcon name={item.icon} size={14} strokeWidth={1.65} />
-                  <span>{item.label}</span>
+            <div className="astra-dropdown">
+              <button type="button" className="astra-icon" aria-label="More pages and tools" title="More pages and tools"
+                aria-expanded={menu === 'pages'} aria-controls="astra-page-menu" onClick={e => toggleShellMenu('pages', e.currentTarget)}>
+                <PageIcon name="ellipsis" size={19} />
+              </button>
+              {menu === 'pages' && <div className="astra-menu astra-pages-menu" id="astra-page-menu" aria-label="More pages and tools">
+                {layout === 'start' && <div className="astra-menu-status">{statusPanel}</div>}
+                <button type="button" onClick={() => { newThread(); setMenu(null); }}><PageIcon name="plus" size={16} />New thread</button>
+                {layout === 'start' && (
+                  <button type="button" aria-expanded={showThreadLibrary} aria-controls="kova-thread-library"
+                    onClick={() => { toggleThreadLibrary(); setMenu(null); }}><PageIcon name="board" size={16} />{showThreadLibrary ? 'Hide threads' : 'Show threads'}</button>
+                )}
+                <button type="button" onClick={() => { setMemoryOpen(true); setMenu(null); }}><PageIcon name="database" size={16} />Memory</button>
+                <button type="button" onClick={() => { openWorkbench('launcher'); setMenu(null); }}><PageIcon name="board" size={16} />Workbench</button>
+                {capabilities.kits && <button type="button" onClick={() => { openWorkbench('kits'); setMenu(null); }}><PageIcon name="layers" size={16} />Kits</button>}
+                <button type="button" onClick={() => { openSettingsSection('schedules'); setMenu(null); }}><PageIcon name="calendar" size={16} />Routines</button>
+                <button type="button" onClick={() => { openSettingsSection('capabilities'); setMenu(null); }}><PageIcon name="gear" size={16} />Capabilities</button>
+                {sections.filter(page => page !== 'KOVA Agent' && page !== 'Workspace settings').map(page => (
+                  <button key={page} type="button" aria-current={section === page || inOperations && opsTab === page ? 'page' : undefined}
+                    onClick={() => { navigateSection(page); setMenu(null); }}>
+                    <PageIcon name={pageIcons[page]} size={16} />{page}
+                  </button>
+                ))}
+              </div>}
+            </div>
+            <div className="astra-dropdown">
+              <button type="button" className="astra-icon astra-avatar" title="Account and settings" aria-label="Account and settings"
+                aria-expanded={menu === 'profile'} aria-controls="astra-profile-menu" onClick={e => toggleShellMenu('profile', e.currentTarget)}>
+                <PageIcon name="user" size={17} strokeWidth={1.7} />
+              </button>
+              {menu === 'profile' && <div className="astra-menu" id="astra-profile-menu" aria-label="Account and settings">
+                <button type="button" onClick={() => { navigateSection('Workspace settings'); setMenu(null); }}>
+                  <PageIcon name="gear" size={16} />Settings <kbd>Ctrl+,</kbd>
                 </button>
-              );
-            })}
-          </nav>
+                <button type="button" onClick={() => { openSettingsSection('general'); setMenu(null); }}><PageIcon name="user" size={16} />Profile</button>
+                <button type="button" onClick={() => { setShortcutsOpen(true); setMenu(null); }}><PageIcon name="list" size={16} />Keyboard shortcuts</button>
+                <button type="button" onClick={() => {
+                  const url = 'https://oqviangroup.com/';
+                  if (available) void invoke('shell_open_url', { url }).catch(() => {});
+                  else window.open(url, '_blank', 'noopener,noreferrer');
+                  setMenu(null);
+                }}><PageIcon name="external" size={16} />Contact us</button>
+              </div>}
+            </div>
+          </>
         )}
-        {sidebarMode === 'chat' && (() => {
-          const pinnedSet = new Set(pinnedIds);
-          const localFiltered = filterChatSessions(chatSessions, sessionQuery);
-          const visibleSessions = (shouldRunSessionSearch(sessionQuery) && remoteSearchResults)
-            ? mergeSessionSearchResults(
-                chatSessions,
-                localFiltered,
-                remoteSearchResults,
-                item => resolveEngineSessionId(sessionScope, item.id, item.engineSessionId),
-              )
-            : localFiltered;
-          const pinnedSessions = visibleSessions.filter(s => pinnedSet.has(s.id));
-          const unpinnedSessions = threadFilter === 'rooms' ? [] : visibleSessions.filter(s => !pinnedSet.has(s.id));
-          const visibleRooms = threadFilter === 'chats' ? [] : relayRooms;
-          const cycleFilter = () => setThreadFilter(f => (f === 'all' ? 'chats' : f === 'chats' ? 'rooms' : 'all'));
-          const renderSessionRow = (item: ChatSessionItem, isPinned: boolean) => {
-            const isEditing = editingSessionId === item.id;
-            return (
-              <li key={item.id} className="sidebar-session-row" data-editing={isEditing ? 'true' : undefined}>
-                {isEditing ? (
-                  <form
-                    className="sidebar-session-rename"
-                    onSubmit={e => { e.preventDefault(); commitRenameChatSession(item); }}
-                  >
-                    <input
-                      className="sidebar-session-rename-input"
-                      aria-label={`Rename session ${item.title}`}
-                      value={renameDraft}
-                      maxLength={LOCAL_SESSION_TITLE_MAX_CHARS}
-                      autoFocus
-                      onFocus={e => e.currentTarget.select()}
-                      onChange={e => setRenameDraft(e.target.value)}
-                      onBlur={() => commitRenameChatSession(item)}
-                      onKeyDown={e => {
-                        if (e.key === 'Escape') {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          cancelRenameChatSession();
-                        }
-                      }}
-                    />
-                  </form>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      className="sidebar-session-item"
-                      aria-current={activeSessionId === item.id ? 'true' : undefined}
-                      title={item.title}
-                      onClick={() => openChatSession(item)}
-                    >
-                      <span className="sidebar-thread-dot" aria-hidden="true" />
-                      <span>{item.title}</span>
-                    </button>
-                    <span className="sidebar-session-actions">
-                      <button
-                        type="button"
-                        className="sidebar-session-remove"
-                        aria-label={`Rename session ${item.title}`}
-                        title="Rename session"
-                        onClick={() => startRenameChatSession(item)}
-                      >
-                        <PageIcon name="pencil" size={10} strokeWidth={1.8} />
-                      </button>
-                      <button
-                        type="button"
-                        className="sidebar-session-remove"
-                        aria-label={isPinned ? `Unpin ${item.title}` : `Pin ${item.title}`}
-                        title={isPinned ? 'Unpin' : 'Pin'}
-                        onClick={() => togglePinSession(item.id)}
-                      >
-                        <PageIcon name={isPinned ? 'check-circle' : 'plus'} size={10} strokeWidth={1.8} />
-                      </button>
-                      <button
-                        type="button"
-                        className="sidebar-session-remove"
-                        aria-label={`Delete session ${item.title}`}
-                        title="Delete session"
-                        onClick={() => deleteChatSession(item.id)}
-                      >
-                        <PageIcon name="close" size={10} strokeWidth={1.9} />
-                      </button>
-                    </span>
-                  </>
-                )}
-              </li>
-            );
-          };
-          return (
-            <>
-              <div className="sidebar-premium-divider" role="separator" aria-hidden="true" />
-              <div style={{ padding: '4px 8px 6px' }}>
-                <input
-                  type="search"
-                  aria-label="Search sessions"
-                  placeholder="Search sessions…"
-                  value={sessionQuery}
-                  onChange={e => setSessionQuery(e.target.value)}
-                  onKeyDown={e => { if (e.key === 'Escape') setSessionQuery(''); }}
-                  style={{
-                    width: '100%',
-                    padding: '4px 8px',
-                    fontSize: 12,
-                    borderRadius: 6,
-                    border: '1px solid var(--border, rgba(255,255,255,0.1))',
-                    background: 'var(--surface-2, rgba(255,255,255,0.04))',
-                    color: 'inherit',
-                  }}
-                />
-                {sessionSearchLoading && shouldRunSessionSearch(sessionQuery) && (
-                  <span role="status" style={{ display: 'block', marginTop: 4, fontSize: 10, color: 'var(--sp-ink-muted, var(--shell-muted))' }}>
-                    Searching saved sessions…
-                  </span>
-                )}
-              </div>
-              <section className="sidebar-sessions" aria-label="Pinned threads">
-                <div className="sidebar-sessions-head">
-                  <button type="button" className="sidebar-section-toggle" aria-expanded={pinnedOpen} onClick={() => setPinnedOpen(v => !v)}>
-                    <span>Pinned</span>
-                    <PageIcon name="chevron-down" size={11} strokeWidth={1.9} className={pinnedOpen ? '' : 'is-collapsed'} />
-                  </button>
-                </div>
-                {pinnedOpen && (
-                  pinnedSessions.length === 0
-                    ? <p className="sidebar-sessions-empty">Pin threads to keep them handy</p>
-                    : <ul className="sidebar-sessions-list">{pinnedSessions.map(item => renderSessionRow(item, true))}</ul>
-                )}
-              </section>
-              <section className="sidebar-sessions" aria-label="Threads and rooms">
-                <div className="sidebar-sessions-head">
-                  <button type="button" className="sidebar-section-toggle" aria-expanded={threadsOpen} onClick={() => setThreadsOpen(v => !v)}>
-                    <span>Threads{threadFilter !== 'all' ? ` · ${threadFilter}` : ''}</span>
-                    <PageIcon name="chevron-down" size={11} strokeWidth={1.9} className={threadsOpen ? '' : 'is-collapsed'} />
-                  </button>
-                  <button type="button" className="sidebar-filter-btn" title={`Filter: ${threadFilter} (click to cycle)`} aria-label="Filter threads" onClick={cycleFilter}>
-                    <PageIcon name="list" size={12} strokeWidth={1.8} />
-                  </button>
-                </div>
-                {threadsOpen && (
-                  unpinnedSessions.length === 0 && visibleRooms.length === 0 ? (
-                    <p className="sidebar-sessions-empty">{sessionQuery.trim() ? 'No matching threads' : 'No threads yet'}</p>
-                  ) : (
-                    <ul className="sidebar-sessions-list">
-                      {unpinnedSessions.map(item => renderSessionRow(item, false))}
-                      {visibleRooms.map(room => (
-                        <li key={`room-${room}`} className="sidebar-session-row">
-                          <button
-                            type="button"
-                            className="sidebar-session-item"
-                            title={`#${room}`}
-                            onClick={() => { setRecentRelayTick(t => t + 1); navigateSection('Recent'); }}
-                          >
-                            <span className="sidebar-thread-dot" aria-hidden="true" />
-                            <span>#{room}</span>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  )
-                )}
-              </section>
-            </>
-          );
-        })()}
       </div>
-      <div className="sidebar-footer" aria-label="Quick actions">{renderUtilities(true)}</div>
-    </aside>
-    <div className="shell-content">
-    <div className="screen-container" id="kova-main-content" tabIndex={-1}>
+    </header>
+    {inChat && availableUpdate && !updateDismissed && (
+      <div role="status" className="kova-update-banner">
+        <span>KOVA Work v{availableUpdate.version} is available</span>
+        <span className="kova-update-banner__actions">
+          <a href={availableUpdate.url} target="_blank" rel="noreferrer" className="kova-run-link">
+            Download
+          </a>
+          <button type="button" className="kova-run-link" onClick={() => setUpdateDismissed(true)}>
+            Dismiss
+          </button>
+        </span>
+      </div>
+    )}
+    <div className="shell-content" id="kova-main-content" tabIndex={-1}>
+    <div className="screen-container" hidden={inChat}>
       <div hidden={!inSettings}>
         <Settings
           visible={inSettings}
@@ -977,10 +976,7 @@ function App() {
           botEnabled={botEnabled}
           sidebarHidden={sidebarHidden}
           onBotEnabledChange={changeBot}
-          onSidebarHiddenChange={hidden => {
-            setSidebarHidden(hidden);
-            safeSetItem('kova-sidebar-hidden', String(hidden));
-          }}
+          onSidebarHiddenChange={setLibraryHidden}
           onRunSetupWizard={() => { resetWizardCompletion(); setWizardOpen(true); }}
           onNavigate={navigateSection}
           onBack={() => navigateSection(lastSection === 'Workspace settings' ? 'KOVA Agent' : lastSection)}
@@ -1012,44 +1008,34 @@ function App() {
         {section === 'Report' && <Report workspaceId={workspaceId} previewTasks={previewTasks} onNavigate={navigateSection} />}
       </div>
       <div hidden={section !== 'Meetings'}><MeetingRoomView key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} /></div>
-      <div hidden={section !== 'Tasks'}><TasksView key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onPreviewTasksChange={setPreviewTasks} /></div>
-      <div hidden={section !== 'AI Team'}><AiTeamView key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onOpenTasks={openTasksFromTeam} /></div>
+      <div hidden={section !== 'Tasks'}>
+        <TasksView key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId}
+          onPreviewTasksChange={setPreviewTasks} onOpenAgent={request => { setAgentRequest(request); navigateSection('AI Team'); }} />
+      </div>
+      <div hidden={section !== 'AI Team'}>
+        <AiTeamView key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onOpenTasks={openTasksFromTeam}
+          taskAgentRequest={agentRequest} onTaskAgentRequestHandled={() => setAgentRequest(null)} />
+      </div>
     </div>
     {/* Keep the chat runner mounted when switching views so active runs continue. */}
-    <main className="agent-home chat-home" hidden={section !== 'KOVA Agent'}>
-      {section === 'KOVA Agent' && <KovaStatusPanel
-        workspace={workspace}
-        workspaceId={workspaceId ?? workspace}
-        engineProvider={homeEngineProviderId}
-        engineModel={homeEngineModel}
-        draft={homeDraft}
-        modelName={homeModel}
-        runMode={homeRunMode}
-        cliProviderId={homeProviderId}
-        onRunModeChange={setHomeRunMode}
-        onCliProviderChange={id => {
-          setHomeProviderId(id);
-          if (['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(id)) {
-            persistLastModel({ ...savedModel, cliProviderId: id as CliProviderId });
-          }
-        }}
-        tasks={previewTasks}
-        workbenchOpen={workbenchOpen}
-        workbenchWidth={workbenchWidth}
-        onToggleWorkbench={() => setWorkbenchOpen(prev => !prev)}
-        onOpenSettings={() => navigateSection('Workspace settings')}
-        onOpenExtensions={() => openSettingsSection('extensions')}
-        sessionId={activeEngineSessionId}
-        onOpenMemory={() => setMemoryOpen(true)}
-      />}
-      {section === 'KOVA Agent' && <KovaWorkbench
-        open={workbenchOpen && section === 'KOVA Agent'}
+    <div className="astra-chat" hidden={!inChat}>
+      {layout === 'activity' && (
+        <nav className="astra-activity-rail" aria-label="Activity shortcuts">
+          <button type="button" className="astra-icon" aria-label="New thread" title="New thread" onClick={newThread}><PageIcon name="plus" size={20} /></button>
+          <button type="button" className="astra-icon" aria-label="Search pages" title="Search pages" onClick={() => setPaletteOpen(true)}><PageIcon name="search" size={20} /></button>
+          <button type="button" className="astra-icon" aria-label="Open workbench" title="Open workbench" onClick={() => openWorkbench('launcher')}><PageIcon name="layers" size={20} /></button>
+          <button type="button" className="astra-icon" aria-label="Open connectors" title="Open connectors" onClick={() => navigateSection('Connectors')}><PageIcon name="branch" size={20} /></button>
+        </nav>
+      )}
+      <KovaWorkbench
+        open={inChat && workbenchOpen}
         widthMode={workbenchWidth}
-        activeView={workbenchView}
+        widthPx={workbenchPx}
+        activeView={activeWorkbench}
         onSelectView={setWorkbenchView}
         onToggleWidth={() => updateWorkbenchPx(workbenchPx >= 620 ? 500 : 680)}
         onResizeWidth={updateWorkbenchPx}
-        suppressBrowser={inSettings || paletteOpen || shortcutsOpen || menu}
+        suppressBrowser={paletteOpen || shortcutsOpen || Boolean(menu) || connectOpen || memoryOpen || wizardOpen}
         onClose={() => setWorkbenchOpen(false)}
         onOpenTrustedRepos={() => openSettingsSection('repos')}
         focusFile={workbenchFocusFile}
@@ -1060,30 +1046,19 @@ function App() {
         onUpdateKit={updateKit}
         onDeleteKit={deleteKit}
         capabilities={capabilities}
-      />}
+      />
+      <main className="agent-home chat-home">
       <div className="chat-home-inner" data-has-turns={homeHasTurns ? 'true' : undefined}>
-        {availableUpdate && !updateDismissed && (
-          <div role="status" className="kova-update-banner">
-            <span>KOVA AGENT v{availableUpdate.version} is available</span>
-            <span className="kova-update-banner__actions">
-              <a href={availableUpdate.url} target="_blank" rel="noreferrer" className="kova-run-link">
-                Download
-              </a>
-              <button type="button" className="kova-run-link" onClick={() => setUpdateDismissed(true)}>
-                Dismiss
-              </button>
-            </span>
-          </div>
-        )}
+        {layout === 'review' && <h2 className="astra-review-title">Review thread</h2>}
         <KovaWorkRun
           workspaceId={workspaceId ?? workspace}
           chatSessionId={activeSessionId}
-          chatSessionTitle={chatSessions.find(s => s.id === activeSessionId)?.title}
+          chatSessionTitle={activeThread?.title}
           providerId={homeProviderId}
           runMode={homeRunMode}
           permissionMode={homePermissionMode}
           onPermissionModeChange={setHomePermissionMode}
-          onUsageChange={(used, max) => setHomeSessionUsage({ used, max })}
+          onUsageChange={updateHomeSessionUsage}
           onOpenChanges={filePath => {
             setWorkbenchOpen(true);
             setWorkbenchView('changes');
@@ -1100,7 +1075,7 @@ function App() {
           onEngineModelChange={setHomeEngineModel}
           pendingPrompt={homeRunPrompt}
           resetKey={sessionResetTick}
-          onClearPending={() => setHomeRunPrompt('')}
+          onClearPending={clearHomeRunPrompt}
           onOpenSettings={target => openSettingsSection(target ?? 'repos')}
           onOpenConnectors={() => navigateSection('Connectors')}
           onBusyChange={setHomeRunBusy}
@@ -1130,8 +1105,11 @@ function App() {
           }}
           onRevertPrompt={prompt => setHomeDraft(prompt)}
         />
-        {section === 'KOVA Agent' && <div id="kova-prompt-approval" />}
-        {section === 'KOVA Agent' && <HomeComposer
+        <div id="kova-prompt-approval" />
+        {inChat && <HomeComposer
+          folderAbove={layout === 'start'}
+          compactContext={layout === 'focus'}
+          placeholder={layout === 'focus' ? 'Reply to KOVA…' : layout === 'browser' ? 'Refine the page…' : layout === 'activity' ? 'Send a follow-up…' : layout === 'thread' ? 'Continue the conversation…' : undefined}
           draft={homeDraft}
           setDraft={setHomeDraft}
           onNavigate={navigateSection}
@@ -1169,7 +1147,7 @@ function App() {
           onStartSession={startChatSession}
           workspaceId={workspaceId}
           onOpenWorkbench={tab => { setWorkbenchOpen(true); setWorkbenchView(tab); }}
-          onNewSession={() => { setActiveSessionId(null); setHomeDraft(''); setSessionResetTick(t => t + 1); }}
+          onNewSession={newThread}
           onClearSession={() => {
             if (activeSessionId) {
               deleteSessionTurns(sessionScope, activeSessionId);
@@ -1186,8 +1164,25 @@ function App() {
           onOpenPalette={() => setPaletteOpen(true)}
           onOpenConnect={q => { setConnectQuery(q ?? ''); setConnectOpen(true); }}
         />}
+        {layout === 'focus' && (
+          <div className="astra-focus-tools" aria-label="Focus tools">
+            <button ref={threadLibraryTrigger} type="button" aria-expanded={showThreadLibrary}
+              aria-controls="kova-thread-library" onClick={toggleThreadLibrary}>Threads</button>
+            {capabilities.files && <button type="button" onClick={() => openWorkbench('files')}>Files</button>}
+            {capabilities.gitReview && <button type="button" onClick={() => openWorkbench('changes')}>Changes</button>}
+          </div>
+        )}
       </div>
-    </main>
+      {layout === 'start' && !showThreadLibrary && (
+        <section className="astra-recent" aria-labelledby="astra-recent-title">
+          <h2 id="astra-recent-title">Pick up a thread</h2>
+          {recentSessions.length ? <ul>{recentSessions.map(item => renderSessionRow(item, true))}</ul>
+            : <p>Your saved threads will appear here.</p>}
+        </section>
+      )}
+      </main>
+      {history}
+    </div>
     {botEnabled && <FloatingAgent draft={homeDraft} setDraft={setHomeDraft} onNavigate={navigateSection} onHideBot={()=>changeBot(false)} onStartSession={msg => { navigateSection('KOVA Agent'); startChatSession(msg); }} onOpenRepos={() => openSettingsSection('repos')} />}
     {memoryOpen && <MemoryBrowser workspaceId={workspaceId ?? workspace} available={available} onClose={() => setMemoryOpen(false)} />}
 
@@ -1206,7 +1201,9 @@ function App() {
     />
   </div>;
 }
-createRoot(document.getElementById('root')!).render(
+const root = createRoot(document.getElementById('root')!);
+import.meta.hot?.dispose(() => root.unmount());
+root.render(
   <React.Suspense fallback={null}>
     <App />
   </React.Suspense>

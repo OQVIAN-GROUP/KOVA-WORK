@@ -13,7 +13,7 @@ export type SplitDiffCell = {
   kind: DiffLineKind;
 };
 
-export type SplitDiffRow =
+export type DiffRow =
   | { type: 'hunk'; text: string }
   | { type: 'meta'; text: string }
   | { type: 'row'; left: SplitDiffCell | null; right: SplitDiffCell | null };
@@ -35,7 +35,9 @@ function unquoteGitPath(value: string): string {
 }
 
 function diffHeaderFile(lines: readonly string[], header: string): string {
-  const plusLine = lines.find(line => line.startsWith('+++ '));
+  const hunkStart = lines.findIndex(line => HUNK_RE.test(line));
+  const headers = hunkStart < 0 ? lines : lines.slice(0, hunkStart);
+  const plusLine = headers.find(line => line.startsWith('+++ '));
   if (plusLine) {
     const plusPath = unquoteGitPath(plusLine.slice(4));
     if (plusPath !== '/dev/null') return plusPath.replace(/^b\//, '');
@@ -63,27 +65,59 @@ export function parseDiffFiles(raw: string): ParsedDiffFile[] {
     const file = diffHeaderFile(lines, header);
     let adds = 0;
     let dels = 0;
-    const body = lines.slice(1).filter(l => !l.startsWith('index ') && !l.startsWith('--- ') && !l.startsWith('+++ '));
-    for (const l of body) {
-      if (l.startsWith('+')) adds += 1;
-      else if (l.startsWith('-')) dels += 1;
-    }
+    let inHunk = false;
+    const body = lines.slice(1).filter(line => {
+      if (HUNK_RE.test(line)) inHunk = true;
+      if (!inHunk) return !/^(?:index |--- |\+\+\+ )/.test(line);
+      if (line.startsWith('+')) adds += 1;
+      else if (line.startsWith('-')) dels += 1;
+      return true;
+    });
     return { file, adds, dels, lines: body };
   });
 }
 
-/**
- * Parses unified diff body lines (hunks + changes) into side-by-side rows.
- * Deletions and additions inside each change block are paired by order, with
- * leftover lines rendered as empty cells on the opposite side.
- */
-export function splitDiffLines(lines: readonly string[]): SplitDiffRow[] {
-  const rows: SplitDiffRow[] = [];
+/** Preserves Git line order and tracks line numbers independently on both sides. */
+export function unifiedDiffLines(lines: readonly string[]): DiffRow[] {
+  const rows: DiffRow[] = [];
   let oldNo = 0;
   let newNo = 0;
   let oldLeft = 0;
   let newLeft = 0;
-  let inHunk = false;
+
+  for (const line of lines) {
+    const hunk = line.match(HUNK_RE);
+    if (hunk) {
+      rows.push({ type: 'hunk', text: line });
+      oldNo = Number(hunk[1]);
+      newNo = Number(hunk[3]);
+      oldLeft = Number(hunk[2] ?? 1);
+      newLeft = Number(hunk[4] ?? 1);
+    } else if (oldLeft > 0 && line.startsWith('-')) {
+      rows.push({ type: 'row', left: { lineNo: oldNo++, text: line.slice(1), kind: 'del' }, right: null });
+      oldLeft -= 1;
+    } else if (newLeft > 0 && line.startsWith('+')) {
+      rows.push({ type: 'row', left: null, right: { lineNo: newNo++, text: line.slice(1), kind: 'add' } });
+      newLeft -= 1;
+    } else if (oldLeft > 0 && newLeft > 0 && (line.startsWith(' ') || !line)) {
+      const text = line.slice(1);
+      rows.push({
+        type: 'row',
+        left: { lineNo: oldNo++, text, kind: 'context' },
+        right: { lineNo: newNo++, text, kind: 'context' },
+      });
+      oldLeft -= 1;
+      newLeft -= 1;
+    } else if (line.trim()) {
+      rows.push({ type: 'meta', text: line });
+    }
+  }
+  return rows;
+}
+
+/** Pairs deletions and additions within each change block for side-by-side display. */
+export function splitDiffLines(lines: readonly string[]): DiffRow[] {
+  const rows: DiffRow[] = [];
   let dels: SplitDiffCell[] = [];
   let adds: SplitDiffCell[] = [];
 
@@ -96,68 +130,12 @@ export function splitDiffLines(lines: readonly string[]): SplitDiffRow[] {
     adds = [];
   };
 
-  for (const rawLine of lines) {
-    const line = rawLine ?? '';
-    const hunkMatch = line.match(HUNK_RE);
-    if (hunkMatch) {
+  for (const row of unifiedDiffLines(lines)) {
+    if (row.type === 'row' && row.left?.kind === 'del') dels.push(row.left);
+    else if (row.type === 'row' && row.right?.kind === 'add') adds.push(row.right);
+    else {
       flush();
-      rows.push({ type: 'hunk', text: line });
-      oldNo = Number.parseInt(hunkMatch[1], 10);
-      newNo = Number.parseInt(hunkMatch[3], 10);
-      oldLeft = hunkMatch[2] === undefined ? 1 : Number.parseInt(hunkMatch[2], 10);
-      newLeft = hunkMatch[4] === undefined ? 1 : Number.parseInt(hunkMatch[4], 10);
-      inHunk = true;
-      continue;
-    }
-    if (!inHunk) {
-      if (line.trim()) rows.push({ type: 'meta', text: line });
-      continue;
-    }
-    if (line.startsWith('\\')) {
-      flush();
-      rows.push({ type: 'meta', text: line });
-      continue;
-    }
-    if (oldLeft <= 0 && newLeft <= 0) {
-      flush();
-      inHunk = false;
-      if (line.trim()) rows.push({ type: 'meta', text: line });
-      continue;
-    }
-    if (line.startsWith('+')) {
-      adds.push({ lineNo: newNo, text: line.slice(1), kind: 'add' });
-      newNo += 1;
-      newLeft -= 1;
-    } else if (line.startsWith('-')) {
-      dels.push({ lineNo: oldNo, text: line.slice(1), kind: 'del' });
-      oldNo += 1;
-      oldLeft -= 1;
-    } else if (line.startsWith(' ')) {
-      flush();
-      const text = line.slice(1);
-      rows.push({
-        type: 'row',
-        left: { lineNo: oldNo, text, kind: 'context' },
-        right: { lineNo: newNo, text, kind: 'context' },
-      });
-      oldNo += 1;
-      newNo += 1;
-      oldLeft -= 1;
-      newLeft -= 1;
-    } else if (line === '' && oldLeft > 0 && newLeft > 0) {
-      flush();
-      rows.push({
-        type: 'row',
-        left: { lineNo: oldNo, text: '', kind: 'context' },
-        right: { lineNo: newNo, text: '', kind: 'context' },
-      });
-      oldNo += 1;
-      newNo += 1;
-      oldLeft -= 1;
-      newLeft -= 1;
-    } else {
-      flush();
-      rows.push({ type: 'meta', text: line });
+      rows.push(row);
     }
   }
   flush();

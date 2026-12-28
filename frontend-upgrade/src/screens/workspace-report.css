@@ -1,0 +1,114 @@
+.report-screen.astra-report {
+  max-width: 1700px;
+  padding: clamp(18px, 2.8vw, 46px) clamp(18px, 3.4vw, 56px);
+  color: var(--text);
+}
+
+.app .astra-report .report-header { margin-bottom: clamp(10px, 1.4vw, 22px); }
+.astra-report-title { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.astra-report-title span { color: var(--muted); font-size: 12px; }
+.app .astra-report .report-header h1 {
+  font-size: clamp(22px, 2.25vw, 37px);
+  font-weight: 620;
+  letter-spacing: -.025em;
+}
+.astra-report-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.astra-report-controls select {
+  min-height: 37px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.astra-report .report-task-section { margin: 0; }
+.astra-report-distribution {
+  display: grid;
+  grid-template-columns: minmax(200px, .29fr) minmax(0, 1fr);
+  align-items: center;
+  gap: clamp(20px, 4vw, 72px);
+  padding: 2px 0 clamp(15px, 3.2vh, 38px);
+}
+
+.astra-report-total {
+  display: grid;
+  gap: 8px;
+  padding-inline-start: clamp(0px, 1vw, 14px);
+  white-space: nowrap;
+}
+
+.astra-report-total strong {
+  font-size: clamp(34px, min(5.2vw, 11vh), 90px);
+  font-weight: 610;
+  letter-spacing: -.045em;
+  line-height: 1.06;
+}
+
+.astra-report-total span {
+  color: var(--muted);
+  font-size: clamp(17px, 2.1vw, 37px);
+  letter-spacing: -.015em;
+}
+
+.report-screen.astra-report .particle-chart {
+  width: 100%;
+  max-width: calc(clamp(145px, 37dvh, 335px) * 3.1858);
+  margin-inline: auto;
+}
+.astra-report .plot-grid, .astra-report .plot-base { display: none; }
+.astra-report .sand-flow-trail { color: var(--muted); }
+.astra-report .particle-labels { gap: 4px; }
+.app .astra-report .particle-label {
+  min-width: 0;
+  padding-inline: 2px;
+  border-color: transparent;
+  background: transparent;
+  font-size: clamp(10px, 1.13vw, 19px);
+}
+.app .astra-report .particle-label:is(:hover, [aria-pressed='true']) {
+  border-color: var(--line);
+  background: var(--surface);
+}
+.astra-report .particle-label strong { font-size: 1.26em; }
+.astra-report .particle-dot { width: .62em; height: .62em; }
+
+.astra-report-review {
+  border-block-start: 1px solid var(--line);
+  padding-top: clamp(12px, 2.2vh, 29px);
+}
+.astra-report-review h2 {
+  margin: 0;
+  font-size: clamp(20px, 1.95vw, 31px);
+  font-weight: 600;
+  letter-spacing: -.025em;
+}
+.astra-report-review button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 38px;
+  color: var(--accent);
+}
+.astra-report-review ul { list-style: none; margin: 6px 0 0; padding: 0; }
+.astra-report-review li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, auto);
+  align-items: center;
+  gap: clamp(8px, 1.6vw, 26px);
+  min-height: clamp(39px, 3.75vw, 64px);
+  padding: 8px clamp(0px, .7vw, 12px);
+  border-bottom: 1px solid var(--line);
+  font-size: clamp(14px, 1.2vw, 20px);
+  overflow-wrap: anywhere;
+}
+.astra-report-review li svg, .astra-report-review li span:last-child, .astra-report-review p { color: var(--muted); }
+.astra-report-review li span:last-child { text-align: end; font-size: .88em; }
+.astra-report .report-functions { margin-top: clamp(24px, 3vw, 50px); }
+.astra-report .report-functions .report-section { background: transparent; }
+
+@media (max-width: 720px) {
+  .astra-report-distribution { grid-template-columns: 1fr; gap: 10px; }
+  .astra-report-total { display: flex; align-items: baseline; flex-wrap: wrap; gap: 14px; }
+}
