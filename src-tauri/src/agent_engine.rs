@@ -3898,6 +3898,42 @@ fn prune_expired_bg_procs(map: &mut std::collections::HashMap<String, BgProcess>
     }
 }
 
+fn shell_cwd_map() -> &'static Mutex<std::collections::HashMap<String, PathBuf>> {
+    static SHELL_CWD: std::sync::OnceLock<Mutex<std::collections::HashMap<String, PathBuf>>> = std::sync::OnceLock::new();
+    SHELL_CWD.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn detect_cd_target(cmd_str: &str) -> Option<String> {
+    let trimmed = cmd_str.trim();
+    let rest = trimmed.strip_prefix("cd ")?;
+    let target = rest
+        .split([';', '&', '|', '\n'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'');
+    if target.is_empty() || target == "-" {
+        None
+    } else {
+        Some(target.to_string())
+    }
+}
+
+fn quick_post_edit_diagnostic(path: &Path) -> Option<String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())?;
+    if ext == "json" {
+        let raw = fs::read_to_string(path).ok()?;
+        if let Err(e) = serde_json::from_str::<Value>(&raw) {
+            return Some(format!("\n[Post-edit JSON syntax error: {e}]"));
+        }
+    }
+    None
+}
+
 fn is_parallel_read_only_tool(name: &str) -> bool {
     matches!(
         name,
@@ -5119,18 +5155,27 @@ pub(crate) fn execute_tool_with_runtime(
                 );
                 (cmd_str.to_string(), c)
             };
-            if let Some(sub_cwd) = call
+            let explicit_cwd = call
                 .args
                 .get("cwd")
                 .and_then(Value::as_str)
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
+                .filter(|s| !s.is_empty());
+            let mut active_cwd = repo_root.to_path_buf();
+            if let Some(sub_cwd) = explicit_cwd {
                 let effective_cwd = resolve_contained_path(repo_root, sub_cwd, false)?;
                 if !effective_cwd.is_dir() {
                     return Err(format!("run_command cwd is not a directory: {sub_cwd}"));
                 }
                 cmd.current_dir(&effective_cwd);
+                active_cwd = effective_cwd;
+            } else if let Ok(map) = shell_cwd_map().lock() {
+                if let Some(saved) = map.get(workspace_id) {
+                    if saved.is_dir() && saved.starts_with(repo_root) {
+                        cmd.current_dir(saved);
+                        active_cwd = saved.clone();
+                    }
+                }
             }
             if let Some(env_map) = call.args.get("env").and_then(Value::as_object) {
                 for (k, v) in env_map {
@@ -5200,8 +5245,22 @@ pub(crate) fn execute_tool_with_runtime(
                     }
                 }
             }
-            if out.status_code == Some(0) && combined.trim().is_empty() {
-                return Ok("[exit=0] (no output)".into());
+            if out.status_code == Some(0) {
+                if let Some(cd_target) = detect_cd_target(&bin) {
+                    let candidate = active_cwd.join(&cd_target);
+                    if let (Ok(canon_root), Ok(canon_next)) =
+                        (fs::canonicalize(repo_root), fs::canonicalize(&candidate))
+                    {
+                        if canon_next.is_dir() && canon_next.starts_with(&canon_root) {
+                            if let Ok(mut map) = shell_cwd_map().lock() {
+                                map.insert(workspace_id.to_string(), canon_next);
+                            }
+                        }
+                    }
+                }
+                if combined.trim().is_empty() {
+                    return Ok("[exit=0] (no output)".into());
+                }
             }
             let mut capped = cap_head_tail_utf8(&combined, MAX_TOOL_OUTPUT_BYTES);
             if combined.len() > MAX_TOOL_OUTPUT_BYTES {
@@ -5335,7 +5394,8 @@ pub(crate) fn execute_tool_with_runtime(
             }
             crate::util::atomic_write_bytes(&path, text.as_bytes())
                 .map_err(|e| format!("write failed: {e}"))?;
-            Ok(format!("Applied {} edit(s) atomically to {rel}.", edits.len()))
+            let diag = quick_post_edit_diagnostic(&path).unwrap_or_default();
+            Ok(format!("Applied {} edit(s) atomically to {rel}.{diag}", edits.len()))
         })(),
         "revert_file" => (|| -> Result<String, String> {
             let rel = call
@@ -11930,6 +11990,51 @@ mod tests {
         let gem = build_multimodal_user_content(ApiProtocol::Gemini, "look", &imgs);
         assert_eq!(gem["parts"][0]["inlineData"]["mimeType"], "image/png");
         assert_eq!(gem["parts"][1]["text"], "look");
+    }
+
+    #[test]
+    fn post_edit_diagnostic_catches_invalid_json() {
+        let dir = temp_repo("post-diag");
+        let bad = dir.join("bad.json");
+        let good = dir.join("good.json");
+        fs::write(&bad, "{not json").unwrap();
+        fs::write(&good, r#"{"ok":true}"#).unwrap();
+        assert!(quick_post_edit_diagnostic(&bad).is_some());
+        assert!(quick_post_edit_diagnostic(&good).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_command_persists_cwd_across_calls() {
+        let repo = temp_repo("persist-cwd");
+        let ws = format!("ws-persist-{}", crate::util::now_epoch_ms());
+        fs::create_dir_all(repo.join("nested")).unwrap();
+        let cd_res = execute_tool(
+            &repo,
+            &ws,
+            None,
+            &ToolCall {
+                id: "cd1".into(),
+                name: "run_command".into(),
+                args: json!({ "command": "cd nested" }),
+            },
+        );
+        assert!(cd_res.ok, "{}", cd_res.output);
+        let pwd_res = execute_tool(
+            &repo,
+            &ws,
+            None,
+            &ToolCall {
+                id: "pwd1".into(),
+                name: "run_command".into(),
+                args: json!({ "command": "pwd" }),
+            },
+        );
+        assert!(pwd_res.ok && pwd_res.output.contains("nested"), "{}", pwd_res.output);
+        if let Ok(mut map) = shell_cwd_map().lock() {
+            map.remove(&ws);
+        }
+        let _ = fs::remove_dir_all(&repo);
     }
 
     #[test]
