@@ -162,4 +162,24 @@ mod tests {
         assert_eq!(v["pubDate"], "2026-12-28");
         assert!(v.get("update_available").is_none());
     }
+
+    #[test]
+    fn tauri_conf_has_valid_updater_plugin_config() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("parse tauri.conf.json");
+        let updater = conf["plugins"]["updater"]
+            .as_object()
+            .expect("plugins.updater must be an object");
+        assert!(updater["pubkey"].is_string());
+        let endpoints = updater["endpoints"]
+            .as_array()
+            .expect("plugins.updater.endpoints must be an array");
+        assert!(!endpoints.is_empty());
+        assert!(endpoints
+            .iter()
+            .all(|u| u.as_str().is_some_and(|s| s.starts_with("https://"))));
+        assert!(endpoints
+            .iter()
+            .any(|u| u.as_str() == Some(UPDATER_ENDPOINT)));
+    }
 }
