@@ -602,7 +602,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "apply_patch",
-            "description": "Atomically apply multiple exact target->replacement hunks across one or more repo files. All hunks are validated in memory before any file is written.",
+            "description": "Atomically apply target->replacement hunks across repo files (validated before write).",
             "parameters": { "type": "object", "required": ["files"], "properties": {
                 "files": { "type": "array", "items": { "type": "object", "required": ["path", "hunks"], "properties": {
                     "path": { "type": "string" },
@@ -616,21 +616,21 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "create_dir",
-            "description": "Create a directory (and missing parent folders) strictly inside the trusted repository.",
+            "description": "Create directory and parent folders in repo.",
             "parameters": { "type": "object", "required": ["path"], "properties": {
                 "path": { "type": "string" }
             }}
         }}),
         json!({ "type": "function", "function": {
             "name": "delete_file",
-            "description": "Delete a single regular file (never directories, symlinks, or .git internals) inside the trusted repository.",
+            "description": "Delete a single regular file in repo (never dirs, symlinks, or .git).",
             "parameters": { "type": "object", "required": ["path"], "properties": {
                 "path": { "type": "string" }
             }}
         }}),
         json!({ "type": "function", "function": {
             "name": "move_file",
-            "description": "Move or rename a file or folder strictly inside the trusted repository.",
+            "description": "Move or rename a file or folder in repo.",
             "parameters": { "type": "object", "required": ["from", "to"], "properties": {
                 "from": { "type": "string" },
                 "to": { "type": "string" }
@@ -638,12 +638,12 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "list_dir",
-            "description": "List files and directories inside a relative path in the trusted repository.",
+            "description": "List files and dirs at a relative repo path.",
             "parameters": { "type": "object", "properties": { "path": { "type": "string" } }}
         }}),
         json!({ "type": "function", "function": {
             "name": "glob_files",
-            "description": "Find files matching a glob pattern (e.g. 'src/**/*.rs', '*.tsx') inside the repo, respecting .gitignore.",
+            "description": "Find files matching a glob pattern (gitignore-aware).",
             "parameters": { "type": "object", "required": ["pattern"], "properties": {
                 "pattern": { "type": "string" },
                 "path": { "type": "string" },
@@ -653,7 +653,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "search_text",
-            "description": "Search UTF-8 source files for a literal text snippet inside the trusted repository.",
+            "description": "Literal text search across UTF-8 repo files.",
             "parameters": { "type": "object", "required": ["query"], "properties": {
                 "query": { "type": "string" },
                 "path": { "type": "string" },
@@ -665,7 +665,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "git_status_diff",
-            "description": "Read-only git info for the trusted repository.",
+            "description": "Read-only git info for repo.",
             "parameters": { "type": "object", "properties": {
                 "mode": { "type": "string", "description": "status_diff | log | staged | branch" }
             }}
@@ -681,14 +681,14 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "bg_start",
-            "description": "Start a long-running background shell command (dev server, watcher) inside the repo. Returns a process id.",
+            "description": "Start a background command (dev server, watcher); returns id.",
             "parameters": { "type": "object", "required": ["command"], "properties": {
                 "command": { "type": "string" }
             }}
         }}),
         json!({ "type": "function", "function": {
             "name": "bg_logs",
-            "description": "Read the latest stdout/stderr lines and status of a background process started with bg_start.",
+            "description": "Read latest logs and status for a background process id.",
             "parameters": { "type": "object", "required": ["id"], "properties": {
                 "id": { "type": "string" },
                 "tailLines": { "type": "integer" }
@@ -696,7 +696,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "bg_stop",
-            "description": "Stop a running background process started with bg_start and clean up its process tree.",
+            "description": "Stop a background process and its process tree.",
             "parameters": { "type": "object", "required": ["id"], "properties": {
                 "id": { "type": "string" }
             }}
@@ -712,14 +712,14 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "memory_recall",
-            "description": "Search workspace-scoped FTS5 memory for relevant past decisions or notes.",
+            "description": "Search workspace memory for past decisions or notes.",
             "parameters": { "type": "object", "required": ["query"], "properties": {
                 "query": { "type": "string" }
             }}
         }}),
         json!({ "type": "function", "function": {
             "name": "memory_save",
-            "description": "Persist a reusable fact or learning into workspace-scoped FTS5 memory.",
+            "description": "Save a reusable fact or learning to workspace memory.",
             "parameters": { "type": "object", "required": ["title", "content"], "properties": {
                 "title": { "type": "string" },
                 "content": { "type": "string" },
@@ -729,7 +729,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "mcp_call",
-            "description": "Invoke a tool on an enabled MCP server registered in KOVA Extensions.",
+            "description": "Call a tool on an enabled MCP server.",
             "parameters": { "type": "object", "required": ["serverId", "toolName"], "properties": {
                 "serverId": { "type": "string" },
                 "toolName": { "type": "string" },
@@ -738,7 +738,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "lsp_diagnostics",
-            "description": "Run compiler/type diagnostics (rustc, tsc, ruff/pyright) inside the trusted repository.",
+            "description": "Run compiler/type diagnostics (rustc, tsc, ruff/pyright).",
             "parameters": { "type": "object", "properties": {
                 "lang": { "type": "string", "description": "all | rust | ts | python" },
                 "fileFilter": { "type": "string" },
@@ -747,7 +747,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "web_search",
-            "description": "Search the live public web (returns top titles, URLs, and snippets).",
+            "description": "Search the public web (titles, URLs, snippets).",
             "parameters": { "type": "object", "required": ["query"], "properties": {
                 "query": { "type": "string" },
                 "limit": { "type": "integer", "description": "1..10 results (default 6)" }
@@ -755,7 +755,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "web_fetch",
-            "description": "Fetch live text from any public http/https URL (set renderJs: true for JS-rendered pages via headless Chromium).",
+            "description": "Fetch text from a public http/https URL (renderJs: true for JS pages).",
             "parameters": { "type": "object", "required": ["url"], "properties": {
                 "url": { "type": "string" },
                 "renderJs": { "type": "boolean" }
@@ -763,17 +763,17 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "browser_tabs",
-            "description": "List open tabs in the user's connected Chromium window via KOVA WORK Companion extension.",
+            "description": "List open tabs in connected Chromium window.",
             "parameters": { "type": "object", "properties": {} }
         }}),
         json!({ "type": "function", "function": {
             "name": "browser_snapshot",
-            "description": "Read the active Chromium tab's URL, title, selection, visible text, and form inputs/buttons.",
+            "description": "Read active Chromium tab URL, title, text, and inputs.",
             "parameters": { "type": "object", "properties": {} }
         }}),
         json!({ "type": "function", "function": {
             "name": "browser_action",
-            "description": "Act on the connected Chromium tab (click selector, fill input, scroll, or open_tab with http/https URL).",
+            "description": "Act on connected Chromium tab.",
             "parameters": { "type": "object", "required": ["kind"], "properties": {
                 "kind": { "type": "string", "description": "click | fill | scroll | open_tab" },
                 "selector": { "type": "string" },
@@ -784,14 +784,14 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "load_skill",
-            "description": "Load a specialized skill's SKILL.md instructions on demand by skill ID.",
+            "description": "Load a skill's SKILL.md by id.",
             "parameters": { "type": "object", "required": ["id"], "properties": {
                 "id": { "type": "string", "description": "Skill ID from the available skills list" }
             }}
         }}),
         json!({ "type": "function", "function": {
             "name": "ask_user",
-            "description": "Pause and ask the user a clarifying question with optional clickable choices when a requirement is ambiguous.",
+            "description": "Ask the user a clarifying question with optional choices.",
             "parameters": { "type": "object", "required": ["question"], "properties": {
                 "question": { "type": "string", "description": "Clear, concise question for the user" },
                 "options": { "type": "array", "items": { "type": "string" }, "description": "Optional short choices (up to 5)" }
@@ -799,7 +799,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "spawn_subagent",
-            "description": "Create an isolated git worktree (optional) and return a scoped subagent context packet for delegating a subtask.",
+            "description": "Build a scoped subagent packet (optional isolated git worktree).",
             "parameters": { "type": "object", "required": ["task"], "properties": {
                 "task": { "type": "string", "description": "Focused subtask description" },
                 "taskId": { "type": "string", "description": "Optional short identifier for the worktree branch" },

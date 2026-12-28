@@ -685,20 +685,46 @@ fn validate_env_var(raw: &str) -> Result<String, String> {
     Ok(name.to_string())
 }
 
+const CLI_PROBE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn cli_probe_cache() -> &'static Mutex<std::collections::HashMap<String, (bool, std::time::Instant)>> {
+    static CACHE: std::sync::OnceLock<Mutex<std::collections::HashMap<String, (bool, std::time::Instant)>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn clear_cli_probe_cache() {
+    if let Ok(mut g) = cli_probe_cache().lock() {
+        g.clear();
+    }
+}
+
 fn cli_on_path(bin: &str) -> bool {
     let Ok(valid) = validate_cli_bin(bin) else {
         return false;
     };
+    let now = std::time::Instant::now();
+    if let Ok(g) = cli_probe_cache().lock() {
+        if let Some(&(cached, ts)) = g.get(&valid) {
+            if now.duration_since(ts) < CLI_PROBE_TTL {
+                return cached;
+            }
+        }
+    }
     let Some(path_var) = std::env::var_os("PATH") else {
         return false;
     };
-    std::env::split_paths(&path_var).any(|dir| {
+    let found = std::env::split_paths(&path_var).any(|dir| {
         dir.join(&valid).is_file()
             || cfg!(windows)
                 && ["exe", "cmd", "bat"]
                     .iter()
                     .any(|ext| dir.join(format!("{valid}.{ext}")).is_file())
-    })
+    });
+    if let Ok(mut g) = cli_probe_cache().lock() {
+        g.insert(valid, (found, now));
+    }
+    found
 }
 
 /// Safe existence-only check for known subscription CLI auth files (never reads content).
@@ -1085,6 +1111,7 @@ pub async fn providers_launch_cli_login(id: String) -> Result<Value, String> {
     let (bin, args) = allowlisted_cli_login_spec(&clean_id)
         .ok_or_else(|| "This provider does not support 1-click CLI login".to_string())?;
     crate::util::run_blocking(move || {
+        clear_cli_probe_cache();
         if !cli_on_path(bin) {
             return Err(format!(
                 "'{bin}' CLI is not installed on PATH. Install it first, then click Sign in."
@@ -1112,6 +1139,7 @@ fn providers_test_blocking(
     vault_lock: State<'_, SecretVaultLock>,
     id: String,
 ) -> Result<ProviderProbeResult, String> {
+    clear_cli_probe_cache();
     let _guard = lock.0.lock().map_err(|_| "providers lock poisoned")?;
     let store = load_store();
     let cfg = find_provider(&store, &id)?;
@@ -2767,5 +2795,20 @@ mod tests {
         let ollama = all.iter().find(|p| p.id == "ollama-local").expect("ollama-local");
         let ollama_cap = summarize_provider_capabilities(ollama);
         assert!(ollama_cap.is_local && !ollama_cap.is_cli);
+    }
+
+    #[test]
+    fn cli_probe_cache_caches_and_clears_cleanly() {
+        clear_cli_probe_cache();
+        let _ = cli_on_path("kova-nonexistent-cli-test");
+        assert!(cli_probe_cache()
+            .lock()
+            .unwrap()
+            .contains_key("kova-nonexistent-cli-test"));
+        clear_cli_probe_cache();
+        assert!(!cli_probe_cache()
+            .lock()
+            .unwrap()
+            .contains_key("kova-nonexistent-cli-test"));
     }
 }
