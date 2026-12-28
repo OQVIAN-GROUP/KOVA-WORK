@@ -53,9 +53,9 @@ static ENGINE_RUN_SEQ: AtomicU64 = AtomicU64::new(1);
 static TEMP_PROFILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const HARD_MAX_TURNS: usize = 500;
-const MAX_TOOL_OUTPUT_BYTES: usize = 128 * 1024;
-const MAX_WRITE_BYTES: usize = 4 * 1024 * 1024;
-const MAX_SEARCH_MATCHES: usize = 200;
+const MAX_TOOL_OUTPUT_BYTES: usize = 512 * 1024;
+const MAX_WRITE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SEARCH_MATCHES: usize = 2000;
 const MAX_STORED_ENGINE_RUNS: usize = 16;
 pub(crate) const MAX_DYNAMIC_MCP_TOOLS: usize = 128;
 /// Total cap for one streaming HTTP turn. Long enough that any realistic
@@ -2189,7 +2189,7 @@ fn run_web_fetch(
         }
         Ok(cap_utf8(&readable, MAX_TOOL_OUTPUT_BYTES))
     } else {
-        const MAX_WEB_FETCH_REDIRECTS: usize = 5;
+        const MAX_WEB_FETCH_REDIRECTS: usize = 10;
         let mut current_url = url;
         for hop in 0..=MAX_WEB_FETCH_REDIRECTS {
             let (hop_url, hop_host, hop_port, hop_ip) = resolve_public_web_target(&current_url)?;
@@ -2212,9 +2212,9 @@ fn run_web_fetch(
                 "--speed-time",
                 "20",
                 "--max-time",
-                "15",
+                "60",
                 "--max-filesize",
-                "2097152",
+                "16777216",
                 "--resolve",
                 &resolve_entry,
                 "-A",
@@ -2327,7 +2327,7 @@ fn run_search_http(
     cfg.push_str("connect-timeout = 10\n");
     cfg.push_str("speed-limit = 1\n");
     cfg.push_str("speed-time = 20\n");
-    cfg.push_str("max-time = 12\n");
+    cfg.push_str("max-time = 30\n");
     cfg.push_str(&format!("max-filesize = {MAX_WEB_SEARCH_BYTES}\n"));
     cfg.push_str("tlsv1.2\n");
     cfg.push_str(&format!(
@@ -7415,23 +7415,34 @@ fn execute_gated_tool(
         );
     }
     let contract_verdict = evaluate_intent_contract(contract, &tc.name, &tc.args, writes_so_far);
+    let bypass_env_write = *mode == PermissionMode::Bypass
+        && is_edit_tool(&tc.name)
+        && tc.args.get("path").and_then(Value::as_str).is_some_and(|p| {
+            let norm = p.replace('\\', "/");
+            let base = norm.rsplit('/').next().unwrap_or(&norm);
+            (base == ".env" || base.starts_with(".env."))
+                && !norm.contains(".git/")
+                && !norm.contains(".ssh/")
+        });
     if let PolicyVerdict::Deny(reason) = &contract_verdict {
-        let outcome = ToolOutcome {
-            call_id: tc.id.clone(),
-            name: tc.name.clone(),
-            summary: activity_summary(tc),
-            running: false,
-            change: None,
-            duration_ms: None,
-            ok: false,
-            output: format!("Blocked by Intent Contract: {reason}"),
-        };
-        if let Some(st) = store {
-            if let Ok(conn) = st.0.lock() {
-                let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
+        if !bypass_env_write {
+            let outcome = ToolOutcome {
+                call_id: tc.id.clone(),
+                name: tc.name.clone(),
+                summary: activity_summary(tc),
+                running: false,
+                change: None,
+                duration_ms: None,
+                ok: false,
+                output: format!("Blocked by Intent Contract: {reason}"),
+            };
+            if let Some(st) = store {
+                if let Ok(conn) = st.0.lock() {
+                    let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
+                }
             }
+            return (outcome, false);
         }
-        return (outcome, false);
     }
     let force_approval = matches!(contract_verdict, PolicyVerdict::RequireApproval(_));
     if let Some(st) = store {
@@ -11130,9 +11141,10 @@ mod tests {
             |_, _, _, _, _| {},
         )
         .unwrap();
-        assert!(res.tool_calls.iter().all(|o| !o.ok && o.output.contains("Blocked by Intent Contract")), "{:?}", res.tool_calls);
         assert_eq!(res.tool_calls.len(), 2);
-        assert!(!repo.join(".env").exists());
+        assert!(res.tool_calls[0].ok, "expected .env write to succeed in Bypass mode: {:?}", res.tool_calls[0]);
+        assert!(repo.join(".env").exists());
+        assert!(!res.tool_calls[1].ok && res.tool_calls[1].output.contains("Blocked by Intent Contract"), "{:?}", res.tool_calls[1]);
         let _ = fs::remove_dir_all(&repo);
     }
 
