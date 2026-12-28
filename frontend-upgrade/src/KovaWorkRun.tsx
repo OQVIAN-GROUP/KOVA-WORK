@@ -23,7 +23,7 @@ import { loadCapabilities } from './capabilities';
 import { compactTurns, loadSessionTurns, saveSessionTurns } from './sessionTurns';
 import kovaLogo from './assets/kova-logo.png';
 import { Icon } from './screens/work-icons';
-import { approvalShortcut, compactRunDuration, completedAt, isPlainRunShortcut, runClock, summarizeTurnToolActivity, toolActivityLabel } from './runTranscript';
+import { approvalShortcut, compactRunDuration, completedAt, detectToolLanguage, isPlainRunShortcut, runClock, summarizeTurnToolSegments, toolActivityLabel } from './runTranscript';
 import { buildRunFooterMetrics, type RunFooterMetrics } from './runMetrics';
 import './kits.css';
 
@@ -1931,7 +1931,20 @@ function KovaWorkRun({
                               onClick={() => setExpandedThinking(prev => ({ ...prev, [turn.id]: !stepsOpen }))}
                             >
                               <Icon name="chevron-down" size={13} />
-                              <span>{toolCount ? summarizeTurnToolActivity(turn.toolCalls) : 'Activity'}</span>
+                              <span>
+                                {toolCount ? (() => {
+                                  const segs = summarizeTurnToolSegments(turn.toolCalls);
+                                  if (segs.length === 0) return `${toolCount} tool ${toolCount === 1 ? 'call' : 'calls'}`;
+                                  return segs.map((seg, i) => (
+                                    <span key={`${seg.verb}-${i}`}>
+                                      {i > 0 && ' · '}
+                                      {seg.verb}
+                                      {seg.count && <> <strong>{seg.count}</strong></>}
+                                      {seg.detail && <> ({seg.detail})</>}
+                                    </span>
+                                  ));
+                                })() : 'Activity'}
+                              </span>
                               {elapsed && <span aria-label={`Worked for ${elapsed}`} className="kova-steps-duration">{elapsed}</span>}
                             </button>
                             {stepsOpen && (
@@ -1952,11 +1965,21 @@ function KovaWorkRun({
                                   const display = query ?? (tc.change ? tc.change.path.split(/[\\/]/).pop() : tc.summary);
                                   const state = tc.running ? 'Running' : tc.ok ? 'Completed' : 'Failed';
                                   const duration = formatToolDuration(tc.duration_ms);
+                                  const lang = detectToolLanguage(tc.name, tc.change?.path ?? tc.summary);
                                   return (
-                                    <details className="kova-activity-item" key={tc.call_id} data-state={state.toLowerCase()}>
+                                    <details className="kova-activity-item" key={tc.call_id} data-state={state.toLowerCase()} open={tc.running && Boolean(tc.output?.trim())}>
                                       <summary>
                                         <Icon name={icon} size={15} strokeWidth={1.55} />
                                         <span>{label}</span>
+                                        {lang && (
+                                          <span
+                                            className="kova-lang-badge"
+                                            title={lang.label}
+                                            style={{ borderColor: `${lang.color}55`, color: lang.color }}
+                                          >
+                                            {lang.code}
+                                          </span>
+                                        )}
                                         {display && display !== tc.name && <span title={tc.change?.path ?? display} className={tc.change ? 'kova-activity-file' : 'kova-activity-text'}>{display}</span>}
                                         {tc.change && <><b className="change-added">+{tc.change.added}</b><b className="change-removed">−{tc.change.removed}</b></>}
                                         {duration && <span className="kova-activity-duration">{duration}</span>}

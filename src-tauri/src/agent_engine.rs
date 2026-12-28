@@ -10850,20 +10850,99 @@ pub(crate) fn compact_engine_session_inner(
     }
     let split_idx = msgs.len() - keep_events;
     let cutoff_seq = msgs[split_idx - 1].seq;
-    let mut bullets = Vec::new();
-    for ev in &msgs[..split_idx] {
+    let mut goal = String::new();
+    let mut files_touched: Vec<String> = Vec::new();
+    let mut commands_run: Vec<String> = Vec::new();
+    let mut timeline: Vec<String> = Vec::new();
+    for ev in events
+        .iter()
+        .filter(|ev| ev.seq > prev_after_seq && ev.seq <= cutoff_seq)
+    {
         let Ok(val) = serde_json::from_str::<Value>(&ev.payload_json) else {
             continue;
         };
-        let text = val.get("text").and_then(Value::as_str).unwrap_or("").trim();
-        if text.is_empty() {
-            continue;
+        match ev.event_type.as_str() {
+            "user_prompt" => {
+                let text = val.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                if !text.is_empty() {
+                    if goal.is_empty() {
+                        goal = cap_utf8(&text.replace('\n', " "), 400);
+                    }
+                    timeline.push(format!("- User: {}", cap_utf8(&text.replace('\n', " "), 200)));
+                }
+            }
+            "assistant_message" => {
+                if let Some(tcs) = val.get("toolCalls").and_then(Value::as_array) {
+                    for tc in tcs {
+                        let name = tc.get("name").and_then(Value::as_str).unwrap_or("");
+                        let args = tc.get("args");
+                        if matches!(
+                            name,
+                            "edit_file" | "multi_edit" | "write_file" | "apply_patch" | "read_file"
+                        ) {
+                            if let Some(p) = args.and_then(|a| a.get("path")).and_then(Value::as_str) {
+                                let clean = p.trim();
+                                if !clean.is_empty()
+                                    && files_touched.len() < 30
+                                    && !files_touched.iter().any(|x| x == clean)
+                                {
+                                    files_touched.push(clean.to_string());
+                                }
+                            }
+                        } else if name == "run_command" {
+                            if let Some(cmd) =
+                                args.and_then(|a| a.get("command")).and_then(Value::as_str)
+                            {
+                                let clean = cap_utf8(&cmd.trim().replace('\n', " "), 120);
+                                if !clean.is_empty()
+                                    && commands_run.len() < 15
+                                    && !commands_run.iter().any(|x| x == &clean)
+                                {
+                                    commands_run.push(clean);
+                                }
+                            }
+                        }
+                    }
+                }
+                let text = val.get("text").and_then(Value::as_str).unwrap_or("").trim();
+                if !text.is_empty() {
+                    timeline.push(format!(
+                        "- Assistant: {}",
+                        cap_utf8(&text.replace('\n', " "), 200)
+                    ));
+                }
+            }
+            _ => {}
         }
-        let role = if ev.event_type == "user_prompt" { "User" } else { "Assistant" };
-        let excerpt = cap_utf8(&text.replace('\n', " "), 160);
-        bullets.push(format!("- {role}: {excerpt}"));
     }
-    let summary = cap_utf8(&bullets.join("\n"), 3000);
+    let mut sections: Vec<String> = Vec::new();
+    if !goal.is_empty() {
+        sections.push(format!("## Goal\n{goal}"));
+    }
+    if !files_touched.is_empty() {
+        sections.push(format!(
+            "## Files Touched\n{}",
+            files_touched
+                .iter()
+                .map(|f| format!("- {f}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    if !commands_run.is_empty() {
+        sections.push(format!(
+            "## Commands & Checks\n{}",
+            commands_run
+                .iter()
+                .map(|c| format!("- {c}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+    }
+    if !timeline.is_empty() {
+        sections.push(format!("## Conversation Timeline\n{}", timeline.join("\n")));
+    }
+    let summary = cap_utf8(&sections.join("\n\n"), 6000);
     append_event(
         &conn,
         session_id,
@@ -16538,5 +16617,48 @@ mod tests {
         assert!(summary.contains("run_command (rg ghp_ ~) [ok]"));
         assert!(summary.contains("found match in ~/.git-credentials"));
         assert!(summary.contains("Checking next"));
+    }
+
+    #[test]
+    fn structured_compaction_preserves_goal_files_and_commands() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let sid = {
+            let conn = store.0.lock().unwrap();
+            let s = create_session(&conn, "company", "compact-test", "/repo", "openai", "model").unwrap();
+            append_event(&conn, &s.id, "user_prompt", &json!({"text": "Fix auth bug in login.rs"}).to_string()).unwrap();
+            append_event(
+                &conn,
+                &s.id,
+                "assistant_message",
+                &json!({
+                    "text": "Inspecting login.rs",
+                    "toolCalls": [
+                        {"id": "1", "name": "read_file", "args": {"path": "src/login.rs"}},
+                        {"id": "2", "name": "run_command", "args": {"command": "cargo test auth"}}
+                    ]
+                })
+                .to_string(),
+            )
+            .unwrap();
+            for i in 0..4 {
+                append_event(&conn, &s.id, "user_prompt", &json!({"text": format!("follow-up {i}")}).to_string()).unwrap();
+                append_event(&conn, &s.id, "assistant_message", &json!({"text": format!("reply {i}")}).to_string()).unwrap();
+            }
+            s.id
+        };
+        let res = compact_engine_session_inner(&store, &sid, 2).unwrap();
+        assert_eq!(res["compacted"], true);
+        let conn = store.0.lock().unwrap();
+        let events = list_events(&conn, &sid).unwrap();
+        let comp = events.iter().rev().find(|e| e.event_type == "session_compacted").unwrap();
+        let payload: Value = serde_json::from_str(&comp.payload_json).unwrap();
+        let text = payload["text"].as_str().unwrap();
+        assert!(text.contains("## Goal"), "{text}");
+        assert!(text.contains("Fix auth bug in login.rs"), "{text}");
+        assert!(text.contains("## Files Touched"), "{text}");
+        assert!(text.contains("src/login.rs"), "{text}");
+        assert!(text.contains("## Commands & Checks"), "{text}");
+        assert!(text.contains("cargo test auth"), "{text}");
+        assert!(text.contains("## Conversation Timeline"), "{text}");
     }
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { approvalShortcut, compactRunDuration, completedAt, isPlainRunShortcut, runClock, summarizeTurnToolActivity, toolActivityLabel } from '../src/runTranscript.ts';
+import { approvalShortcut, compactRunDuration, completedAt, detectToolLanguage, isPlainRunShortcut, runClock, summarizeTurnToolActivity, summarizeTurnToolSegments, toolActivityLabel } from '../src/runTranscript.ts';
 
 test('timeline uses known timestamps and never substitutes a live clock for missing history', () => {
   const start = Date.UTC(2026, 11, 28, 4, 16);
@@ -62,4 +62,24 @@ test('summarizeTurnToolActivity produces Claude Code style summaries', () => {
     ]),
     'Ran 2 commands',
   );
+});
+
+test('summarizeTurnToolSegments and detectToolLanguage build structured badges', () => {
+  const segs = summarizeTurnToolSegments([
+    { name: 'edit_file', summary: 'src/app.py' },
+    { name: 'run_command', summary: 'pytest -q' },
+    { name: 'read_file', summary: 'src/lib.rs' },
+    { name: 'bg_stop', summary: 'dev server' },
+  ]);
+  assert.deepEqual(segs, [
+    { verb: 'Edited', count: '1 file' },
+    { verb: 'Ran', count: '1 command' },
+    { verb: 'Read', count: '1 file' },
+    { verb: 'Finished', count: '1 shell' },
+  ]);
+  assert.equal(detectToolLanguage('read_file', 'src/main.py')?.code, 'PY');
+  assert.equal(detectToolLanguage('edit_file', 'src-tauri/src/lib.rs')?.code, 'RS');
+  assert.equal(detectToolLanguage('run_command', 'pytest -q')?.code, 'PY');
+  assert.equal(detectToolLanguage('run_command', 'cargo test')?.code, 'RS');
+  assert.equal(detectToolLanguage('run_command', 'npm run build')?.code, 'JS');
 });

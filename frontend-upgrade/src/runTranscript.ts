@@ -105,6 +105,103 @@ export function summarizeTurnToolActivity(toolCalls?: readonly ToolActivitySumma
   return parts.length > 0 ? parts.join(' · ') : `${toolCalls.length} tool ${toolCalls.length === 1 ? 'call' : 'calls'}`;
 }
 
+export type ToolSummarySegment = {
+  verb: string;
+  count?: string;
+  detail?: string;
+};
+
+export function summarizeTurnToolSegments(toolCalls?: readonly ToolActivitySummaryInput[]): ToolSummarySegment[] {
+  if (!toolCalls || toolCalls.length === 0) return [];
+  const active = [...toolCalls].reverse().find(tc => tc.running);
+  if (active) {
+    const { label } = toolActivityLabel({ name: active.name, running: true, changed: Boolean(active.change) });
+    const detail = active.change?.path
+      ? shortBasename(active.change.path)
+      : (active.summary ?? '').trim();
+    const shortDetail = detail.length > 56 ? `${detail.slice(0, 55)}…` : detail;
+    return [{ verb: label, detail: shortDetail && shortDetail !== active.name ? shortDetail : undefined }];
+  }
+
+  const editedFiles = new Set<string>();
+  let editedCount = 0;
+  let cmdCount = 0;
+  let readCount = 0;
+  let shellCount = 0;
+  let webCount = 0;
+
+  for (const tc of toolCalls) {
+    if (tc.change?.path || tc.name === 'edit_file' || tc.name === 'multi_edit' || tc.name === 'write_file' || tc.name === 'apply_patch') {
+      editedCount += 1;
+      const base = shortBasename(tc.change?.path ?? tc.summary);
+      if (base) editedFiles.add(base);
+    } else if (tc.name === 'run_command') {
+      cmdCount += 1;
+    } else if (tc.name === 'read_file' || tc.name === 'search_text' || tc.name === 'glob_files' || tc.name === 'list_dir') {
+      readCount += 1;
+    } else if (tc.name === 'bg_start' || tc.name === 'bg_stop' || tc.name === 'bg_logs') {
+      shellCount += 1;
+    } else if (tc.name === 'web_search' || tc.name === 'web_fetch') {
+      webCount += 1;
+    }
+  }
+
+  const segs: ToolSummarySegment[] = [];
+  if (editedCount > 0) {
+    const n = editedFiles.size > 0 ? editedFiles.size : editedCount;
+    segs.push({ verb: 'Edited', count: `${n} ${n === 1 ? 'file' : 'files'}` });
+  }
+  if (cmdCount > 0) {
+    segs.push({ verb: 'Ran', count: `${cmdCount} ${cmdCount === 1 ? 'command' : 'commands'}` });
+  }
+  if (readCount > 0) {
+    segs.push({ verb: 'Read', count: `${readCount} ${readCount === 1 ? 'file' : 'files'}` });
+  }
+  if (shellCount > 0) {
+    segs.push({ verb: 'Finished', count: `${shellCount} ${shellCount === 1 ? 'shell' : 'shells'}` });
+  }
+  if (webCount > 0) {
+    segs.push({ verb: 'Searched', count: `${webCount} ${webCount === 1 ? 'page' : 'pages'}` });
+  }
+  return segs;
+}
+
+export type ToolLanguageBadge = {
+  code: string;
+  label: string;
+  color: string;
+};
+
+export function detectToolLanguage(name: string, pathOrCmd?: string): ToolLanguageBadge | null {
+  const raw = (pathOrCmd ?? '').trim().toLowerCase();
+  if (!raw) return null;
+  if (name === 'run_command') {
+    if (/(^|\s)(python3?|pytest|pip3?|uv)(\s|$)/.test(raw)) return { code: 'PY', label: 'Python', color: '#3776ab' };
+    if (/(^|\s)(cargo|rustc|rustup)(\s|$)/.test(raw)) return { code: 'RS', label: 'Rust', color: '#dea584' };
+    if (/(^|\s)(tsc|tsx|vitest)(\s|$)/.test(raw)) return { code: 'TS', label: 'TypeScript', color: '#3178c6' };
+    if (/(^|\s)(node|npm|npx|pnpm|bun|vite|jest)(\s|$)/.test(raw)) return { code: 'JS', label: 'JavaScript', color: '#eab308' };
+    if (/(^|\s)go(\s|$)/.test(raw)) return { code: 'GO', label: 'Go', color: '#00add8' };
+    if (/(^|\s)git(\s|$)/.test(raw)) return { code: 'GIT', label: 'Git', color: '#f05032' };
+    if (/(^|\s)(bash|sh|zsh|rg|grep|find|ls|sed|awk|curl)(\s|$)/.test(raw)) return { code: 'SH', label: 'Shell', color: '#4eaa25' };
+    return null;
+  }
+  const cleanPath = raw.split(/[?#]/)[0];
+  if (cleanPath.endsWith('.py')) return { code: 'PY', label: 'Python', color: '#3776ab' };
+  if (cleanPath.endsWith('.rs')) return { code: 'RS', label: 'Rust', color: '#dea584' };
+  if (cleanPath.endsWith('.ts') || cleanPath.endsWith('.tsx')) return { code: 'TS', label: 'TypeScript', color: '#3178c6' };
+  if (cleanPath.endsWith('.js') || cleanPath.endsWith('.jsx') || cleanPath.endsWith('.mjs') || cleanPath.endsWith('.cjs')) return { code: 'JS', label: 'JavaScript', color: '#eab308' };
+  if (cleanPath.endsWith('.go')) return { code: 'GO', label: 'Go', color: '#00add8' };
+  if (cleanPath.endsWith('.css') || cleanPath.endsWith('.scss')) return { code: 'CSS', label: 'CSS', color: '#38bdf8' };
+  if (cleanPath.endsWith('.html') || cleanPath.endsWith('.htm')) return { code: 'HTML', label: 'HTML', color: '#e34c26' };
+  if (cleanPath.endsWith('.json')) return { code: 'JSON', label: 'JSON', color: '#a1a1aa' };
+  if (cleanPath.endsWith('.yml') || cleanPath.endsWith('.yaml')) return { code: 'YML', label: 'YAML', color: '#f43f5e' };
+  if (cleanPath.endsWith('.sql')) return { code: 'SQL', label: 'SQL', color: '#f59e0b' };
+  if (cleanPath.endsWith('.md')) return { code: 'MD', label: 'Markdown', color: '#94a3b8' };
+  if (cleanPath.endsWith('.toml')) return { code: 'TOML', label: 'TOML', color: '#9c4221' };
+  if (cleanPath.endsWith('.sh') || cleanPath.endsWith('.bash')) return { code: 'SH', label: 'Shell', color: '#4eaa25' };
+  return null;
+}
+
 export function toolActivityLabel({ name, running, changed }: ToolActivity, searching = false) {
   const key = searching ? 'web_search' : changed ? 'edit_file' : name;
   const fallback = name.replaceAll('_', ' ');
