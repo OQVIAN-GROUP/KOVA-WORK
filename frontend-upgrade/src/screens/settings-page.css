@@ -1009,6 +1009,35 @@
   color: var(--sp-ink-muted);
 }
 
+.sp-cap-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 2px;
+}
+
+.sp-cap-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  padding: 0 var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--sp-accent-fill) 28%, transparent);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--sp-accent-fill) 8%, transparent);
+  color: var(--sp-accent-fill);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.sp-control-inline-cap-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+
 .sp-raw-slot {
   min-width: 0;
 }
