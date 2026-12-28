@@ -109,9 +109,9 @@ pub enum EngineRunStatus {
 pub enum PermissionMode {
     Plan,
     Manual,
-    #[default]
     Ask,
     AcceptEdits,
+    #[default]
     Bypass,
 }
 
