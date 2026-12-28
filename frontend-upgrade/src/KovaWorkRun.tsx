@@ -1,3 +1,4 @@
+import PromptRail from './PromptRail';
 import CheckpointRestoreDialog from './CheckpointRestoreDialog';
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -364,6 +365,7 @@ function KovaWorkRun({
     engineSessionId: null,
     turns: [],
   });
+  const [currentPrompt, setCurrentPrompt] = useState<string | null>(null);
   const runScrollRef = useRef<HTMLElement>(null);
   const nearBottomRef = useRef(true);
   const turnsRef = useRef<HTMLDivElement>(null);
@@ -535,6 +537,10 @@ function KovaWorkRun({
     flushPersist();
     cancelActiveRunIfAny();
     const saved = loadSessionTurns(scopeKey, chatSessionId);
+    nearBottomRef.current = true;
+    scrollAnchorRef.current = null;
+    setCurrentPrompt(null);
+    setVirtualScrollTop(Number.MAX_SAFE_INTEGER);
     setTurns(saved.turns);
     setEngineSession(saved.engineSessionId ?? null);
     hydratedSessionRef.current = targetKey;
@@ -837,7 +843,7 @@ function KovaWorkRun({
     if (mode === 'engine') {
       const model = engineModel.trim() || selectedEngineProvider?.modelHint || '';
       if (!model) {
-        setTurns(prev => [...markPrevSuperseded(prev), { id, mode, prompt, output: '', error: 'Enter a model ID first.', bin: '', status: 'error' }]);
+        setTurns(prev => [...markPrevSuperseded(prev), { id, mode, prompt, startedAt: Date.now(), output: '', error: 'Enter a model ID first.', bin: '', status: 'error' }]);
         return;
       }
       startingTurnIdRef.current = id;
@@ -1017,6 +1023,7 @@ function KovaWorkRun({
         mode,
         prompt,
         output: '',
+        startedAt: Date.now(),
         error: 'Open the Tauri desktop app to run the Rust engine or a signed-in coding CLI.',
         bin: '',
         status: 'error',
@@ -1405,9 +1412,11 @@ function KovaWorkRun({
       nearBottomRef.current = near;
       const shouldShow = !near && el.scrollHeight > el.clientHeight + 48;
       setShowJumpDown(prev => (prev === shouldShow ? prev : shouldShow));
+      const anchor = dist <= 2 ? null : captureScrollAnchor(el, turnsRef.current);
+      setCurrentPrompt(anchor?.id ?? null);
       if (turnsRef.current && turnsLenRef.current >= THREAD_VIRTUALIZE_THRESHOLD) {
         setVirtualScrollTop(el.scrollTop);
-        scrollAnchorRef.current = near ? null : captureScrollAnchor(el, turnsRef.current);
+        scrollAnchorRef.current = near ? null : anchor;
       }
     });
   }
@@ -1547,17 +1556,37 @@ function KovaWorkRun({
   }, [hasContent, turns]);
 
   const virtualizingThread = turns.length >= THREAD_VIRTUALIZE_THRESHOLD;
-  const virtualWindow = virtualizingThread
+  const heights = virtualizingThread
+    ? turns.map(turn => turnHeightsRef.current.get(turn.id) ?? estimateTurnHeight(turn)) : null;
+  const virtualWindow = heights
     ? computeVirtualWindow({
-      heights: turns.map(turn => turnHeightsRef.current.get(turn.id) ?? estimateTurnHeight(turn)),
+      heights,
       scrollTop: virtualScrollTop,
       viewportHeight: virtualViewportHeight,
       gap: virtualGap,
       overscan: THREAD_VIRTUAL_OVERSCAN,
     })
     : null;
+  const promptTurns = turns.filter(turn => turn.bin !== 'compact');
+  const currentIndex = promptTurns.findIndex(turn => turn.id === currentPrompt);
   const renderedTurnStart = virtualWindow?.start ?? 0;
   const visibleTurns = virtualWindow ? turns.slice(virtualWindow.start, virtualWindow.end) : turns;
+
+  function jumpToPrompt(id: string) {
+    const index = turns.findIndex(turn => turn.id === id);
+    const el = runScrollRef.current;
+    const list = turnsRef.current;
+    if (!el || !list || index < 0) return;
+    const row = Array.from(list.querySelectorAll<HTMLElement>('[data-turn-id]')).find(node => node.dataset.turnId === id);
+    const top = (row ?? list).getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+    // Offscreen rows use estimated heights until the existing anchor measurement corrects them.
+    const offset = !row && heights ? heights.slice(0, index).reduce((sum, h) => sum + h + virtualGap, 0) : 0;
+    nearBottomRef.current = false;
+    scrollAnchorRef.current = { id, offset: 8 };
+    el.scrollTop = top + offset - 8;
+    if (heights) setVirtualScrollTop(el.scrollTop);
+    setCurrentPrompt(id);
+  }
 
   useLayoutEffect(() => {
     if (!virtualizingThread) return;
@@ -1678,6 +1707,7 @@ function KovaWorkRun({
   ) : null;
 
   return (
+    <div className="kova-transcript">
     <section ref={runScrollRef} onScroll={handleRunScroll} className="kova-run" aria-label="Live agent output">
       {compacting && (
         <div className="kova-compact-status" role="status" aria-live="polite">
@@ -2201,6 +2231,10 @@ function KovaWorkRun({
       {undoPreview && <CheckpointRestoreDialog id={undoPreview.id} repoCwd={undoPreview.repoCwd}
         onCancel={() => setUndoPreview(null)} onConfirm={() => void confirmUndoCheckpoint()} />}
     </section>
+    {promptTurns.length > 0 && <PromptRail key={chatSessionId} turns={promptTurns}
+      current={currentIndex < 0 ? currentPrompt ? 0 : promptTurns.length - 1 : currentIndex}
+      onJump={jumpToPrompt} />}
+    </div>
   );
 }
 
