@@ -1041,7 +1041,11 @@ fn start_direct_api_run(
     }
 
     // Bind enabled MCP servers / plugins / skills metadata (redacted, bounded).
-    let ext_ctx = build_session_extensions_context(MAX_EXTENSIONS_CONTEXT_BYTES);
+    let ext_ctx = if crate::agent_engine::is_simple_greeting(&prompt) {
+        None
+    } else {
+        build_session_extensions_context(MAX_EXTENSIONS_CONTEXT_BYTES)
+    };
     let bound_prompt = bind_prompt_with_extensions(&prompt, ext_ctx.as_deref(), MAX_PROMPT_BYTES);
 
     // Read API key in-process only; never expose to renderer or logs.
@@ -1326,7 +1330,11 @@ fn start_cli_run(
     model: Option<String>,
     cli_session: Option<String>,
 ) -> Result<AgentRunHandle, String> {
-    let ext_ctx = build_session_extensions_context(MAX_EXTENSIONS_CONTEXT_BYTES);
+    let ext_ctx = if crate::agent_engine::is_simple_greeting(&prompt) {
+        None
+    } else {
+        build_session_extensions_context(MAX_EXTENSIONS_CONTEXT_BYTES)
+    };
     let bound_prompt =
         bind_prompt_with_extensions(&prompt, ext_ctx.as_deref(), MAX_CLI_PROMPT_BYTES);
     let free_chat = provider_id == "opencode-sub"
@@ -2482,5 +2490,17 @@ mod tests {
         assert_eq!(parsed.input_tokens, Some(120));
         assert_eq!(parsed.output_tokens, Some(15));
         assert_eq!(parsed.cache_read_tokens, Some(96));
+    }
+
+    #[test]
+    fn greeting_skips_extensions_prefix() {
+        assert!(crate::agent_engine::is_simple_greeting("hi"));
+        assert!(crate::agent_engine::is_simple_greeting("how are you?"));
+        let ext = if crate::agent_engine::is_simple_greeting("hi") {
+            None
+        } else {
+            Some("[Active KOVA extensions]\n- ctx")
+        };
+        assert_eq!(bind_prompt_with_extensions("hi", ext, 100), "hi");
     }
 }

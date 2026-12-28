@@ -887,7 +887,7 @@ fn current_utc_date() -> String {
     ts.split(['T', ' ']).next().unwrap_or(&ts).to_string()
 }
 
-fn is_simple_greeting(prompt: &str) -> bool {
+pub(crate) fn is_simple_greeting(prompt: &str) -> bool {
     matches!(
         prompt
             .trim()
