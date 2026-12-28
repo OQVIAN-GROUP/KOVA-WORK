@@ -21,9 +21,10 @@ import {
 import PromptBar, { type PromptBarCommand, type PromptBarModel, type PromptBarSource } from './components/PromptBar';
 import { expandAtMentions, expandSlashPrompt, splitSlashCommand } from './promptTokens';
 import type { SlashCommandCategory } from './promptAutocomplete';
-import { PREVIEW_PROVIDERS, catalogStatusSummary, type ModelCatalogResult } from './providersCatalog';
+import { PREVIEW_PROVIDERS, catalogStatusSummary, type ModelCatalogResult, type ProviderStatus } from './providersCatalog';
+import { firstReadyModel } from './firstModel';
 import { PROVIDERS_CHANGED_EVENT } from './connectProviderLogic';
-import { DEFAULT_LAST_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
+import { DEFAULT_LAST_MODEL, UNCONFIGURED_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
 import { TRUSTED_REPOS_CHANGED_EVENT, loadLastFolder, pickAndTrustFolder } from './pickFolder';
 import { getRepoOverview, getWorktreeHealth, type RepoOverviewSummary, type WorktreeHealth } from './engineRuntimeIpc';
 import { parseRepoOverview, repoOverviewChips } from './enginePanelLogic';
@@ -350,6 +351,8 @@ export default function HomeComposer({
   const [dynamicSources, setDynamicSources] = useState<PromptBarSource[]>([]);
   const [workspaceFileSources, setWorkspaceFileSources] = useState<PromptBarSource[]>([]);
   const [liveModels, setLiveModels] = useState<PromptBarModel[]>([]);
+  const savedModelRef = useRef(savedModel);
+  savedModelRef.current = savedModel;
   const [modelsStatus, setModelsStatus] = useState('');
   const [permOpen, setPermOpen] = useState(false);
   const [activeFolder, setActiveFolder] = useState('');
@@ -678,6 +681,17 @@ export default function HomeComposer({
             setLiveModels([]);
             setModelsStatus(summary || 'No live models returned — check API keys in Settings → Providers.');
           }
+          void invoke<ProviderStatus[]>('providers_list').then(providers => {
+            if (!active || current !== request || savedModelRef.current?.modelKey) return;
+            const model = firstReadyModel(catalog, providers);
+            if (!model) return;
+            const next = selectionFromPromptModel(model, UNCONFIGURED_MODEL, model.group);
+            if (!next) return;
+            onPersistModel?.(next);
+            onModelChange?.(next.label);
+            if (!model.key.includes('::')) onProviderChange?.(model.key);
+            else onEngineSelect?.(next.engineProviderId, next.engineModel, next.label);
+          }).catch(() => {});
         })
         .catch(() => {
           if (active && current === request) {
@@ -946,6 +960,10 @@ export default function HomeComposer({
         // and continue sending the remaining prompt cleanly.
         text = parsedSlash.rest;
       }
+    }
+    if (!modelKey) {
+      setNotice('Select a connected model in the model picker or connect a provider in Settings.');
+      return false;
     }
     const expanded = expandAtMentions(text);
     const message = [expanded, ...attachments.map(name => contents.current.get(name) ?? '')].filter(Boolean).join('\n');

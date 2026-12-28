@@ -222,6 +222,7 @@ pub struct DaemonStartResult {
 
 struct RunningDaemon {
     port: u16,
+    token: String,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -876,6 +877,7 @@ fn spawn_daemon(
     Ok((
         RunningDaemon {
             port,
+            token: token.clone(),
             stop,
             thread: Some(thread),
         },
@@ -900,6 +902,52 @@ pub fn daemon_status(state: State<'_, DaemonState>) -> Result<DaemonStatus, Stri
             extension_connected: false,
         }),
     }
+}
+
+#[tauri::command]
+pub async fn daemon_dashboard(app: tauri::AppHandle) -> Result<Value, String> {
+    use tauri::Manager;
+    let state = app.state::<DaemonState>();
+    let (port, token) = {
+        let guard = state.0.lock().map_err(|_| "daemon lock poisoned")?;
+        let daemon = guard.as_ref().ok_or("Daemon is not running")?;
+        (daemon.port, daemon.token.clone())
+    };
+    crate::util::run_blocking(move || {
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|_| "Could not initialize daemon client")?;
+        let get = |path: &str| -> Result<Value, String> {
+            let response = client.get(format!("http://127.0.0.1:{port}/{path}"))
+                .bearer_auth(&token).send().map_err(|_| "Daemon is unavailable")?;
+            if !response.status().is_success() {
+                return Err(format!("Daemon returned HTTP {}", response.status().as_u16()));
+            }
+            let mut body = String::new();
+            response.take(4 * 1024 * 1024 + 1).read_to_string(&mut body)
+                .map_err(|_| "Could not read daemon response")?;
+            if body.len() > 4 * 1024 * 1024 { return Err("Daemon response too large".into()); }
+            serde_json::from_str(&body).map_err(|_| "Invalid daemon response".into())
+        };
+        let runs = get("runs")?;
+        let metrics = get("metrics")?;
+        if runs["ok"] != true || metrics["ok"] != true {
+            return Err("Invalid daemon response".into());
+        }
+        let runs = runs["runs"].as_array().ok_or("Invalid daemon runs")?.iter().map(|run| json!({
+            "runId": run["runId"], "status": run["status"], "done": run["done"],
+            "usage": {
+                "inputTokens": run["usage"]["inputTokens"], "outputTokens": run["usage"]["outputTokens"],
+                "cacheReadTokens": run["usage"]["cacheReadTokens"], "cacheCreationTokens": run["usage"]["cacheCreationTokens"]
+            }
+        })).collect::<Vec<_>>();
+        Ok(json!({ "runs": { "ok": true, "runs": runs }, "metrics": {
+            "ok": true, "activeRuns": metrics["activeRuns"], "totalRuns": metrics["totalRuns"]
+        } }))
+    }).await
 }
 
 #[tauri::command]

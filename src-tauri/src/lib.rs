@@ -274,6 +274,7 @@ pub fn run() {
             extensions::extensions_mcp_pool_status,
             extensions::extensions_mcp_pool_evict,
             daemon::daemon_status,
+            daemon::daemon_dashboard,
             daemon::daemon_start,
             daemon::daemon_stop,
             agent_store::engine_session_list,

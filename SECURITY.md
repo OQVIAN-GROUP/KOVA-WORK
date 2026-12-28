@@ -11,6 +11,13 @@ Report privately to the **OQVIAN** team via GitHub Security Advisories or email 
 
 ## Security Architecture (`src-tauri/`)
 
+- **Daemon dashboard:** `GET /runs` and `GET /metrics` require the per-start bearer token on
+  the loopback-only daemon. The desktop dashboard requests these through
+  `daemon_dashboard`, which retains the token in Rust, refuses redirects and proxies, and
+  returns only run identifiers, status and usage counts. The token is never included in
+  the dashboard response. Starting the daemon separately returns a token for explicit
+  external-client pairing.
+
 - **Fail-closed Webhook Server:** constant-time `x-md-webhook-secret` verification, `Host` header validation, `413 Payload Too Large` cap, vault-first secret lookup (`webhooks.rs`).
 - **Write-Only Secret Vault:** `~/.config/kova-agent/secrets.vault.json` created atomically with `0o600` permissions; raw secret values are never returned to the renderer (`secrets.rs`).
 - **Path & Symlink Containment:** `ox_read_slice` canonicalizes paths, rejects `..` traversal, absolute escapes, and symlinks pointing outside the repository root (`context.rs`).
