@@ -396,6 +396,19 @@
   word-break: break-word;
 }
 
+.kova-msg-thumb {
+  display: block;
+  max-width: 160px;
+  max-height: 160px;
+  border-radius: 10px;
+  object-fit: cover;
+  margin: 0 0 6px;
+}
+
+.kova-msg-text {
+  margin: 0;
+}
+
 [data-theme="light"] .kova-msg-bubble {
   border-color: rgba(15, 23, 42, 0.09);
   background: rgba(15, 23, 42, 0.045);

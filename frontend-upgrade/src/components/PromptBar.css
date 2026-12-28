@@ -354,6 +354,28 @@
   opacity: 1;
 }
 
+.prompt-bar__chip--image {
+  position: relative;
+  gap: 5px;
+  padding: 2px;
+  background: transparent;
+}
+
+.prompt-bar__chip--image .prompt-bar__chip-x {
+  position: absolute;
+  margin: 1px;
+  background: color-mix(in srgb, var(--pb-ink) 88%, transparent);
+  opacity: 1;
+}
+
+.prompt-bar__chip-thumb {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  object-fit: cover;
+}
+
 .prompt-bar__input {
   display: block;
   width: 100%;
