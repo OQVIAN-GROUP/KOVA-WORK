@@ -12,6 +12,7 @@ import {
 } from '../gitReplay';
 import type { CheckpointDiff, GitDiffSummary, ReplayDocument } from '../gitReplay';
 import { pruneCheckpoints } from '../engineRuntimeIpc';
+import { checkpointSearchArgs, isProtectedCheckpoint } from '../checkpointSearch';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
@@ -43,6 +44,9 @@ export default function Checkpoints() {
   const [replayError, setReplayError] = useState('');
   const [replayNotice, setReplayNotice] = useState('');
   const [replayBusy, setReplayBusy] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchCommitPrefix, setSearchCommitPrefix] = useState('');
+  const [searchBusy, setSearchBusy] = useState(false);
   const available = isTauri();
   const repoCwd = path.trim();
   async function run(action: 'list' | 'save' | 'restore', id?: string) {
@@ -71,6 +75,34 @@ export default function Checkpoints() {
       }
       setMessage(completed ? `Operation completed, but the checkpoint list could not be refreshed: ${String(error)}` : `Checkpoint operation failed: ${String(error)}`);
     } finally { setBusy(false); }
+  }
+  async function runSearch() {
+    if (!available || !loadedPath || searchBusy) return;
+    setSearchBusy(true);
+    setMessage('');
+    setFailed(false);
+    const filters = Boolean(searchQuery.trim() || searchCommitPrefix.trim());
+    try {
+      let raw: unknown;
+      if (filters) {
+        const args = checkpointSearchArgs(searchQuery, searchCommitPrefix, loadedPath);
+        raw = await invoke<unknown>('checkpoint_search', { query: args.query, commitPrefix: args.commitPrefix, repoCwd: args.repoCwd });
+      } else {
+        raw = await invoke<unknown>('checkpoint_list', { repoCwd: loadedPath });
+      }
+      const bounded = capList(parseCheckpointList(raw), CHECKPOINT_LIST_LIMIT);
+      setItems(bounded.items as Checkpoint[]);
+      setTotal(bounded.total);
+      setLoadedPath(loadedPath);
+      setMessage(filters ? `Search returned ${bounded.items.length} checkpoint${bounded.items.length === 1 ? '' : 's'}.` : 'Checkpoints loaded.');
+    } catch (error) {
+      setFailed(true);
+      setMessage(`Checkpoint search failed: ${String(error)}`);
+      setItems([]);
+      setTotal(0);
+    } finally {
+      setSearchBusy(false);
+    }
   }
   async function pruneOldCheckpoints() {
     if (!available || !repoCwd || busy || pruning) return;
@@ -246,8 +278,23 @@ export default function Checkpoints() {
     {message && (failed ? <div role="alert">{message}{' '}
       <button type="button" disabled={busy || !repoCwd} onClick={() => void run('list')}>Retry checkpoint list</button>
     </div> : <p role="status">{message}</p>)}
+    {loadedPath && <section className="ops-form-panel"><h2>Search checkpoints</h2>
+      <p className="settings-hint">Filter saved checkpoints by label or id (query) and/or commit prefix. Protected prefixes release- and pin- carry a lock badge.</p>
+      <div className="ops-form-row">
+        <label>Query <input placeholder="label or id…" value={searchQuery} onChange={e => setSearchQuery(e.target.value)} disabled={searchBusy || busy || pruning} /></label>
+      </div>
+      <div className="ops-form-row">
+        <label>Commit prefix <input placeholder="abc123…" value={searchCommitPrefix} onChange={e => setSearchCommitPrefix(e.target.value)} disabled={searchBusy || busy || pruning} /></label>
+      </div>
+      <div className="ops-form-row">
+        <button type="button" className="ops-btn" disabled={searchBusy || busy || pruning} onClick={() => void runSearch()}>{searchBusy ? 'Searching…' : 'Search'}</button>
+        {Boolean(searchQuery.trim() || searchCommitPrefix.trim()) && (
+          <button type="button" className="ops-btn" disabled={searchBusy || busy || pruning} onClick={() => { setSearchQuery(''); setSearchCommitPrefix(''); }}>Clear</button>
+        )}
+      </div>
+    </section>}
     {loadedPath && <section><h2>Saved checkpoints</h2>{items.length ? <><ul>{items.map(item => <li key={item.id} className="settings-row">
-      <div><strong>{item.label || item.id}</strong><small>{item.id}</small><small>{new Date(item.createdAt).toLocaleString()}</small></div>
+      <div><strong>{item.label || item.id}        {isProtectedCheckpoint(item.label || item.id) ? ' <span className="cp-badge cp-badge--prot">Prot</span>' : ''}</strong><small>{item.id}</small><small>{new Date(item.createdAt).toLocaleString()}</small></div>
       <div className="settings-form">
         <button type="button" disabled={busy || diffBusy} onClick={() => void loadCheckpointDiff(item.id)}>{diffBusy && diff && diff.id === item.id ? 'Loading diff…' : 'View diff'}</button>
         <button type="button" disabled={busy} onClick={() => requestRestore(item.id)}>Restore</button>

@@ -53,6 +53,24 @@
   --ops-accent-ink: var(--accent-ink, var(--bg));
 }
 
+.cp-badge--prot {
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  padding: 0 var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--ops-muted) 28%, transparent);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--ops-muted) 8%, transparent);
+  color: var(--ops-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  margin-left: 4px;
+  vertical-align: middle;
+}
+
 .ops-v1 .ops-eyebrow {
   display: block;
   margin-bottom: 2px;
