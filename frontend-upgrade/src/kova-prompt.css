@@ -1720,22 +1720,6 @@
   white-space: nowrap;
 }
 
-.app[data-kova-layout="focus"] .kova-msg-user,
-.app[data-kova-layout="activity"] .kova-msg-user { align-items: flex-start; }
-
-.app:is([data-kova-layout="focus"], [data-kova-layout="activity"]) .kova-msg-bubble {
-  max-width: none;
-  padding: 0;
-  border: 0;
-  background: transparent;
-}
-
-.app[data-kova-layout="focus"] .kova-msg-user {
-  padding: 0 0 11px 33px;
-  border-bottom: 1px solid var(--line);
-}
-
-.app[data-kova-layout="focus"] .kova-msg-bubble { color: var(--muted); }
 .app[data-kova-layout="focus"] .kova-md-h1 { font-size: clamp(26px, 4vw, 44px); }
 .app[data-kova-layout="focus"] .kova-md-h2 { font-size: clamp(21px, 2.8vw, 30px); }
 .app[data-kova-layout="focus"] .kova-md { font-size: clamp(15px, 1.3vw, 18px); }

@@ -431,10 +431,7 @@ fn file_change(path: &str, before: &str, after: &str) -> Option<FileChange> {
 }
 
 fn activity_summary(call: &ToolCall) -> String {
-    let summary = summarize_tool_call(call);
-    if looks_like_raw_secret(&summary) {
-        return "[redacted]".into();
-    }
+    let summary = crate::secrets::scrub_credential_patterns(&summarize_tool_call(call));
     cap_utf8(&summary, 300)
 }
 
@@ -1629,6 +1626,7 @@ pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static st
              \n\
              # Tool usage policy\n\
              - Prefer dedicated tools (read_file, edit_file, multi_edit, search_text, glob_files) over shell commands; use run_command for builds, tests, git, and system tasks. Batch independent read-only calls in parallel.\n\
+             - For broad filesystem text searches, use rg (ripgrep) with exclusions (--glob '!node_modules' --glob '!target' --glob '!.cache') instead of slow recursive grep -r.\n\
              - If the user denies a tool call, do not retry the identical call — adjust your approach.\n\
              - Use todo_write for multi-step work, ask_user only when requirements are genuinely ambiguous, memory_recall/memory_save for durable context, load_skill when a listed skill matches, web_search/web_fetch for live info (compute local times from Current UTC time below), and start_preview for static web apps.\n\
              \n\
