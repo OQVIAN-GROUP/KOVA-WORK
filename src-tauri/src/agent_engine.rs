@@ -1228,6 +1228,8 @@ const PROJECT_INSTRUCTION_FILES: &[&str] = &[
     "KOVA.md",
     ".hermes.md",
     "AGENTS.md",
+    "AGENT.md",
+    "agent.md",
     "CLAUDE.md",
     "GEMINI.md",
 ];
