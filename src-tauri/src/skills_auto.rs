@@ -77,14 +77,52 @@ pub fn render_skill_markdown(slug: &str, domain: &str, lessons: &[String]) -> St
     md
 }
 
+fn lesson_tokens(text: &str) -> std::collections::BTreeSet<String> {
+    text.to_ascii_lowercase()
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|w| w.len() >= 2)
+        .map(String::from)
+        .collect()
+}
+
+pub fn is_near_duplicate_lesson(a: &str, b: &str, threshold: f32) -> bool {
+    if a.trim().eq_ignore_ascii_case(b.trim()) {
+        return true;
+    }
+    let ta = lesson_tokens(a);
+    let tb = lesson_tokens(b);
+    if ta.is_empty() || tb.is_empty() {
+        return false;
+    }
+    let inter = ta.intersection(&tb).count() as f32;
+    let union = ta.union(&tb).count() as f32;
+    (inter / union) >= threshold
+}
+
 /// Groups winning Harness² reflections by sanitized domain slug and returns
 /// progressive-disclosure `SKILL.md` drafts for every domain meeting `min_wins`.
 pub fn draft_skill_candidates(entries: &[ReflectionEntry], min_wins: usize) -> Vec<SkillDraft> {
+    draft_skill_candidates_scoped(entries, min_wins, None)
+}
+
+pub fn draft_skill_candidates_scoped(
+    entries: &[ReflectionEntry],
+    min_wins: usize,
+    repo_scope: Option<&str>,
+) -> Vec<SkillDraft> {
     let threshold = min_wins.max(1);
+    let scope_clean = repo_scope.map(str::trim).filter(|s| !s.is_empty());
     let mut grouped: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
     for entry in entries {
         if !is_winning_outcome(&entry.outcome) {
             continue;
+        }
+        if let Some(scope) = scope_clean {
+            let matches_scope = entry.domain.to_ascii_lowercase().contains(&scope.to_ascii_lowercase())
+                || entry.task_id.to_ascii_lowercase().contains(&scope.to_ascii_lowercase());
+            if !matches_scope {
+                continue;
+            }
         }
         let lesson = entry.lesson.trim();
         if lesson.is_empty() {
@@ -100,7 +138,7 @@ pub fn draft_skill_candidates(entries: &[ReflectionEntry], min_wins: usize) -> V
             .entry(slug)
             .or_insert_with(|| (domain_label.to_string(), Vec::new()));
         if slot.1.len() < MAX_DRAFT_LESSONS
-            && !slot.1.iter().any(|l| l.eq_ignore_ascii_case(lesson))
+            && !slot.1.iter().any(|l| is_near_duplicate_lesson(l, lesson, 0.75))
         {
             slot.1.push(lesson.to_string());
         }
@@ -110,16 +148,23 @@ pub fn draft_skill_candidates(entries: &[ReflectionEntry], min_wins: usize) -> V
     for (slug, (domain, lessons)) in grouped {
         if lessons.len() >= threshold {
             let markdown = render_skill_markdown(&slug, &domain, &lessons);
+            let provenance = match scope_clean {
+                Some(scope) => format!(
+                    "repo-scoped reflection store '{scope}' ({} deduplicated winning lesson(s))",
+                    lessons.len()
+                ),
+                None => format!(
+                    "global reflection store ({} winning lesson(s); no workspace/repo filter - review before exporting)",
+                    lessons.len()
+                ),
+            };
             drafts.push(SkillDraft {
                 relative_path: format!("skills/auto/{slug}/SKILL.md"),
                 slug,
                 domain,
                 win_count: lessons.len(),
                 markdown,
-                provenance: format!(
-                    "global reflection store ({} winning lesson(s); no workspace/repo filter - review before exporting)",
-                    lessons.len()
-                ),
+                provenance,
             });
         }
     }
@@ -330,5 +375,22 @@ mod tests {
         assert!(!dir.join("skills/auto/invalid").exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn near_duplicate_dedup_and_repo_scope_filter() {
+        assert!(is_near_duplicate_lesson(
+            "Always run cargo clippy with warnings",
+            "always run cargo clippy with warnings!",
+            0.75
+        ));
+        let entries = vec![
+            refl("1", "repo-alpha", "win", "Use atomic writes for state files"),
+            refl("2", "repo-alpha", "win", "Run npm test before opening a PR"),
+            refl("3", "repo-beta", "win", "Keep CSS tokens centralized"),
+        ];
+        let scoped = draft_skill_candidates_scoped(&entries, 2, Some("repo-alpha"));
+        assert_eq!(scoped.len(), 1);
+        assert!(scoped[0].provenance.contains("repo-alpha"));
     }
 }

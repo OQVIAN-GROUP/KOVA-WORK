@@ -303,6 +303,139 @@ pub fn evals_benchmark_context(repo_cwd: Option<String>) -> Result<ContextBenchm
     })
 }
 
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CodingBenchmarkTask {
+    pub id: String,
+    pub category: String,
+    pub title: String,
+    pub prompt: String,
+    pub expected_checks: Vec<String>,
+    pub max_turns: usize,
+}
+
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CodingTaskOutcome {
+    pub id: String,
+    pub passed: bool,
+    pub turns: usize,
+    pub latency_ms: u64,
+    pub tokens: usize,
+}
+
+#[allow(dead_code)]
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct CodingSuiteReport {
+    pub total: usize,
+    pub passed: usize,
+    pub pass_rate_pct: f32,
+    pub median_turns: usize,
+    pub total_latency_ms: u64,
+    pub total_tokens: usize,
+}
+
+#[allow(dead_code)]
+pub fn load_coding_suite_from_str(raw: &str) -> Result<Vec<CodingBenchmarkTask>, String> {
+    serde_json::from_str(raw).map_err(|e| format!("invalid coding benchmark suite: {e}"))
+}
+
+#[allow(dead_code)]
+pub fn score_coding_suite(
+    tasks: &[CodingBenchmarkTask],
+    outcomes: &[CodingTaskOutcome],
+) -> CodingSuiteReport {
+    let total = tasks.len();
+    let passed = outcomes.iter().filter(|o| o.passed).count();
+    let pass_rate_pct = if total == 0 {
+        0.0
+    } else {
+        (passed as f32 / total as f32) * 100.0
+    };
+    let mut turns: Vec<usize> = outcomes.iter().map(|o| o.turns).collect();
+    turns.sort_unstable();
+    let median_turns = if turns.is_empty() {
+        0
+    } else {
+        turns[turns.len() / 2]
+    };
+    let total_latency_ms = outcomes.iter().map(|o| o.latency_ms).sum();
+    let total_tokens = outcomes.iter().map(|o| o.tokens).sum();
+    CodingSuiteReport {
+        total,
+        passed,
+        pass_rate_pct,
+        median_turns,
+        total_latency_ms,
+        total_tokens,
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct EvalTraceSummary {
+    pub label: String,
+    pub pass_rate_pct: f32,
+    pub median_turns: usize,
+    pub tool_failure_rate_pct: f32,
+    pub total_tokens: usize,
+}
+
+#[allow(dead_code)]
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RegressionReport {
+    pub before_label: String,
+    pub after_label: String,
+    pub pass_rate_delta_pct: f32,
+    pub median_turns_delta: i64,
+    pub tool_failure_rate_delta_pct: f32,
+    pub total_tokens_delta: i64,
+    pub regressed: bool,
+}
+
+#[allow(dead_code)]
+pub fn compare_eval_trace_runs(
+    before: &EvalTraceSummary,
+    after: &EvalTraceSummary,
+) -> RegressionReport {
+    let pass_rate_delta_pct = after.pass_rate_pct - before.pass_rate_pct;
+    let tool_failure_rate_delta_pct = after.tool_failure_rate_pct - before.tool_failure_rate_pct;
+    let regressed = pass_rate_delta_pct < 0.0 || tool_failure_rate_delta_pct > 2.0;
+    RegressionReport {
+        before_label: before.label.clone(),
+        after_label: after.label.clone(),
+        pass_rate_delta_pct,
+        median_turns_delta: after.median_turns as i64 - before.median_turns as i64,
+        tool_failure_rate_delta_pct,
+        total_tokens_delta: after.total_tokens as i64 - before.total_tokens as i64,
+        regressed,
+    }
+}
+
+#[allow(dead_code)]
+pub fn format_regression_table(report: &RegressionReport) -> String {
+    format!(
+        "Metric | Delta ({} -> {})\n\
+         pass_rate_pct | {:+.1}%\n\
+         median_turns | {:+}\n\
+         tool_failure_rate_pct | {:+.1}%\n\
+         total_tokens | {:+}\n\
+         status | {}",
+        report.before_label,
+        report.after_label,
+        report.pass_rate_delta_pct,
+        report.median_turns_delta,
+        report.tool_failure_rate_delta_pct,
+        report.total_tokens_delta,
+        if report.regressed { "REGRESSION" } else { "OK" }
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,5 +465,51 @@ mod tests {
         assert_eq!(cmp.duration_delta_ms, -50);
         assert_eq!(cmp.repo_map_bytes_delta, -2_000);
         assert_eq!(cmp.trim_saved_delta_pct, 22.5);
+    }
+
+    #[test]
+    fn coding_suite_25_loads_and_scores() {
+        let raw = include_str!("../../evals/coding-suite-25.json");
+        let tasks = load_coding_suite_from_str(raw).expect("valid 25-task suite");
+        assert_eq!(tasks.len(), 25);
+        let outcomes: Vec<_> = tasks
+            .iter()
+            .enumerate()
+            .map(|(i, t)| CodingTaskOutcome {
+                id: t.id.clone(),
+                passed: i < 20,
+                turns: 4,
+                latency_ms: 100,
+                tokens: 500,
+            })
+            .collect();
+        let report = score_coding_suite(&tasks, &outcomes);
+        assert_eq!(report.total, 25);
+        assert_eq!(report.passed, 20);
+        assert_eq!(report.pass_rate_pct, 80.0);
+        assert_eq!(report.median_turns, 4);
+    }
+
+    #[test]
+    fn regression_report_flags_drops_and_formats_table() {
+        let before = EvalTraceSummary {
+            label: "v1".into(),
+            pass_rate_pct: 90.0,
+            median_turns: 5,
+            tool_failure_rate_pct: 2.0,
+            total_tokens: 10_000,
+        };
+        let after = EvalTraceSummary {
+            label: "v2".into(),
+            pass_rate_pct: 80.0,
+            median_turns: 7,
+            tool_failure_rate_pct: 6.0,
+            total_tokens: 12_500,
+        };
+        let report = compare_eval_trace_runs(&before, &after);
+        assert!(report.regressed);
+        let table = format_regression_table(&report);
+        assert!(table.contains("REGRESSION"));
+        assert!(table.contains("-10.0%"));
     }
 }
