@@ -121,6 +121,7 @@ export interface PromptBarProps {
   pressScale?: number;
   className?: string;
   onRecallLastPrompt?: () => void;
+  images?: Record<string, { mediaType: string; dataBase64: string }>;
 }
 
 type Row = {
@@ -299,6 +300,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onPasteFile,
   onDetach,
   onRecallLastPrompt,
+  images,
   onDictate,
   background = '#19191b',
   color = '#fafafa',
@@ -1176,6 +1178,35 @@ const PromptBar: React.FC<PromptBarProps> = ({
         ref={fieldRef}
         className="prompt-bar__field"
         role="presentation"
+        onDragOver={e => {
+          e.preventDefault();
+        }}
+        onDrop={e => {
+          e.preventDefault();
+          const pasted: File[] = [];
+          const items = e.dataTransfer?.items;
+          if (items) {
+            for (const item of Array.from(items)) {
+              if (item.kind === 'file' && item.type.startsWith('image/')) {
+                const file = item.getAsFile();
+                if (file) pasted.push(file);
+              }
+            }
+          }
+          if (pasted.length === 0 && e.dataTransfer?.files) {
+            for (const file of Array.from(e.dataTransfer.files)) {
+              if (file.type.startsWith('image/')) pasted.push(file);
+            }
+          }
+          if (pasted.length === 0 || !latest.current.onPasteFile) return;
+          for (const file of pasted) {
+            Promise.resolve(latest.current.onPasteFile(file)).then(name => {
+              if (typeof name === 'string' && name) {
+                setAttachments(a => (a.includes(name) ? a : [...a, name]));
+              }
+            }).catch(() => {});
+          }
+        }}
         onPointerDown={e => {
           if (e.target === e.currentTarget || e.target === inputRef.current) closeMenus();
         }}
@@ -1193,27 +1224,50 @@ const PromptBar: React.FC<PromptBarProps> = ({
         />
         {attachments.length > 0 ? (
           <div className="prompt-bar__chips">
-            {attachments.map((file, i) => (
-              <span key={`${file}-${i}`} className="prompt-bar__chip">
-                <HugeiconsIcon icon={File02Icon} size={12} strokeWidth={2} />
-                <span className="prompt-bar__chip-name">{file}</span>
-                <button
-                  type="button"
-                  className="prompt-bar__chip-x"
-                  aria-label={`Remove ${file}`}
-                  onClick={() => {
-                    setAttachments(a => {
-                      const next = a.filter((_, j) => j !== i);
-                      if (!next.includes(file)) latest.current.onDetach?.(file);
-                      return next;
-                    });
-                    focusInput();
-                  }}
-                >
-                  <HugeiconsIcon icon={Cancel01Icon} size={10} strokeWidth={2.5} />
-                </button>
-              </span>
-            ))}
+            {attachments.map((file, i) => {
+              const image = images?.[file];
+              const removeFile = () => {
+                setAttachments(a => {
+                  const next = a.filter((_, j) => j !== i);
+                  if (!next.includes(file)) latest.current.onDetach?.(file);
+                  return next;
+                });
+                focusInput();
+              };
+              if (image && image.mediaType.startsWith('image/')) {
+                return (
+                  <span key={`${file}-${i}`} className="prompt-bar__chip prompt-bar__chip--image">
+                    <img
+                      className="prompt-bar__chip-thumb"
+                      src={`data:${image.mediaType};base64,${image.dataBase64}`}
+                      alt={file}
+                    />
+                    <button
+                      type="button"
+                      className="prompt-bar__chip-x"
+                      aria-label={`Remove ${file}`}
+                      onClick={removeFile}
+                    >
+                      <HugeiconsIcon icon={Cancel01Icon} size={10} strokeWidth={2.5} />
+                    </button>
+                  </span>
+                );
+              }
+              return (
+                <span key={`${file}-${i}`} className="prompt-bar__chip">
+                  <HugeiconsIcon icon={File02Icon} size={12} strokeWidth={2} />
+                  <span className="prompt-bar__chip-name">{file}</span>
+                  <button
+                    type="button"
+                    className="prompt-bar__chip-x"
+                    aria-label={`Remove ${file}`}
+                    onClick={removeFile}
+                  >
+                    <HugeiconsIcon icon={Cancel01Icon} size={10} strokeWidth={2.5} />
+                  </button>
+                </span>
+              );
+            })}
           </div>
         ) : null}
 

@@ -119,6 +119,7 @@ type MessageTurn = {
   startedAt?: number;
   durationMs?: number;
   tokensPerSec?: number;
+  images?: Array<{ mediaType: string; dataBase64: string }>;
   activity?: string;
   status: 'running' | 'done' | 'limited' | 'error';
 };
@@ -848,7 +849,7 @@ function KovaWorkRun({
       }
       startingTurnIdRef.current = id;
       setStartingTurnId(id);
-      setTurns(prev => [...markPrevSuperseded(prev), { id, mode, prompt, output: '', error: '', bin: `${engineProviderId} · ${model}`, status: 'running', toolCalls: [], startedAt: Date.now() }]);
+      setTurns(prev => [...markPrevSuperseded(prev), { id, mode, prompt, output: '', error: '', bin: `${engineProviderId} · ${model}`, status: 'running', toolCalls: [], startedAt: Date.now(), images: pendingImages }]);
       const caps = loadCapabilities();
       invoke<EngineHandle>('engine_run_start', {
         workspaceId: workspaceId || 'company',
@@ -1825,7 +1826,19 @@ function KovaWorkRun({
                     </div>
                   ) : (
                     <>
-                      <p className="kova-msg-bubble">{stripContextHints(turn.prompt)}</p>
+                      <div className="kova-msg-bubble">
+                        {turn.images && turn.images.length > 0 ? (
+                          turn.images.map((img, i) => (
+                            <img
+                              key={`img-${i}`}
+                              className="kova-msg-thumb"
+                              src={`data:${img.mediaType};base64,${img.dataBase64}`}
+                              alt={`image ${i + 1}`}
+                            />
+                          ))
+                        ) : null}
+                        <p className="kova-msg-text">{stripContextHints(turn.prompt)}</p>
+                      </div>
                       <MessageActions
                         targetKey={`${turn.id}-u`}
                         copiedKey={copiedKey}
