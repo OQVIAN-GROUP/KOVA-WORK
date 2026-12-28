@@ -8,8 +8,8 @@ from merged pull requests, so you appear without having to ask.
 
 **4 people** have contributed so far.
 
-<a href="https://github.com/Ahnaf-Code55/KOVA-AGENT/graphs/contributors">
-  <img src="https://contrib.rocks/image?repo=Ahnaf-Code55/KOVA-AGENT" alt="Contributor avatars">
+<a href="https://github.com/OQVIAN-GROUP/KOVA-WORK/graphs/contributors">
+  <img src="https://contrib.rocks/image?repo=OQVIAN-GROUP/KOVA-WORK" alt="Contributor avatars">
 </a>
 
 The avatars above come from GitHub's own contributors graph, and that graph is not this list.
@@ -21,12 +21,12 @@ requests, and a pull request always has a real account behind it.
 
 | Contributor | Contributions | First | Most recent |
 |---|---:|---|---|
-| [@Ahnaf-Code55](https://github.com/Ahnaf-Code55) | 23 | 2026-12-23 | 2026-12-25 |
-| [@rahat010122](https://github.com/rahat010122) | 21 | 2026-12-23 | 2026-12-24 |
-| [@TRahman2414](https://github.com/TRahman2414) | 16 | 2026-12-23 | 2026-12-24 |
-| [@hsaif2208-a11y](https://github.com/hsaif2208-a11y) | 11 | 2026-12-23 | 2026-12-24 |
+| [@Ahnaf-Code55](https://github.com/Ahnaf-Code55) | 68 | 2026-12-23 | 2026-12-27 |
+| [@TRahman2414](https://github.com/TRahman2414) | 54 | 2026-12-23 | 2026-12-28 |
+| [@rahat010122](https://github.com/rahat010122) | 33 | 2026-12-23 | 2026-12-28 |
+| [@hsaif2208-a11y](https://github.com/hsaif2208-a11y) | 23 | 2026-12-23 | 2026-12-27 |
 
-_71 pull requests from 4 people._
+_178 pull requests from 4 people._
 
 ## † Contributions that never got the merged badge
 
@@ -35,7 +35,7 @@ shows them as closed rather than merged. On release night the pull requests were
 release branch merged into main, so at the moment they closed, main did not contain their commits
 yet. GitHub records the badge at that instant and will not let it be changed afterwards. It was our
 sequencing mistake and it is not recoverable, so the record lives here instead. The full account is
-in [discussion #353](https://github.com/Ahnaf-Code55/KOVA-AGENT/discussions/353).
+in [discussion #353](https://github.com/OQVIAN-GROUP/KOVA-WORK/discussions/353).
 
 From 0.6.0 there is a second way to land here. Some community changes were carried over by hand
 through our Pro codebase and reached main in one commit, the 0.6.0 merge. Their pull requests were
@@ -51,7 +51,7 @@ Every commit listed here was checked to be in `main` before it was added.
 
 ---
 
-**Not on this list yet?** [`good first issue`](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
+**Not on this list yet?** [`good first issue`](https://github.com/OQVIAN-GROUP/KOVA-WORK/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22)
 is kept stocked with small, self contained work, and [`CONTRIBUTING.md`](./CONTRIBUTING.md) has
 everything else. Help that is not code counts too: a bug report with a clean reproduction is often
 worth more than a patch, it just cannot be counted automatically here.
