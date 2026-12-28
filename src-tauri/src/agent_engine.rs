@@ -798,6 +798,15 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
             }}
         }}),
         json!({ "type": "function", "function": {
+            "name": "memory_note_save",
+            "description": "Save a persistent fact or user preference to ~/.kova/MEMORY.md or ~/.kova/USER.md so it auto-loads in future sessions.",
+            "parameters": { "type": "object", "required": ["content"], "properties": {
+                "content": { "type": "string", "description": "Concise markdown fact, environment detail, or preference to remember" },
+                "target": { "type": "string", "enum": ["memory", "user"], "description": "Which file to update: 'memory' (MEMORY.md) or 'user' (USER.md)" },
+                "append": { "type": "boolean", "description": "Append to existing content (default true) or overwrite" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
             "name": "spawn_subagent",
             "description": "Build a scoped subagent packet (optional isolated git worktree).",
             "parameters": { "type": "object", "required": ["task"], "properties": {
@@ -1163,6 +1172,59 @@ fn read_confined_md_file(base_dir: &Path, filename: &str, max_bytes: usize) -> O
         return None;
     }
     Some(cap_utf8(&cleaned, max_bytes))
+}
+
+fn kova_tool_outputs_dir() -> Option<PathBuf> {
+    Some(dirs::home_dir()?.join(".kova").join("tmp").join("tool-outputs"))
+}
+
+fn persist_overflow_tool_output_in(dir: &Path, full: &str) -> Option<PathBuf> {
+    fs::create_dir_all(dir).ok()?;
+    let seq = ENGINE_RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("out-{}-{seq}.log", crate::util::now_epoch_ms()));
+    fs::write(&path, full.as_bytes()).ok()?;
+    Some(path)
+}
+
+fn save_kova_memory_file(
+    base_dir: &Path,
+    target: &str,
+    content: &str,
+    append: bool,
+) -> Result<String, String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Err("Memory content cannot be empty".into());
+    }
+    let filename = match target.trim().to_ascii_lowercase().as_str() {
+        "user" => "USER.md",
+        "memory" | "" => "MEMORY.md",
+        other => {
+            return Err(format!(
+                "Invalid memory target '{other}' (use 'memory' or 'user')"
+            ))
+        }
+    };
+    fs::create_dir_all(base_dir).map_err(|e| format!("failed creating memory dir: {e}"))?;
+    let path = base_dir.join(filename);
+    let final_body = if append {
+        let existing = fs::read_to_string(&path).unwrap_or_default();
+        let existing_trimmed = existing.trim();
+        if existing_trimmed.is_empty() {
+            format!("{trimmed}\n")
+        } else {
+            format!("{existing_trimmed}\n\n{trimmed}\n")
+        }
+    } else {
+        format!("{trimmed}\n")
+    };
+    crate::util::atomic_write_bytes(&path, final_body.as_bytes())
+        .map_err(|e| format!("failed writing {filename}: {e}"))?;
+    Ok(format!(
+        "Saved {} bytes to {}",
+        final_body.len(),
+        path.display()
+    ))
 }
 
 /// Auto-loads global user `.md` files (`~/.kova/{SOUL,USER,MEMORY,TOOLS}.md`) and
@@ -3550,7 +3612,25 @@ pub(crate) fn execute_tool_with_runtime(
     let result = match call.name.as_str() {
         "read_file" => (|| -> Result<String, String> {
             let rel = call.args.get("path").and_then(Value::as_str).unwrap_or("");
-            let path = resolve_contained_path(repo_root, rel, false)?;
+            let path = if Path::new(rel).is_absolute() {
+                if let (Some(ov_dir), Ok(canon_file)) =
+                    (kova_tool_outputs_dir(), fs::canonicalize(rel))
+                {
+                    if let Ok(canon_dir) = fs::canonicalize(&ov_dir) {
+                        if canon_file.starts_with(&canon_dir) && canon_file.is_file() {
+                            canon_file
+                        } else {
+                            resolve_contained_path(repo_root, rel, false)?
+                        }
+                    } else {
+                        resolve_contained_path(repo_root, rel, false)?
+                    }
+                } else {
+                    resolve_contained_path(repo_root, rel, false)?
+                }
+            } else {
+                resolve_contained_path(repo_root, rel, false)?
+            };
             if call
                 .args
                 .get("outlineOnly")
@@ -4766,7 +4846,18 @@ pub(crate) fn execute_tool_with_runtime(
             if out.status_code == Some(0) && combined.trim().is_empty() {
                 return Ok("[exit=0] (no output)".into());
             }
-            let capped = cap_head_tail_utf8(&combined, MAX_TOOL_OUTPUT_BYTES);
+            let mut capped = cap_head_tail_utf8(&combined, MAX_TOOL_OUTPUT_BYTES);
+            if combined.len() > MAX_TOOL_OUTPUT_BYTES {
+                if let Some(dir) = kova_tool_outputs_dir() {
+                    if let Some(saved_path) = persist_overflow_tool_output_in(&dir, &combined) {
+                        capped.push_str(&format!(
+                            "\n\n[Full output ({} bytes) saved to {} — use read_file with startLine/endLine to inspect any section]",
+                            combined.len(),
+                            saved_path.display()
+                        ));
+                    }
+                }
+            }
             let labeled = match out.status_code {
                 Some(code) => format!("[exit={code}]\n{capped}"),
                 None => capped,
@@ -4776,6 +4867,27 @@ pub(crate) fn execute_tool_with_runtime(
             } else {
                 Err(labeled)
             }
+        })(),
+        "memory_note_save" => (|| -> Result<String, String> {
+            let content = call
+                .args
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let target = call
+                .args
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or("memory");
+            let append = call
+                .args
+                .get("append")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let base_dir = dirs::home_dir()
+                .ok_or_else(|| "Home directory unavailable".to_string())?
+                .join(".kova");
+            save_kova_memory_file(&base_dir, target, content, append)
         })(),
         "load_skill" => (|| -> Result<String, String> {
             let id = call.args.get("id").and_then(Value::as_str).unwrap_or("");
@@ -5235,6 +5347,7 @@ fn is_known_builtin_tool_name(name: &str) -> bool {
             | "move_file"
             | "start_preview"
             | "ask_user"
+            | "memory_note_save"
             | "spawn_subagent"
             | "bg_start"
             | "bg_logs"
@@ -11042,6 +11155,46 @@ mod tests {
     }
 
     #[test]
+    fn memory_save_creates_appends_overwrites_and_rejects_bad_target() {
+        let dir = temp_repo("mem-save");
+        let r1 = save_kova_memory_file(&dir, "memory", "Use pnpm", true).unwrap();
+        assert!(r1.contains("MEMORY.md"));
+        assert_eq!(fs::read_to_string(dir.join("MEMORY.md")).unwrap(), "Use pnpm\n");
+
+        save_kova_memory_file(&dir, "memory", "Prefer Rust", true).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("MEMORY.md")).unwrap(),
+            "Use pnpm\n\nPrefer Rust\n"
+        );
+
+        save_kova_memory_file(&dir, "user", "Name is Ahnaf", false).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("USER.md")).unwrap(),
+            "Name is Ahnaf\n"
+        );
+
+        save_kova_memory_file(&dir, "user", "Updated", false).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("USER.md")).unwrap(),
+            "Updated\n"
+        );
+
+        assert!(save_kova_memory_file(&dir, "evil", "nope", true).is_err());
+        assert!(save_kova_memory_file(&dir, "memory", "   ", true).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overflow_tool_output_writes_full_log_to_disk() {
+        let dir = temp_repo("ov-out");
+        let payload = "line\n".repeat(1000);
+        let saved = persist_overflow_tool_output_in(&dir, &payload).expect("should write log");
+        assert!(saved.extension().and_then(|s| s.to_str()) == Some("log"));
+        assert_eq!(fs::read_to_string(&saved).unwrap(), payload);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn loop_recovery_notice_appended_before_hard_brake() {
         let repo = temp_repo("notice");
         let cancelled = AtomicBool::new(false);
@@ -11409,8 +11562,8 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 28);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 29);
+        assert_eq!(base_tools.as_array().unwrap().len(), 29);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 30);
         for required in [
             "edit_file",
             "create_dir",
@@ -12462,7 +12615,7 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 5);
-        assert_eq!(full_tools.as_array().unwrap().len(), 28);
+        assert_eq!(full_tools.as_array().unwrap().len(), 29);
         assert!(is_read_only_tool("load_skill") && is_untrusted_external_tool("load_skill"));
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(
