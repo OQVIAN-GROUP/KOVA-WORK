@@ -7,6 +7,7 @@ export type NotificationSeverity = 'info' | 'warn' | 'critical';
 export type SettingsSectionId =
   | 'general'
   | 'appearance'
+  | 'updates'
   | 'capabilities'
   | 'workspaces'
   | 'notifications'
@@ -134,6 +135,15 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     icon: 'laptop',
     resettable: true,
     keywords: ['theme', 'dark', 'light', 'system', 'motion', 'reduced', 'thread', 'history', 'sidebar', 'collapse'],
+  },
+  {
+    id: 'updates',
+    group: 'app',
+    label: 'Updates',
+    description: 'Check for app updates, view release notes, and install new versions',
+    icon: 'download',
+    resettable: false,
+    keywords: ['update', 'upgrade', 'version', 'release', 'install', 'restart', 'auto-updater', 'check'],
   },
   {
     id: 'capabilities',
