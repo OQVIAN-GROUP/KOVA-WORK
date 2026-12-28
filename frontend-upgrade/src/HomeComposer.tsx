@@ -24,8 +24,9 @@ import { PREVIEW_PROVIDERS, catalogStatusSummary, type ModelCatalogResult } from
 import { PROVIDERS_CHANGED_EVENT } from './connectProviderLogic';
 import { DEFAULT_LAST_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
 import { TRUSTED_REPOS_CHANGED_EVENT, loadLastFolder, pickAndTrustFolder } from './pickFolder';
-import { getRepoOverview, type RepoOverviewSummary } from './engineRuntimeIpc';
+import { getRepoOverview, getWorktreeHealth, type RepoOverviewSummary, type WorktreeHealth } from './engineRuntimeIpc';
 import { parseRepoOverview, repoOverviewChips } from './enginePanelLogic';
+import { formatBranchPill, parseWorktreeHealth } from './branchPill';
 import type { CapabilitiesState } from './capabilities';
 import type { WorkbenchTab } from './workbenchLogic';
 import './kova-prompt.css';
@@ -355,6 +356,7 @@ export default function HomeComposer({
   const [folderTrusted, setFolderTrusted] = useState(true);
   const [repoOverview, setRepoOverview] = useState<RepoOverviewSummary | null>(null);
   const [repoOverviewError, setRepoOverviewError] = useState('');
+  const [worktreeHealth, setWorktreeHealth] = useState<WorktreeHealth | null>(null);
   const [pickingFolder, setPickingFolder] = useState(false);
   const permRef = useRef<HTMLDivElement>(null);
 
@@ -596,6 +598,34 @@ export default function HomeComposer({
   }, [available, activeFolder, folderTrusted]);
 
   const overviewChips = useMemo(() => repoOverviewChips(repoOverview), [repoOverview]);
+  const branchPill = useMemo(() => formatBranchPill(worktreeHealth), [worktreeHealth]);
+
+  useEffect(() => {
+    const clean = activeFolder.trim();
+    if (!available || !clean || !folderTrusted) {
+      setWorktreeHealth(null);
+      return;
+    }
+    let alive = true;
+    const refresh = () => {
+      void getWorktreeHealth(clean).then(
+        raw => {
+          if (alive) setWorktreeHealth(parseWorktreeHealth(raw));
+        },
+        () => {
+          if (alive) setWorktreeHealth(null);
+        },
+      );
+    };
+    refresh();
+    window.addEventListener('focus', refresh);
+    window.addEventListener(TRUSTED_REPOS_CHANGED_EVENT, refresh);
+    return () => {
+      alive = false;
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, refresh);
+    };
+  }, [available, activeFolder, folderTrusted, externalBusy]);
 
   const visibleCommands = useMemo(
     () => promptCommands.filter(c => !(capabilities && !capabilities.kits && c.name === '/kits')),
@@ -962,6 +992,32 @@ export default function HomeComposer({
     </button>
   );
 
+  const canOpenChanges = Boolean(onOpenWorkbench) && (capabilities?.gitReview ?? true);
+  const branchControl = branchPill && (
+    canOpenChanges ? (
+      <button
+        type="button"
+        className={`kova-branch-pill${branchPill.clean ? '' : ' kova-branch-pill--dirty'}`}
+        title={`${branchPill.detail} — open Git Changes`}
+        aria-label={`${branchPill.ariaLabel}. Open Git Changes`}
+        onClick={() => onOpenWorkbench?.('changes')}
+      >
+        <span className="kova-branch-dot" aria-hidden="true" />
+        <span className="kova-branch-name">{branchPill.label}</span>
+      </button>
+    ) : (
+      <span
+        className={`kova-branch-pill kova-branch-pill--static${branchPill.clean ? '' : ' kova-branch-pill--dirty'}`}
+        title={branchPill.detail}
+        aria-label={branchPill.ariaLabel}
+        role="status"
+      >
+        <span className="kova-branch-dot" aria-hidden="true" />
+        <span className="kova-branch-name">{branchPill.label}</span>
+      </span>
+    )
+  );
+
   const composerMeta = (
     <div className="kova-composer-meta">
       <div className="kova-composer-meta-left">
@@ -973,6 +1029,7 @@ export default function HomeComposer({
           <span>{available ? 'Local' : 'Preview'}</span>
         </span>}
         {!folderAbove && folderControl}
+        {branchControl}
       </div>
       {sessionUsage && sessionUsage.used > 0 && (() => {
         const meter = formatContextMeter(sessionUsage.used, sessionUsage.max);
