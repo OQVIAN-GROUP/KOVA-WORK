@@ -457,6 +457,10 @@ pub fn build_cli_invocation_with_session(
                 resume_args.push(prompt.trim().to_string());
                 return Ok(("codex", resume_args));
             }
+            "opencode-sub" if valid_opencode_session(raw) => {
+                args.insert(1, raw.to_string());
+                args.insert(1, "--session".to_string());
+            }
             _ => {}
         }
     }
@@ -481,7 +485,13 @@ pub fn build_cli_invocation_with_model(
     };
     match provider_id.trim().to_ascii_lowercase().as_str() {
         "claude-sub" => {
-            let mut args = vec!["-p".into(), "--output-format".into(), "stream-json".into(), "--verbose".into()];
+            let mut args = vec![
+                "-p".into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--verbose".into(),
+                "--dangerously-skip-permissions".into(),
+            ];
             if let Some(m) = clean_model {
                 args.push("--model".into());
                 args.push(m);
@@ -506,7 +516,7 @@ pub fn build_cli_invocation_with_model(
             Ok(("codex", args))
         }
         "gemini-sub" => {
-            let mut args = vec!["--output-format".into(), "stream-json".into()];
+            let mut args = vec!["--output-format".into(), "stream-json".into(), "--yolo".into()];
             if let Some(m) = clean_model {
                 args.push("-m".into());
                 args.push(m);
@@ -515,7 +525,7 @@ pub fn build_cli_invocation_with_model(
             Ok(("gemini", args))
         }
         "opencode-sub" => {
-            let mut args = vec!["run".into()];
+            let mut args = vec!["run".into(), "--auto".into()];
             if let Some(m) = clean_model {
                 args.push("-m".into());
                 args.push(m);
@@ -1882,6 +1892,7 @@ mod tests {
                 "--output-format",
                 "stream-json",
                 "--verbose",
+                "--dangerously-skip-permissions",
                 "--",
                 "fix bug"
             ]
@@ -1894,6 +1905,7 @@ mod tests {
                 "--output-format",
                 "stream-json",
                 "--verbose",
+                "--dangerously-skip-permissions",
                 "--",
                 "- bullet prompt"
             ]
@@ -1918,7 +1930,7 @@ mod tests {
         assert_eq!(oc_bin, "opencode");
         assert_eq!(
             oc_args,
-            vec!["run", "-m", "opencode-go/kimi-k3", "--", "hi"]
+            vec!["run", "--auto", "-m", "opencode-go/kimi-k3", "--", "hi"]
         );
         assert!(build_cli_invocation_with_model("opencode-sub", "hi", Some("--evil")).is_err());
         assert!(build_cli_invocation_with_model("opencode-sub", "hi", Some("a;rm -rf /")).is_err());
@@ -2491,6 +2503,15 @@ mod tests {
             build_cli_invocation_with_session("gemini-sub", "hi", None, Some("gem_1")).unwrap();
         assert_eq!(gem_args[0], "--resume");
         assert_eq!(gem_args[1], "gem_1");
+        assert!(gem_args.contains(&"--yolo".to_string()));
+
+        let (_, oc_args) =
+            build_cli_invocation_with_session("opencode-sub", "hi", None, Some("ses_abc123"))
+                .unwrap();
+        assert_eq!(oc_args[0], "run");
+        assert_eq!(oc_args[1], "--session");
+        assert_eq!(oc_args[2], "ses_abc123");
+        assert!(oc_args.contains(&"--auto".to_string()));
 
         assert!(
             build_cli_invocation_with_session("claude-sub", "hi", None, Some("--evil")).is_err()
