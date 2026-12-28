@@ -3,6 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { LoadingSkeleton } from '../../UiStates';
 import ConnectProviderModal from '../../components/ConnectProviderModal';
 import { PROVIDERS_CHANGED_EVENT } from '../../connectProviderLogic';
+import { capabilityChips, fetchProviderCapabilities, type ProviderCapabilities } from '../../providersCapabilities';
 import {
   PREVIEW_PROVIDERS,
   groupProviders,
@@ -24,6 +25,7 @@ interface ProviderProbeResult {
 export default function SettingsProvidersPanel() {
   const available = isTauri();
   const [providers, setProviders] = useState<ProviderStatus[]>(available ? [] : PREVIEW_PROVIDERS);
+  const [capabilities, setCapabilities] = useState<Record<string, ProviderCapabilities>>({});
   const [loading, setLoading] = useState(available);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -62,6 +64,9 @@ const [modelsNotice, setModelsNotice] = useState('');
   useEffect(() => {
     if (available) void loadProviders();
   }, [available, loadProviders]);
+  useEffect(() => {
+    void fetchProviderCapabilities().then(setCapabilities);
+  }, []);
 
   function replaceProvider(updated: ProviderStatus) {
     setProviders((prev) => {
@@ -242,6 +247,11 @@ const [modelsNotice, setModelsNotice] = useState('');
                     <span className="sp-row-title">{item.label}</span>
                     <span className={tagClass}>{tagLabel}</span>
                     <span className="sp-status-tag sp-status-tag--off">{methodBadgeLabel(item.authMethod)}</span>
+                    <span className="sp-control-inline-cap-chips">
+                      {capabilities[item.id.toLowerCase()] ? capabilityChips(capabilities[item.id.toLowerCase()]).map((chip: string) => (
+                        <span key={chip} className="sp-cap-chip">{chip}</span>
+                      )) : null}
+                    </span>
                   </div>
                   <p className="sp-row-desc">
                     {probe ? probe.text : item.statusSummary}
