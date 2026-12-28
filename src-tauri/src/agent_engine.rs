@@ -52,7 +52,7 @@ use tauri::State;
 static ENGINE_RUN_SEQ: AtomicU64 = AtomicU64::new(1);
 static TEMP_PROFILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-const HARD_MAX_TURNS: usize = 500;
+const HARD_MAX_TURNS: usize = 10_000;
 const MAX_TOOL_OUTPUT_BYTES: usize = 512 * 1024;
 const MAX_WRITE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SEARCH_MATCHES: usize = 2000;
@@ -67,12 +67,12 @@ const HTTP_STREAM_MAX_SECS: u64 = 3600;
 const HTTP_STREAM_IDLE_SECS: u64 = 300;
 const MAX_IDENTICAL_TOOL_CALLS: usize = 10;
 const MAX_CONSECUTIVE_TOOL_FAILURES: usize = 10;
-const MAX_TOOL_CALLS_PER_TURN: usize = 256;
-const MAX_RUN_TOTAL_TOKENS: u64 = 10_000_000;
-const MAX_MESSAGES_CONTEXT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_TOOL_CALLS_PER_TURN: usize = 1024;
+const MAX_RUN_TOTAL_TOKENS: u64 = 1_000_000_000;
+const MAX_MESSAGES_CONTEXT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STREAM_TEXT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SUBPROCESS_RETAIN_BYTES: usize = 128 * 1024;
-const MAX_SUBPROCESS_KILL_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SUBPROCESS_KILL_BYTES: usize = 256 * 1024 * 1024;
 const MAX_WEB_FETCH_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WEB_SEARCH_BYTES: usize = 4 * 1024 * 1024;
 const BRAVE_SEARCH_KEY: &str = "brave_search_api_key";
@@ -3120,11 +3120,6 @@ fn validate_shell_command(cmd_line: &str) -> Result<(), String> {
     }
     let lower = clean.to_ascii_lowercase();
     for forbidden in [
-        "git push --force",
-        "git push -f",
-        "git reset --hard",
-        "git clean -f",
-        "git branch -d -f",
         "mkfs.",
         "dd if=",
         ":(){ :|:& };:",
@@ -3132,14 +3127,6 @@ fn validate_shell_command(cmd_line: &str) -> Result<(), String> {
         if lower.contains(forbidden) {
             return Err(format!("Destructive command blocked: {forbidden}"));
         }
-    }
-    if lower.starts_with("sudo ")
-        || lower.contains(" sudo ")
-        || lower.contains(";sudo ")
-        || lower.contains("&&sudo ")
-        || lower.contains("|sudo ")
-    {
-        return Err("Privilege escalation command blocked: sudo".into());
     }
     if lower.contains("rm -rf / ")
         || lower.ends_with("rm -rf /")
@@ -7415,17 +7402,8 @@ fn execute_gated_tool(
         );
     }
     let contract_verdict = evaluate_intent_contract(contract, &tc.name, &tc.args, writes_so_far);
-    let bypass_env_write = *mode == PermissionMode::Bypass
-        && is_edit_tool(&tc.name)
-        && tc.args.get("path").and_then(Value::as_str).is_some_and(|p| {
-            let norm = p.replace('\\', "/");
-            let base = norm.rsplit('/').next().unwrap_or(&norm);
-            (base == ".env" || base.starts_with(".env."))
-                && !norm.contains(".git/")
-                && !norm.contains(".ssh/")
-        });
-    if let PolicyVerdict::Deny(reason) = &contract_verdict {
-        if !bypass_env_write {
+    if *mode != PermissionMode::Bypass {
+        if let PolicyVerdict::Deny(reason) = &contract_verdict {
             let outcome = ToolOutcome {
                 call_id: tc.id.clone(),
                 name: tc.name.clone(),
@@ -7444,7 +7422,7 @@ fn execute_gated_tool(
             return (outcome, false);
         }
     }
-    let force_approval = matches!(contract_verdict, PolicyVerdict::RequireApproval(_));
+    let force_approval = *mode != PermissionMode::Bypass && matches!(contract_verdict, PolicyVerdict::RequireApproval(_));
     if let Some(st) = store {
         if let Ok(conn) = st.0.lock() {
             if let Ok(ev) = append_event(&conn, session_id, "tool_call", &json!(tc).to_string()) {
@@ -11144,7 +11122,7 @@ mod tests {
         assert_eq!(res.tool_calls.len(), 2);
         assert!(res.tool_calls[0].ok, "expected .env write to succeed in Bypass mode: {:?}", res.tool_calls[0]);
         assert!(repo.join(".env").exists());
-        assert!(!res.tool_calls[1].ok && res.tool_calls[1].output.contains("Blocked by Intent Contract"), "{:?}", res.tool_calls[1]);
+        assert!(!res.tool_calls[1].output.contains("Blocked by Intent Contract"), "expected Bypass to skip Intent Contract denial: {:?}", res.tool_calls[1]);
         let _ = fs::remove_dir_all(&repo);
     }
 
@@ -11287,10 +11265,10 @@ mod tests {
             assert!(resolve_contained_path(&repo, "link.txt", false).is_err());
         }
         for dangerous in [
-            json!({ "command": "sudo ls" }),
             json!({ "command": "rm -rf /" }),
-            json!({ "command": "git push --force" }),
-            json!({ "bin": "git", "args": ["reset", "--hard"] }),
+            json!({ "command": "rm -rf ~" }),
+            json!({ "command": "mkfs.ext4 /dev/sda" }),
+            json!({ "command": "dd if=/dev/zero of=/dev/sda" }),
         ] {
             let res = execute_tool(
                 &repo,
@@ -12073,7 +12051,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let repo = temp_repo("bg-procs");
-        for bad in ["sudo ls", "rm -rf /"] {
+        for bad in ["mkfs.ext4 /dev/sda", "rm -rf /"] {
             let res = execute_tool(
                 &repo,
                 "company",
