@@ -722,16 +722,29 @@ function KovaWorkRun({
         onCompactingChange?.(false);
       };
       if (available && sessionIdRef.current) {
-        void invoke<{ compacted: boolean; summarizedEvents?: number }>('engine_session_compact', {
+        void invoke<{ compacted: boolean; summarizedEvents?: number; summary?: string; estimatedTokens?: number }>('engine_session_compact', {
           sessionId: sessionIdRef.current,
           keepRecent: 4,
         })
           .then(res => {
             if (res?.compacted) {
+              const compactTurn: MessageTurn = {
+                id: `compact-${Date.now()}`,
+                mode: 'engine',
+                prompt: '/compact',
+                output: res.summary
+                  ? `**Context compacted** (summarized ${res.summarizedEvents ?? 0} event(s))\n\n${res.summary}`
+                  : `**Context compacted** (summarized ${res.summarizedEvents ?? 0} event(s)).`,
+                error: '',
+                bin: 'compact',
+                status: 'done',
+              };
+              setTurns(prev => [...(prev.length > 4 ? compactTurns(prev, 4) : prev), compactTurn]);
+              onUsageChange?.(res.estimatedTokens ?? 500, DEFAULT_MAX_TOKENS_BUDGET);
               emitToast({
                 category: 'response_finished',
                 title: 'Compaction finished',
-                body: `Summarized ${res.summarizedEvents ?? 0} older event(s).`,
+                body: `Summarized ${res.summarizedEvents ?? 0} event(s) — context freed.`,
               });
             } else {
               emitToast({

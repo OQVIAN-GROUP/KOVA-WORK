@@ -10848,10 +10848,15 @@ pub(crate) fn compact_engine_session_inner(
         })
         .collect();
     let keep_events = keep_recent.clamp(1, 12).saturating_mul(2);
-    if msgs.len() <= keep_events {
+    if msgs.is_empty() {
         return Ok(json!({ "compacted": false, "summarizedEvents": 0 }));
     }
-    let split_idx = msgs.len() - keep_events;
+    let split_idx = if msgs.len() > keep_events {
+        msgs.len() - keep_events
+    } else {
+        // Explicit /compact on a short high-token session compacts all prior messages.
+        msgs.len()
+    };
     let cutoff_seq = msgs[split_idx - 1].seq;
     let mut goal = String::new();
     let mut files_touched: Vec<String> = Vec::new();
@@ -10957,10 +10962,13 @@ pub(crate) fn compact_engine_session_inner(
         })
         .to_string(),
     )?;
+    let estimated_tokens = (summary.len() / 4).max(1) as u64;
     Ok(json!({
         "compacted": true,
         "summarizedEvents": split_idx,
         "afterSeq": cutoff_seq,
+        "summary": summary,
+        "estimatedTokens": estimated_tokens,
     }))
 }
 
