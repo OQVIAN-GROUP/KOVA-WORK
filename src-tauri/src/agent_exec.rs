@@ -144,6 +144,7 @@ struct RunBuffer {
     output: String,
     status: AgentRunStatus,
     usage: Option<AgentRunUsage>,
+    activity: Option<String>,
     done: bool,
     exit_code: Option<i32>,
     error: Option<String>,
@@ -315,6 +316,53 @@ fn subscription_event_usage(provider: &str, line: &str) -> Option<AgentRunUsage>
     })
 }
 
+fn subscription_event_activity(provider: &str, line: &str) -> Option<String> {
+    let event = serde_json::from_str::<Value>(line).ok()?;
+    let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+    let raw = match (provider, kind) {
+        ("codex-sub", "item.started") | ("codex-sub", "item.completed") => {
+            match event.pointer("/item/type").and_then(Value::as_str) {
+                Some("command_execution") => event
+                    .pointer("/item/command")
+                    .and_then(Value::as_str)
+                    .map(|c| format!("Running: {c}")),
+                Some("file_change") => event
+                    .pointer("/item/path")
+                    .and_then(Value::as_str)
+                    .map(|p| format!("Editing: {p}")),
+                _ => None,
+            }
+        }
+        ("claude-sub", "assistant") => event
+            .pointer("/message/content")
+            .and_then(Value::as_array)
+            .and_then(|parts| {
+                parts
+                    .iter()
+                    .find(|p| p.get("type").and_then(Value::as_str) == Some("tool_use"))
+                    .and_then(|p| p.get("name").and_then(Value::as_str))
+                    .map(|n| format!("Tool: {n}"))
+            }),
+        ("gemini-sub", "tool_use") => event
+            .get("tool_name")
+            .or_else(|| event.get("name"))
+            .and_then(Value::as_str)
+            .map(|n| format!("Tool: {n}")),
+        ("opencode-sub", "tool_use") | ("opencode-sub", "tool") => event
+            .pointer("/part/tool")
+            .or_else(|| event.pointer("/part/name"))
+            .and_then(Value::as_str)
+            .map(|n| format!("Tool: {n}")),
+        _ => None,
+    }?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.chars().take(160).collect())
+    }
+}
+
 fn subscription_event_session(provider: &str, line: &str) -> Option<String> {
     let event = serde_json::from_str::<Value>(line).ok()?;
     let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
@@ -383,6 +431,8 @@ pub struct AgentRunPoll {
     pub status: AgentRunStatus,
     pub text: String,
     pub usage: Option<AgentRunUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
     pub chunk: String,
     pub next_offset: usize,
     pub done: bool,
@@ -1014,6 +1064,7 @@ fn snapshot_from_buffer(run_id: &str, b: &RunBuffer, offset: Option<usize>) -> A
         status: b.status.clone(),
         text: b.output.clone(),
         usage: b.usage.clone(),
+        activity: b.activity.clone(),
         chunk,
         next_offset,
         done: b.done,
@@ -1121,6 +1172,7 @@ fn start_direct_api_run(
     let buf = Arc::new(Mutex::new(RunBuffer {
         cli_session: None,
         output: String::new(),
+        activity: None,
         status: AgentRunStatus::Running,
         usage: None,
         done: false,
@@ -1446,6 +1498,7 @@ fn start_cli_run(
     let buf = Arc::new(Mutex::new(RunBuffer {
         cli_session: None,
         output: String::new(),
+        activity: None,
         status: AgentRunStatus::Running,
         usage: None,
         done: false,
@@ -1499,6 +1552,9 @@ fn start_cli_run(
                         if let Some(session) = subscription_event_session(&cli_provider, &line) {
                             guard.cli_session = Some(session);
                         }
+                        if let Some(activity) = subscription_event_activity(&cli_provider, &line) {
+                            guard.activity = Some(activity);
+                        }
                     }
                 }
                 return;
@@ -1508,6 +1564,7 @@ fn start_cli_run(
                 for line in std::io::BufReader::new(so).lines().map_while(Result::ok) {
                     let (text, error, session) = opencode_event(&line);
                     let usage = opencode_event_usage(&line);
+                    let activity = subscription_event_activity("opencode-sub", &line);
                     if let Ok(mut guard) = b.lock() {
                         if let Some(text) = text {
                             append_capped(&mut guard, text.as_bytes());
@@ -1520,6 +1577,9 @@ fn start_cli_run(
                         }
                         if usage.is_some() {
                             guard.usage = usage;
+                        }
+                        if activity.is_some() {
+                            guard.activity = activity;
                         }
                     }
                 }
@@ -1959,6 +2019,43 @@ mod tests {
     }
 
     #[test]
+    fn subscription_event_activity_extracts_live_tool_progress() {
+        assert_eq!(
+            subscription_event_activity(
+                "codex-sub",
+                r#"{"type":"item.started","item":{"type":"command_execution","command":"npm install"}}"#
+            )
+            .as_deref(),
+            Some("Running: npm install")
+        );
+        assert_eq!(
+            subscription_event_activity(
+                "claude-sub",
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}"#
+            )
+            .as_deref(),
+            Some("Tool: Bash")
+        );
+        assert_eq!(
+            subscription_event_activity(
+                "gemini-sub",
+                r#"{"type":"tool_use","tool_name":"shell"}"#
+            )
+            .as_deref(),
+            Some("Tool: shell")
+        );
+        assert_eq!(
+            subscription_event_activity(
+                "opencode-sub",
+                r#"{"type":"tool_use","part":{"tool":"edit"}}"#
+            )
+            .as_deref(),
+            Some("Tool: edit")
+        );
+        assert!(subscription_event_activity("codex-sub", r#"{"type":"turn.completed"}"#).is_none());
+    }
+
+    #[test]
     fn opencode_event_usage_extracts_tokens() {
         let line = r#"{"type":"step_finish","part":{"cost":0.012,"tokens":{"input":1200,"output":340}}}"#;
         let usage = opencode_event_usage(line).expect("should parse usage");
@@ -2194,6 +2291,7 @@ mod tests {
         let mut empty_200 = RunBuffer {
             cli_session: None,
             output: String::new(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2210,6 +2308,7 @@ mod tests {
         let mut err_200 = RunBuffer {
             cli_session: None,
             output: "partial".into(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2231,6 +2330,7 @@ mod tests {
         let mut ok_200 = RunBuffer {
             cli_session: None,
             output: "hello".into(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2292,6 +2392,7 @@ mod tests {
         let mut partial = RunBuffer {
             cli_session: None,
             output: "partial reply".into(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2313,6 +2414,7 @@ mod tests {
         let mut buf = RunBuffer {
             cli_session: None,
             output: String::new(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2346,6 +2448,7 @@ mod tests {
         let mut timed_out = RunBuffer {
             cli_session: None,
             output: String::new(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2368,6 +2471,7 @@ mod tests {
         let mut failed = RunBuffer {
             cli_session: None,
             output: String::new(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2393,6 +2497,7 @@ mod tests {
         let buf = Arc::new(Mutex::new(RunBuffer {
             cli_session: None,
             output: "partial".into(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2433,6 +2538,7 @@ mod tests {
         let mut ok_buf = RunBuffer {
             cli_session: None,
             output: "Done.".into(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2446,6 +2552,7 @@ mod tests {
         let mut fallback_buf = RunBuffer {
             cli_session: None,
             output: String::new(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2459,6 +2566,7 @@ mod tests {
         let mut fail_buf = RunBuffer {
             cli_session: None,
             output: String::new(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2475,6 +2583,7 @@ mod tests {
         let mut buf = RunBuffer {
             cli_session: None,
             output: String::new(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,

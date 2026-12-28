@@ -2161,6 +2161,81 @@ fn providers_fetch_catalog_blocking(
     })
 }
 
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalDiscoveredModel {
+    pub provider_id: String,
+    pub id: String,
+    pub label: String,
+    pub base_url: String,
+}
+
+pub(crate) fn parse_ollama_tags_json(body: &str) -> Vec<LocalDiscoveredModel> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let Some(models) = v.get("models").and_then(|m| m.as_array()) else {
+        return Vec::new();
+    };
+    models
+        .iter()
+        .filter_map(|m| m.get("name").and_then(|n| n.as_str()))
+        .map(|name| LocalDiscoveredModel {
+            provider_id: "ollama-local".into(),
+            id: name.to_string(),
+            label: format!("{name} (Ollama)"),
+            base_url: "http://127.0.0.1:11434".into(),
+        })
+        .collect()
+}
+
+pub(crate) fn parse_lmstudio_models_json(body: &str) -> Vec<LocalDiscoveredModel> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return Vec::new();
+    };
+    let Some(data) = v.get("data").and_then(|d| d.as_array()) else {
+        return Vec::new();
+    };
+    data.iter()
+        .filter_map(|m| m.get("id").and_then(|id| id.as_str()))
+        .map(|id| LocalDiscoveredModel {
+            provider_id: "lmstudio-local".into(),
+            id: id.to_string(),
+            label: format!("{id} (LM Studio)"),
+            base_url: "http://127.0.0.1:1234/v1".into(),
+        })
+        .collect()
+}
+
+#[tauri::command]
+pub async fn providers_discover_local() -> Result<Vec<LocalDiscoveredModel>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut found = Vec::new();
+        let client = reqwest::blocking::Client::builder()
+            .connect_timeout(std::time::Duration::from_millis(1500))
+            .timeout(std::time::Duration::from_millis(1500))
+            .build()
+            .map_err(|e| format!("http client error: {e}"))?;
+        if let Ok(resp) = client.get("http://127.0.0.1:11434/api/tags").send() {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.text() {
+                    found.extend(parse_ollama_tags_json(&body));
+                }
+            }
+        }
+        if let Ok(resp) = client.get("http://127.0.0.1:1234/v1/models").send() {
+            if resp.status().is_success() {
+                if let Ok(body) = resp.text() {
+                    found.extend(parse_lmstudio_models_json(&body));
+                }
+            }
+        }
+        Ok(found)
+    })
+    .await
+    .map_err(|e| format!("local discovery task failed: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2811,5 +2886,23 @@ mod tests {
             .lock()
             .unwrap()
             .contains_key("kova-nonexistent-cli-test"));
+    }
+
+    #[test]
+    fn parse_ollama_and_lmstudio_local_discovery_json() {
+        let ollama = r#"{"models":[{"name":"qwen2.5-coder:7b"},{"name":"llama3.2:3b"}]}"#;
+        let parsed_o = parse_ollama_tags_json(ollama);
+        assert_eq!(parsed_o.len(), 2);
+        assert_eq!(parsed_o[0].provider_id, "ollama-local");
+        assert_eq!(parsed_o[0].id, "qwen2.5-coder:7b");
+
+        let lm = r#"{"data":[{"id":"deepseek-coder-v2-lite"}]}"#;
+        let parsed_l = parse_lmstudio_models_json(lm);
+        assert_eq!(parsed_l.len(), 1);
+        assert_eq!(parsed_l[0].provider_id, "lmstudio-local");
+        assert_eq!(parsed_l[0].id, "deepseek-coder-v2-lite");
+
+        assert!(parse_ollama_tags_json("not json").is_empty());
+        assert!(parse_lmstudio_models_json("{}").is_empty());
     }
 }
