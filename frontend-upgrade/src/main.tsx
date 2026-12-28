@@ -604,25 +604,25 @@ function App() {
           }
         }
       }
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === 'o' && e.shiftKey && !e.isComposing) {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'o' && e.shiftKey && !e.isComposing) {
         // Ctrl/Cmd+Shift+O new chat
         e.preventDefault();
         if (!e.repeat) newThread();
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === 'n' && !e.isComposing) {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'n' && !e.isComposing) {
         // Ctrl/Cmd+N new chat
         e.preventDefault();
         if (!e.repeat) newThread();
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && ((e.key === 'b') || (e.key === 's' && e.shiftKey)) && !e.isComposing) {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && ((e.key.toLowerCase() === 'b' && !e.shiftKey) || (e.key.toLowerCase() === 's' && e.shiftKey)) && !e.isComposing) {
         // Ctrl/Cmd+B / Ctrl/Cmd+Shift+S toggle sidebar
         e.preventDefault();
         if (!e.repeat) setLibraryHidden(!sidebarHidden);
         return;
       }
-      if ((e.shiftKey || e.metaKey || e.ctrlKey) && e.key === 'Escape' && !e.altKey) {
+      if (e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === 'Escape') {
         // Shift+Esc focuses the prompt box
         e.preventDefault();
         const prompt = document.querySelector<HTMLElement>('.prompt-bar__input');
@@ -633,7 +633,7 @@ function App() {
         setMenu(null);
         menuTriggerRef.current?.focus();
       }
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === 'c' && e.shiftKey && !e.isComposing) {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'c' && e.shiftKey && !e.isComposing) {
         // Ctrl/Cmd+Shift+C copy last assistant response
         e.preventDefault();
         const lastMsg = document.querySelector<HTMLElement>('.kova-msg-ai');

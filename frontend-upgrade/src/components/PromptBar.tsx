@@ -890,7 +890,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
         const before = draft?.slice(0, start) ?? '';
         const after = draft?.slice(end) ?? '';
         setDraft(`${before}  ${after}`);
-        if (inputRef.current) inputRef.current.setSelectionRange(start + 2, start + 2);
+        requestAnimationFrame(() => inputRef.current?.setSelectionRange(start + 2, start + 2));
         return;
       }
     }
