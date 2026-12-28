@@ -33,5 +33,6 @@ export default function TaskAgentEntry({ workspace, workspaceId, task, onOpenAge
     <button type="submit" disabled={!draft.trim()} aria-label={preview ? 'Open demo draft in AI Team' : 'Open draft in agent session history'}>
       <Icon name="send" size={19} />
     </button>
+    <p className="astra-task-agent-note">Draft only — the note is placed in the agent's session history. No run is started.</p>
   </form>;
 }
