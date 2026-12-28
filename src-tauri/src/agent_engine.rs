@@ -417,11 +417,7 @@ fn file_change(path: &str, before: &str, after: &str) -> Option<FileChange> {
         .chain(added.iter().map(|line| format!("+{line}")))
         .collect::<Vec<_>>()
         .join("\n");
-    let diff = if looks_like_raw_secret(&diff) {
-        "[redacted]".into()
-    } else {
-        cap_utf8(&diff, 128_000)
-    };
+    let diff = cap_utf8(&crate::secrets::scrub_credential_patterns(&diff), 128_000);
     Some(FileChange {
         path: path.into(),
         added: added.len(),
