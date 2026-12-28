@@ -234,6 +234,50 @@ test('a run paused at a limit stays paused after reopening the chat', () => {
   assert.deepEqual(saved.toolCalls, turn.toolCalls);
 });
 
+test('session turns persist prompt-cache usage, duration, and tokensPerSec (#371)', () => {
+  const ls = createMemoryStorage();
+  globalThis.localStorage = ls;
+  saveSessionTurns('company', 'chat-metrics', 'eng-metrics', [{
+    id: 't-metrics',
+    mode: 'engine',
+    prompt: 'Measure cache savings',
+    output: 'Done',
+    error: '',
+    bin: 'openrouter',
+    durationMs: 10_000,
+    tokensPerSec: 48.2,
+    usage: {
+      inputTokens: 900,
+      outputTokens: 482,
+      totalTokens: 1382,
+      cacheReadTokens: 2100,
+      cacheCreationTokens: 320,
+    },
+    status: 'done',
+  }]);
+
+  const loaded = loadSessionTurns('company', 'chat-metrics').turns[0];
+  assert.equal(loaded.durationMs, 10_000);
+  assert.equal(loaded.tokensPerSec, 48.2);
+  assert.deepEqual(loaded.usage, {
+    inputTokens: 900,
+    outputTokens: 482,
+    totalTokens: 1382,
+    cacheReadTokens: 2100,
+    cacheCreationTokens: 320,
+  });
+
+  const raw = JSON.parse(ls.getItem('kova-session-turns:company:chat-metrics'));
+  raw.turns[0].usage.cacheReadTokens = -5;
+  raw.turns[0].usage.cacheCreationTokens = 'bad';
+  raw.turns[0].tokensPerSec = -1;
+  ls.setItem('kova-session-turns:company:chat-metrics', JSON.stringify(raw));
+  const sanitized = loadSessionTurns('company', 'chat-metrics').turns[0];
+  assert.equal('cacheReadTokens' in sanitized.usage, false);
+  assert.equal('cacheCreationTokens' in sanitized.usage, false);
+  assert.equal(sanitized.tokensPerSec, undefined);
+});
+
 test('resolveEngineSessionId prefers saved engine id, then hint, then latest turn session id', () => {
   const ls = createMemoryStorage();
   globalThis.localStorage = ls;

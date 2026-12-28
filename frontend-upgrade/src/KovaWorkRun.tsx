@@ -21,6 +21,7 @@ import { compactTurns, loadSessionTurns, saveSessionTurns } from './sessionTurns
 import kovaLogo from './assets/kova-logo.png';
 import { Icon } from './screens/work-icons';
 import { approvalShortcut, compactRunDuration, completedAt, isPlainRunShortcut, runClock, toolActivityLabel } from './runTranscript';
+import { buildRunFooterMetrics, type RunFooterMetrics } from './runMetrics';
 import './kits.css';
 
 type RunHandle = { runId: string; providerId: string; bin: string; repoCwd: string };
@@ -61,6 +62,8 @@ type EnginePoll = {
   permissionMode: PermissionMode;
   fallbackFrom?: string | null;
   maxTokensBudget?: number;
+  durationMs?: number | null;
+  tokensPerSec?: number | null;
   lastEventSeq?: number | null;
   error: string | null;
   done: boolean;
@@ -77,24 +80,6 @@ type ActiveRun = { runId: string; turnId: string; mode: 'cli' | 'engine' };
 const STREAM_SAVE_THROTTLE_MS = 1000;
 const POLL_INTERVAL_MS = runPollDelay(0);
 const DEFAULT_MAX_TOKENS_BUDGET = 250_000;
-
-function formatTokenCount(count: number): string {
-  if (!Number.isFinite(count) || count <= 0) return '0';
-  if (count < 1000) return `${Math.round(count)}`;
-  if (count < 100_000) return `${(count / 1000).toFixed(1).replace(/\.0$/, '')}k`;
-  return `${Math.round(count / 1000)}k`;
-}
-
-function formatTokensPerSecond(turn: MessageTurn): string | null {
-  if (!turn.usage) return null;
-  const tok = turn.usage.outputTokens > 0 ? turn.usage.outputTokens : turn.usage.totalTokens;
-  if (!Number.isFinite(tok) || tok <= 0) return null;
-  const elapsedMs = turn.durationMs ?? (turn.startedAt ? Date.now() - turn.startedAt : 0);
-  if (!Number.isFinite(elapsedMs) || elapsedMs < 50) return null;
-  const rate = tok / (elapsedMs / 1000);
-  if (!Number.isFinite(rate) || rate <= 0) return null;
-  return `${rate >= 100 ? Math.round(rate) : rate.toFixed(1)} t/s`;
-}
 
 type MessageTurn = {
   id: string;
@@ -116,6 +101,7 @@ type MessageTurn = {
   chainStatus?: 'ok' | 'broken' | 'error';
   startedAt?: number;
   durationMs?: number;
+  tokensPerSec?: number;
   status: 'running' | 'done' | 'limited' | 'error';
 };
 
@@ -235,6 +221,23 @@ function MessageActions({
       </button>
       {meta}
     </div>
+  );
+}
+
+function RunFooterBadge({ metrics }: { metrics: RunFooterMetrics }) {
+  if (!metrics.badgeText && !metrics.fallbackFrom) return null;
+  return (
+    <span
+      className="kova-run-tps kova-run-metrics"
+      title={metrics.tooltip || undefined}
+      aria-label={metrics.ariaLabel || undefined}
+    >
+      {metrics.tpsLabel && <span className="kova-run-metric kova-run-metric--speed">{metrics.tpsLabel}</span>}
+      {metrics.tpsLabel && metrics.cachedLabel && <span className="kova-run-metric-sep" aria-hidden="true">·</span>}
+      {metrics.cachedLabel && <span className="kova-run-metric kova-run-metric--cached">{metrics.cachedLabel}</span>}
+      {metrics.fallbackFrom && (metrics.tpsLabel || metrics.cachedLabel) && <span className="kova-run-metric-sep" aria-hidden="true">·</span>}
+      {metrics.fallbackFrom && <span className="kova-run-metric">switched from {metrics.fallbackFrom}</span>}
+    </span>
   );
 }
 
@@ -964,9 +967,16 @@ export default function KovaWorkRun({
               endSeq: typeof res.lastEventSeq === 'number' && Number.isFinite(res.lastEventSeq) && res.lastEventSeq >= 0
                 ? Math.floor(res.lastEventSeq)
                 : t.endSeq,
-              durationMs: res.done && t.startedAt
-                ? Math.max(1, Date.now() - t.startedAt)
+              durationMs: res.done
+                ? (typeof res.durationMs === 'number' && Number.isFinite(res.durationMs) && res.durationMs > 0
+                  ? Math.round(res.durationMs)
+                  : t.startedAt
+                    ? Math.max(1, Date.now() - t.startedAt)
+                    : t.durationMs)
                 : t.durationMs,
+              tokensPerSec: typeof res.tokensPerSec === 'number' && Number.isFinite(res.tokensPerSec) && res.tokensPerSec > 0
+                ? res.tokensPerSec
+                : t.tokensPerSec,
               status: res.done ? (res.status === 'completed' ? 'done' : res.status === 'limited' ? 'limited' : 'error') : 'running',
               error: res.error ?? (res.status === 'cancelled' ? 'Cancelled' : ''),
             }
@@ -1912,27 +1922,14 @@ export default function KovaWorkRun({
                           </div>
                         )}
                         {parsed.body && (() => {
-                          const tps = formatTokensPerSecond(turn);
-                          const cachedTok = turn.usage?.cacheReadTokens ?? 0;
-                          const tokTotal = turn.usage && turn.usage.totalTokens > 0
-                            ? `${formatTokenCount(turn.usage.totalTokens)} tok${cachedTok > 0 ? ` · ${formatTokenCount(cachedTok)} cached` : ''}`
-                            : null;
-                          const budget = turn.maxTokensBudget ?? DEFAULT_MAX_TOKENS_BUDGET;
-                          const tipParts: string[] = [];
-                          if (turn.usage && turn.usage.totalTokens > 0) {
-                            tipParts.push(`${formatTokenCount(turn.usage.outputTokens)} out · ${formatTokenCount(turn.usage.totalTokens)} / ${formatTokenCount(budget)} tok`);
-                          }
-                          if (turn.durationMs) tipParts.push(`${(turn.durationMs / 1000).toFixed(1)}s`);
-                          const metaText = [
-                            tps,
-                            tokTotal,
-                            turn.fallbackFrom ? `switched from ${turn.fallbackFrom}` : null,
-                          ].filter(Boolean).join(' · ');
-                          const metaNode = metaText ? (
-                            <span className="kova-run-tps" title={tipParts.join(' · ') || undefined}>
-                              {metaText}
-                            </span>
-                          ) : null;
+                          const metrics = buildRunFooterMetrics({
+                            status: turn.status,
+                            usage: turn.usage,
+                            durationMs: turn.durationMs,
+                            tokensPerSec: turn.tokensPerSec,
+                            maxTokensBudget: turn.maxTokensBudget ?? DEFAULT_MAX_TOKENS_BUDGET,
+                            fallbackFrom: turn.fallbackFrom,
+                          });
                           return (
                             <MessageActions
                               targetKey={`${turn.id}-a`}
@@ -1941,7 +1938,7 @@ export default function KovaWorkRun({
                               onRegen={() => rerunFromIndex(idx, turn.prompt)}
                               onFork={() => onForkPrompt(stripContextHints(turn.prompt))}
                               onRevert={() => revertTo(idx)}
-                              meta={metaNode}
+                              meta={<RunFooterBadge metrics={metrics} />}
                             />
                           );
                         })()}

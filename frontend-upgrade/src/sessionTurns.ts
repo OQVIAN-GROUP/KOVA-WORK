@@ -19,10 +19,17 @@ export type SavedTurn = {
   maxTokensBudget?: number;
   plan?: string;
   toolCalls?: { call_id: string; name: string; ok: boolean; output: string; summary?: string; running?: boolean; change?: { path: string; added: number; removed: number; diff: string } }[];
-  usage?: { inputTokens: number; outputTokens: number; totalTokens: number };
+  usage?: {
+    inputTokens: number;
+    outputTokens: number;
+    totalTokens: number;
+    cacheReadTokens?: number;
+    cacheCreationTokens?: number;
+  };
   chainStatus?: 'ok' | 'broken' | 'error';
   startedAt?: number;
   durationMs?: number;
+  tokensPerSec?: number;
   status: 'running' | 'done' | 'limited' | 'error';
 };
 
@@ -85,6 +92,30 @@ function sanitizeMaxTokensBudget(raw: unknown): number | undefined {
   return Math.floor(raw);
 }
 
+function sanitizeTokenCount(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0;
+  return Math.floor(raw);
+}
+
+function sanitizeUsage(raw: unknown): SavedTurn['usage'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const usage = raw as Record<string, unknown>;
+  const cacheReadTokens = sanitizeTokenCount(usage.cacheReadTokens);
+  const cacheCreationTokens = sanitizeTokenCount(usage.cacheCreationTokens);
+  return {
+    inputTokens: sanitizeTokenCount(usage.inputTokens),
+    outputTokens: sanitizeTokenCount(usage.outputTokens),
+    totalTokens: sanitizeTokenCount(usage.totalTokens),
+    ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+    ...(cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
+  };
+}
+
+function sanitizeTokensPerSec(raw: unknown): number | undefined {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return undefined;
+  return raw;
+}
+
 function sanitizeTurn(raw: unknown): SavedTurn | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
@@ -95,13 +126,7 @@ function sanitizeTurn(raw: unknown): SavedTurn | null {
   const rawError = typeof r.error === 'string' ? r.error : '';
   const errorText = interrupted ? (rawError.trim() ? rawError : 'Interrupted') : rawError;
   const toolCalls = sanitizeToolCalls(r.toolCalls);
-  const usage = r.usage && typeof r.usage === 'object' && !Array.isArray(r.usage)
-    ? {
-        inputTokens: Number((r.usage as Record<string, unknown>).inputTokens) || 0,
-        outputTokens: Number((r.usage as Record<string, unknown>).outputTokens) || 0,
-        totalTokens: Number((r.usage as Record<string, unknown>).totalTokens) || 0,
-      }
-    : undefined;
+  const usage = sanitizeUsage(r.usage);
 
   return {
     id: r.id.slice(0, 120),
@@ -122,6 +147,7 @@ function sanitizeTurn(raw: unknown): SavedTurn | null {
     durationMs: typeof r.durationMs === 'number' && Number.isFinite(r.durationMs) && r.durationMs > 0
       ? Math.round(r.durationMs)
       : undefined,
+    tokensPerSec: sanitizeTokensPerSec(r.tokensPerSec),
     status: rawStatus,
   };
 }
@@ -189,9 +215,11 @@ export function saveSessionTurns(
       fallbackFrom: sanitizeFallbackFrom(t.fallbackFrom),
       maxTokensBudget: sanitizeMaxTokensBudget(t.maxTokensBudget),
       toolCalls: sanitizeToolCalls(t.toolCalls),
+      usage: sanitizeUsage(t.usage),
       durationMs: typeof t.durationMs === 'number' && Number.isFinite(t.durationMs) && t.durationMs > 0
         ? Math.round(t.durationMs)
         : undefined,
+      tokensPerSec: sanitizeTokensPerSec(t.tokensPerSec),
       status: interrupted ? 'error' : t.status,
     };
   });
