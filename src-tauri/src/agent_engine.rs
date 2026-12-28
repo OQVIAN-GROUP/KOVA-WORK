@@ -8301,6 +8301,37 @@ struct LoopOptions<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn looks_like_unfinished_tool_promise(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 450 || trimmed.contains("```") || trimmed.ends_with('?') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const PROMISES: &[&str] = &[
+        "let me search",
+        "let me check",
+        "let me run",
+        "let me look",
+        "let me inspect",
+        "let me read",
+        "let me scan",
+        "let me do a",
+        "let me find",
+        "let me try",
+        "i'll search",
+        "i'll check",
+        "i'll run",
+        "i will search",
+        "i will check",
+        "i will run",
+        "now let me",
+        "let's search",
+        "let's check",
+        "let's run",
+    ];
+    PROMISES.iter().any(|p| lower.contains(p))
+}
+
 fn drain_steer_messages(
     protocol: ApiProtocol,
     steer_queue: Option<&Arc<Mutex<Vec<String>>>>,
@@ -8564,6 +8595,7 @@ where
     let mut outcomes: Vec<ToolOutcome> = Vec::new();
     let mut final_text = String::new();
     let mut total_in = 0u64;
+    let mut promise_nudges = 0usize;
     let mut total_out = 0u64;
     let mut total_cache_read = 0u64;
     let mut total_cache_creation = 0u64;
@@ -8844,6 +8876,44 @@ where
                     &mut last_event_seq,
                 ) > 0
             {
+                continue;
+            }
+            if turn < limit
+                && promise_nudges < 2
+                && looks_like_unfinished_tool_promise(&resp.text)
+            {
+                promise_nudges += 1;
+                let assistant_msg = match protocol {
+                    ApiProtocol::Anthropic => json!({
+                        "role": "assistant",
+                        "content": [{ "type": "text", "text": resp.text }]
+                    }),
+                    ApiProtocol::Gemini => json!({
+                        "role": "model",
+                        "parts": [{ "text": resp.text }]
+                    }),
+                    ApiProtocol::OpenAiCompat => json!({
+                        "role": "assistant",
+                        "content": resp.text
+                    }),
+                };
+                messages.push(assistant_msg);
+                let nudge = "You announced the next step without calling a tool. Invoke the tool now and finish the task.";
+                let nudge_msg = match protocol {
+                    ApiProtocol::Anthropic => json!({
+                        "role": "user",
+                        "content": [{ "type": "text", "text": nudge }]
+                    }),
+                    ApiProtocol::Gemini => json!({
+                        "role": "user",
+                        "parts": [{ "text": nudge }]
+                    }),
+                    ApiProtocol::OpenAiCompat => json!({
+                        "role": "user",
+                        "content": nudge
+                    }),
+                };
+                messages.push(nudge_msg);
                 continue;
             }
             on_progress(turn, &final_text, &outcomes, total_in, total_out);
@@ -16381,5 +16451,24 @@ mod tests {
         assert!(FREE_MODEL_CODING_DISCIPLINE.contains("read_file"));
         assert!(FREE_MODEL_CODING_DISCIPLINE.contains("Auto-diagnostics"));
         assert!(FREE_MODEL_CODING_DISCIPLINE.contains("Verify"));
+    }
+
+    #[test]
+    fn unfinished_tool_promise_detector_catches_narration_and_ignores_final_answers() {
+        assert!(looks_like_unfinished_tool_promise(
+            "Let me search the whole filesystem for actual GitHub token patterns."
+        ));
+        assert!(looks_like_unfinished_tool_promise(
+            "Most of those hits are false positives. Let me do a more targeted search for ghp_."
+        ));
+        assert!(!looks_like_unfinished_tool_promise(
+            "Would you like me to search ~/.git-credentials?"
+        ));
+        assert!(!looks_like_unfinished_tool_promise(
+            "Done. Found the token in ~/.env."
+        ));
+        assert!(!looks_like_unfinished_tool_promise(
+            "Let me check:\n```rs\nfn main() {}\n```"
+        ));
     }
 }

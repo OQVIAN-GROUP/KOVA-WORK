@@ -108,7 +108,9 @@ test('KovaWorkRun virtualizes long threads with measured, anchored turns', () =>
   assert.match(source, /className="kova-turns-spacer"/);
   assert.match(source, /<div key=\{turn\.id\} className="kova-turn" data-turn-id=\{turn\.id\}>/);
   assert.match(source, /new ResizeObserver\(scheduleMeasure\)/);
-  assert.match(source, /scrollAnchorRef\.current = near \? null : captureScrollAnchor\(el, turnsRef\.current\);/);
+  assert.match(source, /const anchor = dist <= 2 \? null : captureScrollAnchor\(el, turnsRef\.current\);/);
+  assert.match(source, /setCurrentPrompt\(anchor\?\.id \?\? null\);/);
+  assert.match(source, /scrollAnchorRef\.current = near \? null : anchor;/);
 
   const css = readFileSync(new URL('../src/kova-prompt.css', import.meta.url), 'utf8');
   assert.match(css, /\.kova-turns-spacer \{/);

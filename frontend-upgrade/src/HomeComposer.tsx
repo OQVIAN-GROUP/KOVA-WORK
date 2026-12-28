@@ -23,6 +23,7 @@ import { expandAtMentions, expandSlashPrompt, splitSlashCommand } from './prompt
 import type { SlashCommandCategory } from './promptAutocomplete';
 import { PREVIEW_PROVIDERS, catalogStatusSummary, type ModelCatalogResult, type ProviderStatus } from './providersCatalog';
 import { firstReadyModel } from './firstModel';
+import { fetchLocalDiscoveredModels, localProviderLabel } from './providersLocalDiscovery';
 import { PROVIDERS_CHANGED_EVENT } from './connectProviderLogic';
 import { DEFAULT_LAST_MODEL, UNCONFIGURED_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
 import { TRUSTED_REPOS_CHANGED_EVENT, loadLastFolder, pickAndTrustFolder } from './pickFolder';
@@ -674,17 +675,31 @@ export default function HomeComposer({
       const current = ++request;
       setModelsStatus('Loading models…');
       invoke<ModelCatalogResult>('providers_fetch_catalog')
-        .then(catalog => {
+        .then(async catalog => {
           if (!active || current !== request) return;
           const items = Array.isArray(catalog?.models) ? catalog.models : [];
           const summary = catalog ? catalogStatusSummary(catalog) : '';
-          if (items.length > 0) {
-            setLiveModels(items.map(m => ({
-              key: `${m.providerId}::${m.id}`,
-              name: m.name,
-              group: m.providerLabel,
-              free: m.free,
-            })));
+          const mapped: {
+            key: string;
+            name: string;
+            group: string;
+            free?: boolean;
+          }[] = items.map(m => ({
+            key: `${m.providerId}::${m.id}`,
+            name: m.name,
+            group: m.providerLabel,
+            free: m.free,
+          }));
+          const localModels = await fetchLocalDiscoveredModels();
+          const existing = new Set(mapped.map(m => m.key));
+          for (const local of localModels) {
+            const key = `${local.providerId}::${local.id}`;
+            if (existing.has(key)) continue;
+            existing.add(key);
+            mapped.push({ key, name: local.label, group: localProviderLabel(local.providerId), free: false });
+          }
+          if (mapped.length > 0) {
+            setLiveModels(mapped);
             setModelsStatus(summary);
           } else {
             setLiveModels([]);

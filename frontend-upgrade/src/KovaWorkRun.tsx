@@ -1,3 +1,4 @@
+import PromptRail from './PromptRail';
 import CheckpointRestoreDialog from './CheckpointRestoreDialog';
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -35,6 +36,7 @@ type RunPoll = {
   exitCode: number | null;
   error: string | null;
   cliSession?: string | null;
+  activity?: string | null;
 };
 
 type PermissionMode = 'plan' | 'manual' | 'ask' | 'accept_edits' | 'bypass';
@@ -118,6 +120,7 @@ type MessageTurn = {
   durationMs?: number;
   tokensPerSec?: number;
   images?: Array<{ mediaType: string; dataBase64: string }>;
+  activity?: string;
   status: 'running' | 'done' | 'limited' | 'error';
 };
 
@@ -363,6 +366,7 @@ function KovaWorkRun({
     engineSessionId: null,
     turns: [],
   });
+  const [currentPrompt, setCurrentPrompt] = useState<string | null>(null);
   const runScrollRef = useRef<HTMLElement>(null);
   const nearBottomRef = useRef(true);
   const turnsRef = useRef<HTMLDivElement>(null);
@@ -495,7 +499,7 @@ function KovaWorkRun({
     if (pendingTurn) {
       setTurns(prev => prev.map(t => (
         t.id === pendingTurn && t.status === 'running'
-          ? { ...t, status: 'error', error: t.error || 'Cancelled' }
+          ? { ...t, status: 'error', error: t.error || 'Cancelled', activity: undefined }
           : t
       )));
     }
@@ -534,6 +538,10 @@ function KovaWorkRun({
     flushPersist();
     cancelActiveRunIfAny();
     const saved = loadSessionTurns(scopeKey, chatSessionId);
+    nearBottomRef.current = true;
+    scrollAnchorRef.current = null;
+    setCurrentPrompt(null);
+    setVirtualScrollTop(Number.MAX_SAFE_INTEGER);
     setTurns(saved.turns);
     setEngineSession(saved.engineSessionId ?? null);
     hydratedSessionRef.current = targetKey;
@@ -661,7 +669,7 @@ function KovaWorkRun({
         startingTurnIdRef.current = null;
         setStartingTurnId(null);
         setTurns(previous => previous.map(turn => turn.id === id
-          ? { ...turn, status: 'error', error: 'Cancelled' }
+          ? { ...turn, status: 'error', error: 'Cancelled', activity: undefined }
           : turn));
       }
     }
@@ -827,16 +835,16 @@ function KovaWorkRun({
     const { mode, cliProvider, cliModel } = resolveRunTarget(prompt, runMode, providerId, engineProviderId, engineModel);
     const id = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-    const markPrevSuperseded = (prev: MessageTurn[]) => (
-      prevTurnId
-        ? prev.map(t => (t.id === prevTurnId && t.status === 'running' ? { ...t, status: 'error' as const, error: t.error || 'Cancelled' } : t))
-        : prev
-    );
+  const markPrevSuperseded = (prev: MessageTurn[]) => (
+    prevTurnId
+      ? prev.map(t => (t.id === prevTurnId && t.status === 'running' ? { ...t, status: 'error' as const, error: t.error || 'Cancelled', activity: undefined } : t))
+      : prev
+  );
 
     if (mode === 'engine') {
       const model = engineModel.trim() || selectedEngineProvider?.modelHint || '';
       if (!model) {
-        setTurns(prev => [...markPrevSuperseded(prev), { id, mode, prompt, output: '', error: 'Enter a model ID first.', bin: '', status: 'error' }]);
+        setTurns(prev => [...markPrevSuperseded(prev), { id, mode, prompt, startedAt: Date.now(), output: '', error: 'Enter a model ID first.', bin: '', status: 'error' }]);
         return;
       }
       startingTurnIdRef.current = id;
@@ -1016,6 +1024,7 @@ function KovaWorkRun({
         mode,
         prompt,
         output: '',
+        startedAt: Date.now(),
         error: 'Open the Tauri desktop app to run the Rust engine or a signed-in coding CLI.',
         bin: '',
         status: 'error',
@@ -1167,6 +1176,10 @@ function KovaWorkRun({
         if (res.cliSession) {
           setTurns(prev => prev.map(t => t.id === turnId && t.sessionId !== res.cliSession ? { ...t, sessionId: res.cliSession! } : t));
         }
+        const nextActivity = typeof res.activity === 'string' && res.activity.trim().length > 0 ? res.activity : null;
+        if (nextActivity) {
+          setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, activity: nextActivity } : t)));
+        }
         if (res.done) {
           const nextError = res.error
             ? res.error
@@ -1175,7 +1188,7 @@ function KovaWorkRun({
               : '';
           setTurns(prev => prev.map(t => (
             t.id === turnId
-              ? { ...t, status: nextError ? 'error' : 'done', error: nextError, durationMs: t.startedAt ? Math.max(1, Date.now() - t.startedAt) : undefined }
+              ? { ...t, status: nextError ? 'error' : 'done', error: nextError, durationMs: t.startedAt ? Math.max(1, Date.now() - t.startedAt) : undefined, activity: undefined }
               : t
           )));
           activeRunRef.current = null;
@@ -1185,7 +1198,7 @@ function KovaWorkRun({
         timer = window.setTimeout(poll, POLL_INTERVAL_MS);
       }, reason => {
         if (!isCurrent()) return;
-        setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, status: 'error', error: String(reason) } : t)));
+        setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, status: 'error', error: String(reason), activity: undefined } : t)));
         activeRunRef.current = null;
         setActiveRun(null);
       });
@@ -1400,9 +1413,11 @@ function KovaWorkRun({
       nearBottomRef.current = near;
       const shouldShow = !near && el.scrollHeight > el.clientHeight + 48;
       setShowJumpDown(prev => (prev === shouldShow ? prev : shouldShow));
+      const anchor = dist <= 2 ? null : captureScrollAnchor(el, turnsRef.current);
+      setCurrentPrompt(anchor?.id ?? null);
       if (turnsRef.current && turnsLenRef.current >= THREAD_VIRTUALIZE_THRESHOLD) {
         setVirtualScrollTop(el.scrollTop);
-        scrollAnchorRef.current = near ? null : captureScrollAnchor(el, turnsRef.current);
+        scrollAnchorRef.current = near ? null : anchor;
       }
     });
   }
@@ -1542,17 +1557,37 @@ function KovaWorkRun({
   }, [hasContent, turns]);
 
   const virtualizingThread = turns.length >= THREAD_VIRTUALIZE_THRESHOLD;
-  const virtualWindow = virtualizingThread
+  const heights = virtualizingThread
+    ? turns.map(turn => turnHeightsRef.current.get(turn.id) ?? estimateTurnHeight(turn)) : null;
+  const virtualWindow = heights
     ? computeVirtualWindow({
-      heights: turns.map(turn => turnHeightsRef.current.get(turn.id) ?? estimateTurnHeight(turn)),
+      heights,
       scrollTop: virtualScrollTop,
       viewportHeight: virtualViewportHeight,
       gap: virtualGap,
       overscan: THREAD_VIRTUAL_OVERSCAN,
     })
     : null;
+  const promptTurns = turns.filter(turn => turn.bin !== 'compact');
+  const currentIndex = promptTurns.findIndex(turn => turn.id === currentPrompt);
   const renderedTurnStart = virtualWindow?.start ?? 0;
   const visibleTurns = virtualWindow ? turns.slice(virtualWindow.start, virtualWindow.end) : turns;
+
+  function jumpToPrompt(id: string) {
+    const index = turns.findIndex(turn => turn.id === id);
+    const el = runScrollRef.current;
+    const list = turnsRef.current;
+    if (!el || !list || index < 0) return;
+    const row = Array.from(list.querySelectorAll<HTMLElement>('[data-turn-id]')).find(node => node.dataset.turnId === id);
+    const top = (row ?? list).getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+    // Offscreen rows use estimated heights until the existing anchor measurement corrects them.
+    const offset = !row && heights ? heights.slice(0, index).reduce((sum, h) => sum + h + virtualGap, 0) : 0;
+    nearBottomRef.current = false;
+    scrollAnchorRef.current = { id, offset: 8 };
+    el.scrollTop = top + offset - 8;
+    if (heights) setVirtualScrollTop(el.scrollTop);
+    setCurrentPrompt(id);
+  }
 
   useLayoutEffect(() => {
     if (!virtualizingThread) return;
@@ -1673,6 +1708,7 @@ function KovaWorkRun({
   ) : null;
 
   return (
+    <div className="kova-transcript">
     <section ref={runScrollRef} onScroll={handleRunScroll} className="kova-run" aria-label="Live agent output">
       {compacting && (
         <div className="kova-compact-status" role="status" aria-live="polite">
@@ -1954,6 +1990,9 @@ function KovaWorkRun({
                           <KovaThinking
                             startedAt={turn.startedAt}
                             activity={(() => {
+                              if (typeof turn.activity === 'string' && turn.activity.trim().length > 0) {
+                                return turn.activity;
+                              }
                               const current = turn.toolCalls?.find(tc => tc.running);
                               const query = current?.name === 'run_command' ? searchActivity(current.summary) : null;
                               if (query) return `Searching ${query}`;
@@ -2205,6 +2244,10 @@ function KovaWorkRun({
       {undoPreview && <CheckpointRestoreDialog id={undoPreview.id} repoCwd={undoPreview.repoCwd}
         onCancel={() => setUndoPreview(null)} onConfirm={() => void confirmUndoCheckpoint()} />}
     </section>
+    {promptTurns.length > 0 && <PromptRail key={chatSessionId} turns={promptTurns}
+      current={currentIndex < 0 ? currentPrompt ? 0 : promptTurns.length - 1 : currentIndex}
+      onJump={jumpToPrompt} />}
+    </div>
   );
 }
 

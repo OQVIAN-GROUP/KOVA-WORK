@@ -15,7 +15,8 @@ const ENV_KEYS = ['ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'OPEN
 
 function hasCli(bin) {
   try {
-    execFileSync('which', [bin], { stdio: 'ignore' });
+    // `which` does not exist on Windows; `where.exe` is the built-in lookup.
+    execFileSync(process.platform === 'win32' ? 'where' : 'which', [bin], { stdio: 'ignore' });
     return true;
   } catch {
     return false;
