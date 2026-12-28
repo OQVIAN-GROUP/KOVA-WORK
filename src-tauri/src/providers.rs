@@ -2100,6 +2100,7 @@ fn providers_fetch_catalog_blocking(
             match h.join() {
                 Ok(Ok((mut list, pricing, truncated))) => {
                     fresh_pricing.extend(pricing);
+                    let live_models = !list.is_empty();
                     if list.is_empty() {
                         if let Some(fb) = fallback {
                             list.push(fb);
@@ -2110,9 +2111,9 @@ fn providers_fetch_catalog_blocking(
                     statuses.push(ProviderCatalogStatus {
                         provider_id: id,
                         provider_label: label,
-                        ok: true,
+                        ok: live_models,
                         model_count: count,
-                        error: None,
+                        error: (!live_models).then(|| "Provider returned an empty model catalog".into()),
                         truncated,
                     });
                 }

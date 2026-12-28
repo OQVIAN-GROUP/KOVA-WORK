@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { createRequestGate } from '../governorEvals';
 import { useVisibilityPoll } from '../hooks/useVisibilityPoll';
+import { parseDaemonDashboard, type DaemonDashboard } from '../daemonDashboard';
 import {
   parseConflictList,
   parseHandoffList,
@@ -83,6 +84,27 @@ export default function LiveDashboard() {
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
   const [alertsMuted, setAlertsMuted] = useState(false);
   const [streamStoppedAlert, setStreamStoppedAlert] = useState(false);
+  const [daemon, setDaemon] = useState<DaemonDashboard | null>(null);
+  const [daemonError, setDaemonError] = useState('');
+  const refreshDaemon = useCallback(async () => {
+    try {
+      const status = await invoke<{ running: boolean }>('daemon_status');
+      if (!status.running) {
+        setDaemon(null);
+        setDaemonError('Start the local daemon in Settings to view runs.');
+        return;
+      }
+      const data = parseDaemonDashboard(await invoke<unknown>('daemon_dashboard'));
+      if (!data) throw new Error('Unexpected daemon response.');
+      setDaemon(data);
+      setDaemonError('');
+    } catch {
+      setDaemon(null);
+      setDaemonError('Could not load authenticated daemon metrics. Retry or check daemon settings.');
+      return false;
+    }
+  }, []);
+  useVisibilityPoll(refreshDaemon, { enabled: available, intervalMs: 5000, maxBackoffMs: 30000 });
 
   useEffect(() => {
     if (!available) return;
@@ -313,6 +335,20 @@ export default function LiveDashboard() {
           detail={`${handoffs.length} handoff${handoffs.length === 1 ? '' : 's'} recorded`} /> },
       ]} />
     <div className="live-bento-panels">
+      {available && <section className="kova-ops-panel" aria-labelledby="daemon-heading">
+        <div className="kova-ops-head"><h2 id="daemon-heading">Daemon runs</h2>
+          <button type="button" className="ops-btn ops-btn--sm" onClick={() => void refreshDaemon()}>Refresh</button>
+        </div>
+        {daemonError ? <p role="status">{daemonError}</p> : !daemon ? <p role="status">Loading daemon metrics…</p> : <>
+          <p>{daemon.activeRuns} active · {daemon.totalRuns} total runs</p>
+          {daemon.runs.length ? <div className="settings-table" tabIndex={0} role="region" aria-label="Daemon run usage">
+            <table><thead><tr><th>Run</th><th>Status</th><th>Input</th><th>Output</th><th>Cache read</th><th>Cache created</th></tr></thead>
+              <tbody>{daemon.runs.map(run => <tr key={run.runId}><td>{run.runId}</td><td>{run.status}</td>
+                <td>{run.usage.inputTokens}</td><td>{run.usage.outputTokens}</td><td>{run.usage.cacheReadTokens}</td><td>{run.usage.cacheCreationTokens}</td>
+              </tr>)}</tbody></table>
+          </div> : <p>No daemon runs recorded.</p>}
+        </>}
+      </section>}
       {(streamError || streamStoppedAlert) && <div className="ops-alert" role="alert">
         <span>{streamError || 'The event stream is offline.'} {connection === 'Disconnected' ? '' : `(${connection})`}</span>
         {connection === 'Disconnected' && <button type="button" className="ops-btn ops-btn--sm" onClick={() => { setStreamStoppedAlert(false); setStreamRevision(value => value + 1); }}>Retry connection</button>}

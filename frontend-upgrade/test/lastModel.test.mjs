@@ -98,5 +98,6 @@ test('preserves engine model when selecting a configured route or CLI provider',
 
   const cliSel = selectionFromPromptModel({ key: 'codex-sub', name: 'Codex' }, base);
   assert.equal(cliSel?.cliProviderId, 'codex-sub');
-  assert.equal(cliSel?.engineProviderId, 'gemini-api');
+  assert.equal(cliSel?.engineProviderId, 'codex-sub');
+  assert.equal(cliSel?.engineModel, '');
 });

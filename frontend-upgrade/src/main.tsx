@@ -49,7 +49,7 @@ import FloatingAgent from './FloatingAgent';
 import BgProcessIndicator from './components/BgProcessIndicator';
 import { isShortcutsHelpTrigger } from './shortcuts';
 import { safeGetItem, safeSetItem } from './storage';
-import { isCliProviderId, isOpenCodeFreeModel, DEFAULT_LAST_MODEL, loadLastModel, saveLastModel, type CliProviderId, type LastModelSelection } from './lastModel';
+import { isCliProviderId, isOpenCodeFreeModel, UNCONFIGURED_MODEL, loadLastModel, saveLastModel, type CliProviderId, type LastModelSelection } from './lastModel';
 import { filterChatSessions, loadChatSessions, MAX_CHAT_SESSIONS, prependChatSession, refineSessionTitle, removeChatSession, saveChatSessions, type ChatSessionItem } from './chatSessions';
 import { deleteSessionTurns, pruneOrphanedSessionTurns, resolveEngineSessionId } from './sessionTurns';
 import { deleteSession, renameSession, searchSessions, type SessionSummary } from './engineRuntimeIpc';
@@ -157,7 +157,7 @@ function App() {
   const [homeStopSignal,setHomeStopSignal] = useState(0);
   const [homeCompactSignal,setHomeCompactSignal] = useState(0);
   const [recentRelayTick,setRecentRelayTick] = useState(0);
-  const [savedModel,setSavedModel] = useState<LastModelSelection>(() => loadLastModel() ?? DEFAULT_LAST_MODEL);
+  const [savedModel,setSavedModel] = useState<LastModelSelection>(() => loadLastModel() ?? UNCONFIGURED_MODEL);
   const [homeModel,setHomeModel] = useState(() => savedModel.label);
   const [homeProviderId,setHomeProviderId] = useState<string>(() => {
     const id = savedModel.modelKey.split('::')[0];

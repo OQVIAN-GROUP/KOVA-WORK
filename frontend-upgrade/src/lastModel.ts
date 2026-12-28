@@ -30,6 +30,10 @@ export const DEFAULT_LAST_MODEL: LastModelSelection = {
   cliProviderId: 'claude-sub',
 };
 
+export const UNCONFIGURED_MODEL: LastModelSelection = {
+  modelKey: '', name: 'Select a model', label: 'Select a model', engineProviderId: '', engineModel: '',
+};
+
 const MAX_KEY_LEN = 256;
 const MAX_PROVIDER_LEN = 80;
 const MAX_MODEL_LEN = 200;
@@ -66,8 +70,9 @@ export function sanitizeLastModel(raw: unknown): LastModelSelection | null {
   const name = cleanText(rec.name, MAX_LABEL_LEN);
   const label = cleanText(rec.label, MAX_LABEL_LEN);
   const engineProviderId = cleanText(rec.engineProviderId, MAX_PROVIDER_LEN);
-  const engineModel = cleanText(rec.engineModel, MAX_MODEL_LEN);
-  if (!modelKey || !name || !label || !engineProviderId || !engineModel) return null;
+  const engineModel = rec.engineModel === '' && isCliProviderId(modelKey) && rec.engineProviderId === modelKey
+    ? '' : cleanText(rec.engineModel, MAX_MODEL_LEN);
+  if (!modelKey || !name || !label || !engineProviderId || engineModel === null) return null;
 
   const group = cleanText(rec.group, MAX_LABEL_LEN) ?? undefined;
   const cliProviderId = isCliProviderId(rec.cliProviderId) ? rec.cliProviderId : undefined;
@@ -170,11 +175,12 @@ export function selectionFromPromptModel(
   }
   if (isCliProviderId(key)) {
     return {
-      ...fallback,
       modelKey: key,
       name,
       label: name,
       ...(group ? { group } : {}),
+      engineProviderId: key,
+      engineModel: '',
       cliProviderId: key,
     };
   }

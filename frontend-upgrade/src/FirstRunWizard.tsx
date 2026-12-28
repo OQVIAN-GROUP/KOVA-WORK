@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { EmptyState, LoadingSkeleton } from './UiStates';
+import type { ModelCatalogResult, ProviderStatus } from './providersCatalog';
 import {
   SSE_HEALTH_TIMEOUT_MS,
   SSE_HEALTH_URL,
@@ -65,6 +66,56 @@ function statusLabel(state: WizardStepState): string {
 function errorMessage(reason: unknown): string {
   if (reason instanceof Error && reason.message) return reason.message;
   return String(reason || 'Unexpected error.');
+}
+
+function ProviderHealthCheck() {
+  const [providers, setProviders] = useState<ProviderStatus[]>([]);
+  const [id, setId] = useState('');
+  const [result, setResult] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let active = true;
+    invoke<ProviderStatus[]>('providers_list').then(items => {
+      if (!active) return;
+      const candidates = items.filter(p => p.enabled && (p.ready || p.authMethod === 'local'));
+      setProviders(candidates);
+      setId(candidates[0]?.id ?? '');
+    }).catch(() => { if (active) setResult('Could not detect configured providers.'); });
+    return () => { active = false; };
+  }, []);
+  async function check() {
+    setBusy(true);
+    setResult('Checking live model catalog…');
+    try {
+      const catalog = await invoke<ModelCatalogResult>('providers_fetch_catalog', { providerId: id });
+      const status = catalog.statuses.find(s => s.providerId === id);
+      setResult(status?.ok && status.modelCount > 0
+        ? `Connected · ${status.modelCount} models available.`
+        : 'Provider could not return a live model catalog. Check its login, key, or local server.');
+    } catch {
+      setResult('Live provider check failed. Check provider settings.');
+    } finally { setBusy(false); }
+  }
+  async function copyDiagnostics() {
+    setBusy(true);
+    try {
+      const bundle = await invoke<unknown>('engine_export_diagnostics');
+      if (!bundle || typeof bundle !== 'object' || !('schemaVersion' in bundle)) throw new Error();
+      await navigator.clipboard.writeText(JSON.stringify(bundle, null, 2));
+      setResult('Diagnostics copied.');
+    } catch { setResult('Could not copy diagnostics. Use Save diagnostics in Diagnostics.'); }
+    finally { setBusy(false); }
+  }
+  return <div className="wizard-result-block">
+    <p>Configured providers</p>
+    <select aria-label="Provider to check" value={id} disabled={busy || !providers.length} onChange={e => { setId(e.target.value); setResult(''); }}>
+      {!providers.length && <option value="">No configured providers</option>}
+      {providers.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+    </select>{' '}
+    <button type="button" disabled={busy || !id} onClick={() => void check()}>Check provider</button>{' '}
+    <button type="button" disabled={busy} onClick={() => void copyDiagnostics()}>Copy diagnostics</button>
+    {result && <p role="status">{result}</p>}
+  </div>;
 }
 
 /**
@@ -382,6 +433,7 @@ export function FirstRunWizard({ open, onClose, onComplete }: FirstRunWizardProp
           <div className="wizard-panel-body">
             {step === 0 && (
               <>
+                {available && <ProviderHealthCheck />}
                 {cliState === 'running' && (
                   <LoadingSkeleton label="Checking installed local CLIs..." count={4} variant="row" />
                 )}

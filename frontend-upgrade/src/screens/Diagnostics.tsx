@@ -192,6 +192,38 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
     }
   }
 
+  async function exportDiagnostics(copy: boolean) {
+    if (busy) return;
+    setBusy(true);
+    setActionStatus('');
+    try {
+      const bundle = await invoke<unknown>('engine_export_diagnostics');
+      if (!bundle || typeof bundle !== 'object' || !('schemaVersion' in bundle)) {
+        throw new Error('Invalid diagnostics bundle');
+      }
+      const content = JSON.stringify(bundle, null, 2);
+      if (copy) {
+        await navigator.clipboard.writeText(content);
+      } else {
+        const url = URL.createObjectURL(new Blob([content], { type: 'application/json' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'kova-diagnostics.json';
+        link.click();
+        const timer = window.setTimeout(() => {
+          URL.revokeObjectURL(url);
+          revokeTimers.current = revokeTimers.current.filter(id => id !== timer);
+        }, 1000);
+        revokeTimers.current.push(timer);
+      }
+      setActionStatus(copy ? 'Diagnostics copied.' : 'Diagnostics export prepared.');
+    } catch (reason) {
+      setActionStatus('Diagnostics export failed: ' + String(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   useEffect(() => {
     if (!available) {
       setRuntimeHealth(null);
@@ -256,8 +288,11 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
           <Icon name="activity" size={15} />
           Refresh
         </button>
+        <button type="button" className="ops-btn" disabled={!available || busy} onClick={() => void exportDiagnostics(true)}>Copy diagnostics</button>
+        <button type="button" className="ops-btn" disabled={!available || busy} onClick={() => void exportDiagnostics(false)}>Save diagnostics</button>
       </div>
     </header>
+    {actionStatus && <p role="status">{actionStatus}</p>}
     {!available ? <OpsPreviewGrid
       message="Open the Tauri desktop app to inspect usage totals, audit records, and harness activity."
       capabilities={[
@@ -317,7 +352,6 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
           </li>)}</ul>{data.totalBreakers > data.breakers.length && <p className="settings-truncation" role="status">Showing the first {data.breakers.length} of {data.totalBreakers} breaker records.</p>}</> : <p>No breaker records.</p>}</section>
         </>}
       </>}
-      {actionStatus && <p role="status">{actionStatus}</p>}
     </>}
   </main>;
 }

@@ -354,7 +354,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
     }
   });
   const [effortOpen, setEffortOpen] = useState(false);
-  const model = models.find(m => m.key === modelKey) ?? models[0];
+  const model: PromptBarModel | undefined = models.find(m => m.key === modelKey) ?? (modelKey ? models[0] : { key: '', name: 'Select a model' });
   const selectedModelLogo = model && modelLogo(model.key, model.name, model.group);
   const efforts = model?.efforts ?? fallbackEfforts;
   const [selection, setEffortIndex] = useState<{ key: string; index: number } | null>(null);

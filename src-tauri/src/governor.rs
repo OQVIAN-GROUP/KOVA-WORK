@@ -1558,7 +1558,7 @@ pub async fn harness_cli_status() -> Result<Vec<CliStatus>, String> {
 }
 
 fn harness_cli_status_blocking() -> Vec<CliStatus> {
-    ["claude", "codex", "gemini", "opencode", "git", "cargo", "node", "python3"]
+    ["claude", "codex", "gemini", "opencode", "ollama", "git", "cargo", "node", "python3"]
         .into_iter()
         .map(|name| CliStatus {
             name,
