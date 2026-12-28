@@ -168,6 +168,7 @@ fn is_read_only_tool(name: &str) -> bool {
             | "memory_recall"
             | "memory_note_read"
             | "todo_read"
+            | "read_image"
             | "load_skill"
             | "web_search"
             | "web_fetch"
@@ -179,7 +180,7 @@ fn is_read_only_tool(name: &str) -> bool {
 fn is_edit_tool(name: &str) -> bool {
     matches!(
         name,
-        "write_file" | "edit_file" | "apply_patch" | "create_dir" | "move_file" | "memory_save"
+        "write_file" | "edit_file" | "multi_edit" | "revert_file" | "apply_patch" | "create_dir" | "move_file" | "memory_save"
     )
 }
 
@@ -675,11 +676,13 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "run_command",
-            "description": "Run a shell command in the repo (pipes, &&, redirects ok). Pass 'command' or 'bin' + 'args'.",
+            "description": "Run a shell command in the repo (pipes, &&, redirects ok). Pass 'command' or 'bin' + 'args', plus optional 'cwd' and 'env'.",
             "parameters": { "type": "object", "properties": {
                 "command": { "type": "string" },
                 "bin": { "type": "string" },
-                "args": { "type": "array", "items": { "type": "string" } }
+                "args": { "type": "array", "items": { "type": "string" } },
+                "cwd": { "type": "string", "description": "Optional repo-relative working directory" },
+                "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Optional environment variables" }
             }}
         }}),
         json!({ "type": "function", "function": {
@@ -838,6 +841,39 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
             "name": "todo_read",
             "description": "Read the current workspace task checklist from ~/.kova/todos/.",
             "parameters": { "type": "object", "properties": {} }
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "multi_edit",
+            "description": "Apply multiple sequential find/replace edits to a single file atomically.",
+            "parameters": { "type": "object", "required": ["path", "edits"], "properties": {
+                "path": { "type": "string" },
+                "edits": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["target", "replacement"],
+                        "properties": {
+                            "target": { "type": "string" },
+                            "replacement": { "type": "string" },
+                            "replaceAll": { "type": "boolean" }
+                        }
+                    }
+                }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "revert_file",
+            "description": "Revert a modified repo file back to HEAD using git checkout.",
+            "parameters": { "type": "object", "required": ["path"], "properties": {
+                "path": { "type": "string", "description": "Repo-relative file path to restore from HEAD" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "read_image",
+            "description": "Read a local image (.png, .jpg, .jpeg, .webp, .gif) as a base64 data URL for vision inspection.",
+            "parameters": { "type": "object", "required": ["path"], "properties": {
+                "path": { "type": "string", "description": "Repo-relative image path" }
+            }}
         }}),
         json!({ "type": "function", "function": {
             "name": "spawn_subagent",
@@ -4924,6 +4960,33 @@ pub(crate) fn execute_tool_with_runtime(
                 );
                 (cmd_str.to_string(), c)
             };
+            if let Some(sub_cwd) = call
+                .args
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let effective_cwd = resolve_contained_path(repo_root, sub_cwd, false)?;
+                if !effective_cwd.is_dir() {
+                    return Err(format!("run_command cwd is not a directory: {sub_cwd}"));
+                }
+                cmd.current_dir(&effective_cwd);
+            }
+            if let Some(env_map) = call.args.get("env").and_then(Value::as_object) {
+                for (k, v) in env_map {
+                    if k.is_empty() || k.contains('\0') || k.contains('=') {
+                        return Err(format!("Invalid environment variable name: {k}"));
+                    }
+                    let val = v
+                        .as_str()
+                        .ok_or_else(|| format!("Environment variable '{k}' value must be a string"))?;
+                    if val.contains('\0') {
+                        return Err(format!("Environment variable '{k}' contains NUL byte"));
+                    }
+                    cmd.env(k, val);
+                }
+            }
             let chunk_cb: Option<crate::governor::OutputChunkCallback> = on_tool_chunk.map(|cb| {
                 let cb = Arc::clone(cb);
                 let cid = call.id.clone();
@@ -5061,6 +5124,110 @@ pub(crate) fn execute_tool_with_runtime(
                     .collect();
                 Ok(lines.join("\n"))
             }
+        })(),
+        "multi_edit" => (|| -> Result<String, String> {
+            let rel = call
+                .args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "multi_edit requires 'path'".to_string())?;
+            let path = resolve_contained_path(repo_root, rel, false)?;
+            let edits = call
+                .args
+                .get("edits")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "multi_edit requires 'edits' array".to_string())?;
+            if edits.is_empty() {
+                return Err("multi_edit 'edits' cannot be empty".into());
+            }
+            let raw = fs::read(&path).map_err(|e| format!("read failed: {e}"))?;
+            if is_likely_binary_bytes(&raw) {
+                return Err(format!("Refusing to edit binary file: {rel}"));
+            }
+            let mut text = String::from_utf8(raw).map_err(|e| format!("non-UTF-8 file: {e}"))?;
+            for (idx, edit) in edits.iter().enumerate() {
+                let target = edit
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("edit #{idx} missing 'target'"))?;
+                let replacement = edit
+                    .get("replacement")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("edit #{idx} missing 'replacement'"))?;
+                let replace_all = edit
+                    .get("replaceAll")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let count = text.matches(target).count();
+                if count == 0 {
+                    return Err(format!("multi_edit failed at edit #{idx}: target not found in {rel}"));
+                }
+                if count > 1 && !replace_all {
+                    return Err(format!("multi_edit failed at edit #{idx}: target matched {count} times in {rel}; set replaceAll: true"));
+                }
+                text = if replace_all {
+                    text.replace(target, replacement)
+                } else {
+                    text.replacen(target, replacement, 1)
+                };
+            }
+            if text.len() > MAX_WRITE_BYTES {
+                return Err(format!("multi_edit result exceeds {MAX_WRITE_BYTES} byte limit"));
+            }
+            crate::util::atomic_write_bytes(&path, text.as_bytes())
+                .map_err(|e| format!("write failed: {e}"))?;
+            Ok(format!("Applied {} edit(s) atomically to {rel}.", edits.len()))
+        })(),
+        "revert_file" => (|| -> Result<String, String> {
+            let rel = call
+                .args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "revert_file requires 'path'".to_string())?;
+            let _ = resolve_contained_path(repo_root, rel, false)?;
+            let out = no_window(Command::new("git"))
+                .args(["checkout", "HEAD", "--", rel])
+                .current_dir(repo_root)
+                .output()
+                .map_err(|e| format!("git checkout failed: {e}"))?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+            }
+            Ok(format!("Reverted {rel} to HEAD."))
+        })(),
+        "read_image" => (|| -> Result<String, String> {
+            use base64::Engine;
+            let rel = call
+                .args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "read_image requires 'path'".to_string())?;
+            let path = resolve_contained_path(repo_root, rel, false)?;
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            let mime = match ext.as_str() {
+                "png" => "image/png",
+                "jpg" | "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                "gif" => "image/gif",
+                _ => return Err(format!("Unsupported image extension '.{ext}' (use png, jpg, webp, gif)")),
+            };
+            let meta = fs::metadata(&path).map_err(|e| format!("stat failed: {e}"))?;
+            if meta.len() > 8 * 1024 * 1024 {
+                return Err(format!("Image exceeds 8 MB limit ({} bytes)", meta.len()));
+            }
+            let bytes = fs::read(&path).map_err(|e| format!("read failed: {e}"))?;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            Ok(json!({
+                "path": rel,
+                "mimeType": mime,
+                "bytes": bytes.len(),
+                "dataUrl": format!("data:{mime};base64,{b64}")
+            })
+            .to_string())
         })(),
         "load_skill" => (|| -> Result<String, String> {
             let id = call.args.get("id").and_then(Value::as_str).unwrap_or("");
@@ -5524,6 +5691,9 @@ fn is_known_builtin_tool_name(name: &str) -> bool {
             | "memory_note_read"
             | "todo_write"
             | "todo_read"
+            | "multi_edit"
+            | "revert_file"
+            | "read_image"
             | "spawn_subagent"
             | "bg_start"
             | "bg_logs"
@@ -11441,6 +11611,130 @@ mod tests {
     }
 
     #[test]
+    fn multi_edit_is_atomic_and_applies_sequential_edits() {
+        let repo = temp_repo("multi-edit");
+        fs::write(repo.join("code.rs"), "let a = 1;\nlet b = 2;\n").unwrap();
+        let ok = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "m1".into(),
+                name: "multi_edit".into(),
+                args: json!({
+                    "path": "code.rs",
+                    "edits": [
+                        { "target": "let a = 1;", "replacement": "let a = 10;" },
+                        { "target": "let b = 2;", "replacement": "let b = 20;" }
+                    ]
+                }),
+            },
+        );
+        assert!(ok.ok, "{}", ok.output);
+        assert_eq!(fs::read_to_string(repo.join("code.rs")).unwrap(), "let a = 10;\nlet b = 20;\n");
+
+        let fail = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "m2".into(),
+                name: "multi_edit".into(),
+                args: json!({
+                    "path": "code.rs",
+                    "edits": [
+                        { "target": "let a = 10;", "replacement": "let a = 99;" },
+                        { "target": "MISSING", "replacement": "nope" }
+                    ]
+                }),
+            },
+        );
+        assert!(!fail.ok);
+        // Must remain untouched due to atomic rollback
+        assert_eq!(fs::read_to_string(repo.join("code.rs")).unwrap(), "let a = 10;\nlet b = 20;\n");
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn revert_file_restores_modified_file_to_head() {
+        let repo = temp_repo("revert-file");
+        let _ = Command::new("git").args(["init"]).current_dir(&repo).output();
+        let _ = Command::new("git").args(["config", "user.email", "test@example.com"]).current_dir(&repo).output();
+        let _ = Command::new("git").args(["config", "user.name", "Test"]).current_dir(&repo).output();
+        fs::write(repo.join("f.txt"), "original\n").unwrap();
+        let _ = Command::new("git").args(["add", "f.txt"]).current_dir(&repo).output();
+        let _ = Command::new("git").args(["commit", "-m", "init"]).current_dir(&repo).output();
+        fs::write(repo.join("f.txt"), "modified\n").unwrap();
+        let res = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "rv1".into(),
+                name: "revert_file".into(),
+                args: json!({ "path": "f.txt" }),
+            },
+        );
+        assert!(res.ok, "{}", res.output);
+        assert_eq!(fs::read_to_string(repo.join("f.txt")).unwrap(), "original\n");
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn read_image_encodes_png_data_url_and_rejects_non_image() {
+        let repo = temp_repo("read-img");
+        fs::write(repo.join("pic.png"), [137u8, 80, 78, 71, 13, 10, 26, 10]).unwrap();
+        fs::write(repo.join("doc.txt"), "hello").unwrap();
+        let ok = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "ri1".into(),
+                name: "read_image".into(),
+                args: json!({ "path": "pic.png" }),
+            },
+        );
+        assert!(ok.ok, "{}", ok.output);
+        assert!(ok.output.contains("data:image/png;base64,"));
+        let bad = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "ri2".into(),
+                name: "read_image".into(),
+                args: json!({ "path": "doc.txt" }),
+            },
+        );
+        assert!(!bad.ok);
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn run_command_supports_cwd_and_env() {
+        let repo = temp_repo("cmd-cwd-env");
+        fs::create_dir_all(repo.join("sub")).unwrap();
+        let res = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "ce1".into(),
+                name: "run_command".into(),
+                args: json!({
+                    "command": "pwd && echo $KOVA_TEST_VAR",
+                    "cwd": "sub",
+                    "env": { "KOVA_TEST_VAR": "kova_ok_123" }
+                }),
+            },
+        );
+        assert!(res.ok, "{}", res.output);
+        assert!(res.output.contains("sub") && res.output.contains("kova_ok_123"), "{}", res.output);
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
     fn loop_recovery_notice_appended_before_hard_brake() {
         let repo = temp_repo("notice");
         let cancelled = AtomicBool::new(false);
@@ -11808,8 +12102,8 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 32);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 33);
+        assert_eq!(base_tools.as_array().unwrap().len(), 35);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 36);
         for required in [
             "edit_file",
             "create_dir",
@@ -12861,12 +13155,12 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 5);
-        assert_eq!(full_tools.as_array().unwrap().len(), 32);
+        assert_eq!(full_tools.as_array().unwrap().len(), 35);
         assert!(is_read_only_tool("load_skill") && is_untrusted_external_tool("load_skill"));
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(
-            lean_est_tokens < 400,
-            "expected lean tools under 400 tokens, got {lean_est_tokens}"
+            lean_est_tokens < 500,
+            "expected lean tools under 500 tokens, got {lean_est_tokens}"
         );
 
         let p_none = default_system_prompt_for_tier(ToolTier::None);
