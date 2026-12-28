@@ -393,3 +393,174 @@ $ uninstall.exe /S -> exit 0, install dir/shortcuts/registry removed; original a
 # Linux AppImage (static inspection only; not executed on this Windows host)
 ELF64 x86-64 ET_DYN | AppImage magic AI\x02 (type 2) | squashfs 4.0 (zstd) at offset 944632, 531 inodes, 86174699 bytes
 ```
+
+## `/` prompt/nav, `@` mentions & `e2e-smoke` smoke (`#361`, 2026-12-28, @hsaif2208-a11y)
+
+Live smoke of the new `/` slash menu, `@` context mentions and `scripts/e2e-smoke.mjs` on
+`origin/main` `6e97451` (`feat(ui): wire Repo Map, Symbol Search & Call Graph in ContextExplorer (#384) (#397)`),
+app version `0.9.7`. Evidence: `automations/evidence/issue361-prompt-nav-smoke.json`; screenshots
+`automations/evidence/issue361-{slash-root,at-repo-files,at-run-reply,connect-modal,palette}.png`;
+PR before/after `issue361-pr-before.png` / `issue361-pr-after.png`.
+
+Host: Windows 11 Home 10.0.26300 x64, Node 24.20.0. Harness: release `kova-agent.exe` rebuilt from
+`6e97451` (17,894,912 B) plus freshly built `frontend-upgrade/dist`; driven over WebView2 CDP
+(`--remote-debugging-port=9361`) in the real Tauri window (IPC/invoke work; `app_info` = `KOVA AGENT`
+0.9.7 / `rust-tauri-v2`). `Cargo.toml` has no `tauri/custom-protocol` feature, so the plain
+`cargo build --release` binary loads the configured `devUrl`; `dist` was served on
+`http://127.0.0.1:5173` by a local static server for the run. App data
+(`%APPDATA%\kova-agent`, `%LOCALAPPDATA%\kova-agent`, `%LOCALAPPDATA%\com.oqvian.kova-agent`,
+`~/.kova-agent`) was backed up before launch and restored byte-for-byte after shutdown. Model turns
+used a loopback OpenAI-compatible mock (`qa361-mock` / `mock-coder`, 127.0.0.1:48061) because no
+cloud provider credentials exist on this host. Scratch trusted repo: `src/App.tsx`, `README.md`,
+`Makefile`, `dir with space/Note File.md` (`src/App.tsx` does not exist in KOVA-WORK itself).
+
+| Area | Check | Result | Notes |
+| --- | --- | --- | --- |
+| `/` menu | Root list, groups, default selection | **PASS** | 75 rows in 3 groups: Claude Code 40, ChatGPT/Codex 9, Navigation 26. First row selected = `/connect`. |
+| `/` menu | Type-to-filter, arrow keys, Escape | **PASS** | `/p` -> 5 rows (`/plan` selected; `/pin`, `/permissions`, `/pr`, `/plugins`); `/ca` -> 1 row `/canvas`; Down/Up keep the single match; Esc closes the menu and keeps draft `/ca`. |
+| Prompt commands | `/summarize` and `/CODE` with args | **PASS** | `/summarize hello world from qa361` sent `Provide a concise, bulleted summary...\n\nhello world from qa361`; `/CODE add a helper` sent `Write clean, minimal, production-ready code...\n\nadd a helper`; mock replied, reply rendered, draft cleared. All 17 `PROMPT_SLASH_PREFIXES` match 17 prompt rows in `SLASH_COMMANDS`. |
+| Prompt commands | Menu pick of `/fix` | **PARTIAL** | Enter on the menu row inserts `/fix ` only (a second Enter is needed); prefix + args typed directly sends in one Enter (F4). |
+| Mode commands | `/plan`, `/bypass`, `/ask` | **PASS** | Each prevents send, updates the permission label to Plan / Bypass / Ask and clears the draft. `/bypass` applies with no confirm (F13). |
+| Workbench commands | `/diff` `/review` `/browser` `/term` `/kits` `/canvas` `/files` `/computer` | **PASS** | 8/8 clear the draft and open the target: `/diff` and `/review` -> Review (scratch repo is not a git repo, pane shows `fatal: not a git repository`), `/browser` -> Browser, the other five -> Tools workbench (Kits/Terminal/Files/Computer; `/canvas` = Kits). |
+| Action commands | `/help` `/search` `/connect` `/connect github` `/clear` `/hidebot` `/new` `/fork` | **PASS** (with F2) | `/help` -> Keyboard shortcuts dialog; `/search` -> palette dialog (Esc closes); `/connect` -> provider dialog with empty filter; `/connect github` -> dialog prefilled `github`; `/clear` clears the draft; `/hidebot` hides the floating bot; `/new` and `/fork` open a blank chat. `/fork` does not branch a thread (F2). |
+| Navigation commands | 35 nav commands | **PASS** | 35/35 leave chat, clear the draft and land on the named screen/tab (Operations tabs confirmed via `aria-selected`: `/doctor` Diagnostics, `/permissions` & `/approvals` Governor, `/status` & `/operations` & `/livedashboard` Live, `/governor`, `/evals`, `/checkpoints`, `/audit`, `/diagnostics`, `/context` Dependency graph, ...). `/memory` lands on AI Team, not the Memory browser (F3). |
+| `/` edge | Slash token mid-sentence | **FAIL** | `please run /b` + Enter: menu opens with `/bypass` highlighted, Enter switches permissions to Bypass, draft becomes `please run`, 0 model requests (F1). |
+| `@` menu | Bare `@` and keyword filters | **PASS** | Bare `@` lists 31 Sources (files, browser, terminal, computer, git, docs, code, web, mcp, kits, skills, plugins, tasks, aiteam, meetings, metrics, file, folder, diff, branch, commit, pr, errors, tests, memory, canvas, search, agent, workspace, symbol, url). `@web` -> `web`; `@git` -> `git`. |
+| `@` repo files | `@src/App.t` -> Repo files -> Tab | **PASS** | Scratch repo: `@src/App.t` shows `Repo files: src/App.tsx`; Tab yields `@src/App.tsx ` and closes the menu. Also `@Note` -> `dir with space/Note File.md`, `@Make` -> `Makefile`, `@./src` -> `src/App.tsx`. `@/` shows `No matches for "/"`; bare `@` lists repo files only after a non-empty query (F10). |
+| `@` send | Hint expansion on the wire | **PASS** | `@src/App.tsx Summarize this file` -> mock request user message `@src/App.tsx Summarize this file\n\n[Workspace context hints: Read the referenced file 'src/App.tsx' before answering.]`; reply rendered; hint block not shown in the reply/thread UI. `@web @git @docs` -> all three hints on the wire. |
+| `@` send | Hint edge cases | **PARTIAL** | Paths with spaces lose the file hint (F5); a trailing period is captured into the path (F6); root files without slash + allow-listed extension and `@aiteam/@meetings/@metrics/@files` give no hint (F7); `+` with an existing draft appends `@web ` with no separator -> `hello@web` (F8). |
+| Repo file list | `engine_workspace_files` on the real repo | **PARTIAL** | `repoCwd` `X:\` (KOVA-AGENT), `limit: 400`: 400 files in 33 ms. Arbitrary traversal-order subset: `frontend-upgrade` 245, `src-tauri` 52, `tools` 24, `resources` 23, `relay` 11, `skills` 11, `hires` 10, `scripts` 7 plus root files; no `docs/`, `automations/`, `evals/` entries. Probes: `frontend-upgrade/src/main.tsx` true, `HomeComposer.tsx` true, `promptTokens.ts` true, `scripts/e2e-smoke.mjs` true, `frontend-upgrade/src/components/PromptBar.tsx` false, `src/App.tsx` false (F9). |
+| `scripts/e2e-smoke.mjs` | `node scripts/e2e-smoke.mjs` on Windows | **FAIL -> PASS** | Before (main, unfixed): all 8 CLIs `[--]` including `git` (`D:\Git\cmd\git.exe`) and `rg`, because `hasCli()` ran `which` on Windows. After: `where` on win32 / `which` elsewhere -> `git [OK]`, `rg [OK]`; Ollama OFFLINE, LM Studio OFFLINE; env keys `[--]`; exit 0. The script is a probe only: no `/` or `@` checks, always exits 0. |
+| Live cloud model | Real provider turn | **BLOCKED** | No cloud provider credentials on this host; every model call went to the loopback mock. No cloud score is claimed. |
+| Static audit | Capability filter, floating bot, folder hydration | **INFO** | F11, F12, F14. |
+| Tests/build | `npm --prefix frontend-upgrade test`, `run build`, `cargo build --release` | **PASS** | 445/445 frontend tests pass (includes 19/19 prompt token/autocomplete/key-binding tests); `tsc --noEmit && vite build` exit 0; release exe rebuilt from `6e97451`. |
+
+### Broken / UX edge cases (`#361`)
+
+| ID | Severity | Area | Finding | Refs |
+| --- | --- | --- | --- | --- |
+| F1 | High | `/` menu | A slash token after any whitespace opens the menu and Enter executes the highlighted command instead of sending the prompt: `please run /b` + Enter switched to Bypass permissions, rewrote the draft to `please run` and sent nothing. | `frontend-upgrade/src/promptTokens.ts:20`, `components/PromptBar.tsx:391-394,779-790`, `HomeComposer.tsx:947-959` |
+| F2 | Medium | `/fork` | `/fork` ("Start a fresh branched session") maps to the same `new` action as `/new`; it opens a blank thread and does not fork/branch. | `HomeComposer.tsx:93,131,906-907`, `main.tsx:1188` |
+| F3 | Medium | `/memory` | `/memory` ("Open workspace memory & learnings") is a nav command to `AI Team`; the Memory browser (`MemoryBrowser`) is never opened. | `HomeComposer.tsx:111`, `main.tsx:238,959,1225` |
+| F4 | Medium | Prompt commands | Picking a prompt command from the menu only inserts `/cmd ` and needs a second Enter. Static: a non-prompt command with trailing text (e.g. `/settings hello`) runs the command, then sends the remainder as a prompt. | `components/PromptBar.tsx:726-739`, `promptTokens.ts:94-99`, `HomeComposer.tsx:953-959` |
+| F5 | Medium | `@` mentions | Paths with spaces lose the file hint: `Look at @dir with space/Note File.md and summarize` sent only the directory hint (`@dir`), no "Read the referenced file". | `promptTokens.ts:56,124-132` |
+| F6 | Low | `@` mentions | A trailing sentence period is captured into the hinted path: `Check @src/App.tsx. please` -> `Read the referenced file 'src/App.tsx.'`. | `promptTokens.ts:125` |
+| F7 | Medium | `@` mentions | Root-level files without a slash and allow-listed extension (`@Makefile`) and `@aiteam`, `@meetings`, `@metrics`, `@files` send no hint block at all. | `promptTokens.ts:42-70,125` |
+| F8 | Medium | `+` button | With an existing draft, `+` -> pick a source appends at the end with no separator and ignores the caret: `hello` + `web` -> `hello@web `; the mention is not recognized and no hint is added (`hello@web` on the wire). | `components/PromptBar.tsx:431,731-733,755-758`, `promptTokens.ts:44` |
+| F9 | Medium | Repo files / `@` | `engine_workspace_files` stops at `limit.clamp(1, 400)` in traversal order and sorts afterwards, so `docs/`, `automations/`, `evals/` and `frontend-upgrade/src/components/PromptBar.tsx` never appear in `@` completions for this repo. | `src-tauri/src/agent_engine.rs:10565-10576`, `HomeComposer.tsx:559` |
+| F10 | Low | `@` menu | Bare `@` lists only the 31 sources (repo files need a non-empty query), and `@/` shows `No matches for "/"` while `@./src` works. | `components/PromptBar.tsx:439-447` |
+| F11 | Medium | Floating bot / attachments (static) | `FloatingAgent` passes no workbench/mode/new/clear/compact/export/pin/undo/help/search/connect handlers, so those slash commands clear the draft and do nothing there. In any host, non-prompt slash commands are skipped when attachments exist and the command text is sent literally. | `main.tsx:1224`, `FloatingAgent.tsx:40-52`, `HomeComposer.tsx:891-925,953-959` |
+| F12 | Low | Capability filter (static) | Only `/kits` is hidden when `capabilities.kits` is false; `/canvas` opens the same tab and `/browser`, `/term`, `/computer`, `/files`, `/diff`, `/review` stay listed regardless of capability flags; `main` silently clamps the workbench to the launcher. | `HomeComposer.tsx:643-645`, `main.tsx:657,1187` |
+| F13 | Low | `/bypass` | `/bypass` switches to Bypass permissions immediately with no confirmation. | `HomeComposer.tsx:84,904` |
+| F14 | Low | Folder hydration | Saved `kova-last-folder` is compared with `list.includes(saved)` against canonical trusted-repo paths (`\\?\C:\...`); a non-canonical stored path (`C:\...\scratch-repo`) did not hydrate and the chip stayed "Select folder". Saving the canonical path returned by `harness_trusted_repo_add` worked. | `HomeComposer.tsx:399-403`, `KovaWorkRun.tsx:699-702`, `pickFolder.ts:5-15` |
+
+### Command log (`#361`, Windows, `6e97451`, 2026-12-28)
+
+```text
+$ node --test frontend-upgrade/test/promptAutocomplete.test.mjs frontend-upgrade/test/promptTokens.test.mjs frontend-upgrade/test/promptKeyBindings.test.mjs  -> 19 pass / 0 fail
+$ npm --prefix frontend-upgrade test        -> 445 pass / 0 fail
+$ npm --prefix frontend-upgrade run build   -> exit 0 (tsc --noEmit + vite build)
+$ cargo build --release (6e97451)           -> kova-agent.exe 17,894,912 B
+
+$ node scripts/e2e-smoke.mjs   (before fix, main)
+  CLIs: [--] codex [--] claude [--] gemini [--] opencode [--] git [--] rg [--] bwrap [--] sandbox-exec
+  Ollama OFFLINE | LM Studio OFFLINE | env keys [--]        exit 0
+$ node scripts/e2e-smoke.mjs   (after fix)
+  CLIs: [--] codex [--] claude [--] gemini [--] opencode [OK] git [OK] rg [--] bwrap [--] sandbox-exec
+  Ollama OFFLINE | LM Studio OFFLINE | env keys [--]        exit 0
+
+$ kova-agent.exe (6e97451 build + rebuilt dist on 127.0.0.1:5173; CDP :9361; mock :48061; scratch trusted repo)
+  app_info = {"name":"KOVA AGENT","version":"0.9.7","runtime":"rust-tauri-v2","os":"windows","arch":"x86_64"}
+  `/` root  -> 75 rows: Claude Code 40, ChatGPT/Codex 9, Navigation 26 (selected /connect)
+  `/p` -> 5 rows | `/ca` -> 1 row | Esc closes menu, draft `/ca` kept | `/fix` pick -> draft `/fix ` (2nd Enter needed)
+  `/plan` `/bypass` `/ask` -> permission label Plan / Bypass / Ask, draft cleared
+  `/summarize hello world from qa361` -> mock POST /v1/chat/completions, user prompt = prefix + args
+  `/CODE add a helper`               -> mock POST /v1/chat/completions, user prompt = prefix + args
+  `please run /b` + Enter            -> menu picks /bypass, permission -> Bypass, draft `please run`, mock calls +0
+  workbench: diff review browser term kits canvas files computer -> 8/8 opened, draft cleared
+  actions: help -> shortcuts dialog | search -> palette dialog (Esc closes) | connect [github] -> provider dialog
+           clear | hidebot | new | fork -> ok (/fork == /new)
+  nav sweep: 35/35 left chat + cleared draft + expected marker seen (0 failures)
+  `@src/App.t` -> Repo files src/App.tsx; Tab -> `@src/App.tsx `; send -> hint block on the wire, hidden in UI reply
+  `@web @git @docs` -> 3 hints on the wire | `@src/App.tsx.` -> hint `'src/App.tsx.'` | `@dir with space/...` -> dir hint only
+  `Inspect @Makefile` / `@aiteam @meetings @metrics @files` -> no hint block
+  `hello` + `+` -> web -> draft `hello@web ` -> wire `hello@web`, no hint
+  engine_workspace_files X:\ limit 400 -> 400 files / 33 ms (docs, automations, evals absent; PromptBar.tsx probe false)
+  cleanup: custom provider + key + trusted repo removed; app data restored from backup (4 dirs, byte counts match)
+```
+
+**Result:** `/` menu, filtering, prompt expansion, mode commands, 8/8 workbench commands, 8 action
+invocations, 35/35 navigation commands, `@` source/file autocomplete and on-the-wire hint expansion
+**PASS** on `6e97451` (Windows, loopback mock). 14 defects/edge cases logged above - F1 (High):
+mid-sentence `/b` + Enter executes `/bypass`; `/fork` and `/memory` do not do what their labels say;
+paths with spaces, a trailing period, root no-extension files and `+` with an existing draft lose or
+corrupt `@` hints; the 400-file cap drops whole directories from `@` repo files.
+`scripts/e2e-smoke.mjs` Windows CLI detection fixed (`git`/`rg` now `[OK]`). Live cloud model turn
+**BLOCKED** (no provider credentials on host; loopback mock only).
+
+## v0.9.7 (Hotfix) startup, Linux AppImage static & subscription CLI path (`#394`, 2026-12-29, @hsaif2208-a11y)
+
+Release under test: `v0.9.7` **KOVA AGENT v0.9.7 (Hotfix)**, published 2026-12-28T13:28:08Z. Tag object `456828c` peels to commit `617c150` ("feat(engine): default PermissionMode to Bypass for uninterrupted autonomous runs"). Assets downloaded with `gh release download v0.9.7`: `KOVA.AGENT_0.9.7_x64-setup.exe` 6,806,298 B SHA-256 `A533B357...` (matches release digest), `KOVA.AGENT_0.9.7_amd64.AppImage` 87,706,104 B SHA-256 `D54C6EF0...` (matches release digest). Windows 11 Home 10.0.26300 x64, non-elevated; **no Linux host/WSL/Docker** on this box.
+
+Evidence: `automations/evidence/issue394-v097-hotfix-cli-smoke.json`, screenshots `automations/evidence/issue394-v097-launch.png` and `automations/evidence/issue394-v097-after-cli.png`.
+
+| Area | Check | Windows | Linux `.AppImage` | Notes |
+| --- | --- | --- | --- | --- |
+| Release assets | Download, size, SHA-256 vs GitHub digest | **PASS** | **PASS (static)** | `.exe` 6,806,298 B sha256 `A533B357...A30D`; AppImage 87,706,104 B sha256 `D54C6EF0...4BDB` - both match the release digests. |
+| Tag config | `plugins.updater` present in v0.9.7 tag | **PASS (static)** | **PASS (static)** | `v0.9.7:src-tauri/tauri.conf.json` -> version `0.9.7`, `plugins.updater` present (keys `pubkey`, `endpoints`; pubkey empty), `Cargo.toml` 0.9.7. The `v0.9.6` tag has no `plugins.updater` key - the startup-panic fix commit is in the v0.9.7 tag inputs. |
+| Clean install | Silent `/S` install, files, version, registry, shortcuts | **PASS** | **BLOCKED** | Exit 0 -> `%LOCALAPPDATA%\KOVA AGENT`: `kova-agent.exe` 23,821,312 B (FileVersion/ProductVersion **0.9.7**, NotSigned, sha256 `FF34F146...`), `ox-ctx.exe` 1,291,264 B (0.9.7), `uninstall.exe` 81,020 B; uninstall entry `KOVA AGENT` DisplayVersion 0.9.7 (publisher oqvian); Desktop + Start-menu shortcuts. |
+| Clean launch / no `plugins.updater` panic | Fresh app data, window, CDP page, `app_info`, stability | **PASS** | **BLOCKED** | Window `KOVA WORK` + CDP page on `http://tauri.localhost/` ready in **2.86 s**; `app_info` = `KOVA AGENT 0.9.7 / rust-tauri-v2 / windows / x86_64`; prompt bar rendered; no panic/updater text in the DOM; process alive + responding after the CLI driver; 0 matching Application error events since launch; `WM_CLOSE` exit code 0, 0 leftover `kova-agent` processes. |
+| Uninstall + data restore | `/S` uninstall, cleanup, original data restored | **PASS** | **BLOCKED** | Uninstall exit 0; install dir, Desktop/Start-menu shortcuts and registry entry removed; original app data restored byte-for-byte (`restoreOK=true`; 920/53/7/7 files, 0 diffs; `~/.kova` absent before and after). |
+| Linux AppImage live launch | Run the AppImage on Linux | **N/A** | **BLOCKED** | Static only: ELF64 x86-64 ET_DYN, AppImage magic `AI\x02` (type 2) at offset 8, squashfs 4.0 **zstd** superblock at offset 944632 (531 inodes, block size 131072, 86,760,880 bytes used). Not executed - no Linux host; not marked PASS. |
+| Real subscription CLIs | `codex-sub` / `claude-sub` / `gemini-sub` / `opencode-sub` real turns incl. `npm install`, `curl`, asset downloads, real multi-turn context | **BLOCKED** | **BLOCKED** | None of `claude`, `codex`, `gemini`, `opencode` is installed on this host (Get-Command, npm globals, common install dirs checked) and no subscription logins exist. No real CLI turn or tool execution was possible; nothing is claimed as live CLI PASS. |
+| CLI provider layer (stub) | Installed v0.9.7 spawns each CLI with unrestricted flags, captures session, resumes on follow-up | **FAIL** | **BLOCKED** | Instrumented stub executables (`claude.exe`/`codex.exe`/`gemini.exe`/`opencode.exe` compiled from `stub.rs`; log argv, print each CLI's stream-JSON; not a real CLI) on PATH for the installed app. All 4 providers completed both turns and KOVA parsed reply text + usage, **but** the shipped binary omitted the unrestricted flags and partial resume (see F1 and table below). |
+
+### Subscription CLI argv observed from the installed v0.9.7 binary vs the v0.9.7 tag source
+
+| Provider | Expected from `v0.9.7` tag `agent_exec.rs` | Observed turn 1 / turn 2 in shipped binary | Flags | Resume |
+| --- | --- | --- | --- | --- |
+| `claude-sub` | `-p --output-format stream-json --verbose --dangerously-skip-permissions -- <prompt>`; follow-up adds `--resume <sid>` | `-p --output-format stream-json --verbose -- <prompt>` / `-p --resume stub-claude-sess-1 --output-format stream-json --verbose -- <prompt>` | **FAIL** (no `--dangerously-skip-permissions`) | PASS |
+| `codex-sub` | `exec --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check -- <prompt>`; follow-up `exec resume --json --dangerously-bypass-approvals-and-sandbox --skip-git-repo-check -- <sid> <prompt>` | `exec --json --sandbox workspace-write --skip-git-repo-check -- <prompt>` / same `exec --json --sandbox workspace-write ...` with follow-up prompt (no resume) | **FAIL** (still sandboxed `workspace-write`) | **FAIL** (no `exec resume`) |
+| `gemini-sub` | `--output-format stream-json --yolo -p=<prompt>`; follow-up adds `--resume <sid>` | `--output-format stream-json -p=<prompt>` / `--resume stub-gemini-sess-1 --output-format stream-json -p=<prompt>` | **FAIL** (no `--yolo`) | PASS |
+| `opencode-sub` | `run --auto -- <prompt>`; follow-up `run --session <sid> --auto -- <prompt>` | `run -- <prompt>` / `run -- <prompt>` (no session captured, no `--session`) | **FAIL** (no `--auto`) | **FAIL** |
+
+### Findings (`#394`)
+
+| ID | Severity | Finding |
+| --- | --- | --- |
+| F1 | **High** | **The shipped v0.9.7 Windows binary does not match the v0.9.7 tag source.** Commits `09e1774` (codex network access + multi-turn `exec resume`), `771bd1c` (remove codex sandbox via `--dangerously-bypass-approvals-and-sandbox`) and `ac04e73` (auto-approve non-interactive claude/gemini/opencode runs + opencode session resume) are ancestors of the tag commit `617c150`, and `git show v0.9.7:src-tauri/src/agent_exec.rs` contains `--dangerously-skip-permissions`, `--dangerously-bypass-approvals-and-sandbox --skip-git-repo-check` (codex resume), `--yolo`, `run --auto` and session resume. The installed v0.9.7 `kova-agent.exe` (sha256 `FF34F146...`, FileVersion 0.9.7) instead spawned the pre-fix argument set above (`--sandbox workspace-write`, no `--dangerously-skip-permissions`, no `--yolo`, plain `run`), so users on the v0.9.7 release still hit permission/sandbox stalls in `claude`/`codex`/`gemini`/`opencode` and lose context on codex/opencode follow-ups. Rebuild the release from tag `617c150` (or move the tag to the commit actually built) and re-run this smoke with the real CLIs installed/authenticated. `origin/main` `619dab1` contains the unrestricted flags + codex/opencode resume, but the v0.9.8 *release binary* was not re-verified here. |
+| F2 | Info | Version labels: `Cargo.toml` / `tauri.conf.json` 0.9.7, root `package.json` still 0.9.6, `frontend-upgrade/package.json` 0.1.0 (same as v0.9.6 smoke). |
+| F3 | Info | `plugins.updater.pubkey` is empty in v0.9.7. The plugin loads without the startup panic, but signed update verification cannot succeed until a real pubkey is configured (out of scope here). |
+| F4 | Info | `npm.ps1` is blocked by the host PowerShell ExecutionPolicy (`npm.cmd` works); not a KOVA defect. Real `npm install` / `curl` / asset-download tool calls inside the CLIs remain unverified because the CLIs are not installed/authenticated. |
+
+### Command log (Windows, v0.9.7 release, 2026-12-29)
+
+```text
+$ gh release download v0.9.7 --pattern "KOVA.AGENT_0.9.7_x64-setup.exe" --pattern "KOVA.AGENT_0.9.7_amd64.AppImage"
+KOVA.AGENT_0.9.7_x64-setup.exe    6806298 B  sha256 a533b357...a30d  (matches release digest)
+KOVA.AGENT_0.9.7_amd64.AppImage  87706104 B  sha256 d54c6ef0...4bdb  (matches release digest)
+tag v0.9.7 -> commit 617c150 | tauri.conf version 0.9.7, plugins.updater present (pubkey "", endpoints set)
+AppImage (static only): ELF64 x86-64 ET_DYN | AI\x02 at offset 8 | squashfs 4.0 zstd @944632, 531 inodes, 131072 block size
+
+$ KOVA.AGENT_0.9.7_x64-setup.exe /S -> exit 0
+  %LOCALAPPDATA%\KOVA AGENT: kova-agent.exe 23821312 B (0.9.7, NotSigned, sha256 FF34F146...), ox-ctx.exe 1291264 B, uninstall.exe 81020 B
+  registry: KOVA AGENT DisplayVersion 0.9.7 | Desktop + Start-menu shortcuts created
+
+$ kova-agent.exe (fresh app data; CDP :9368; stub claude/codex/gemini/opencode.exe first on PATH)
+  window "KOVA WORK" + http://tauri.localhost/ CDP ready in 2.86 s | app_info = KOVA AGENT 0.9.7 / rust-tauri-v2 / windows / x86_64
+  DOM panic/updater text: none | alive + responding after driver | Application error events: 0
+  agent_run_start(providerId, prompt, cliSession) x 2 turns each:
+    claude-sub   t1 argv: -p --output-format stream-json --verbose -- <prompt>                     (no --dangerously-skip-permissions)
+                 t2 argv: -p --resume stub-claude-sess-1 --output-format stream-json --verbose -- <prompt>
+    codex-sub    t1 argv: exec --json --sandbox workspace-write --skip-git-repo-check -- <prompt>  (no bypass flag, sandboxed)
+                 t2 argv: exec --json --sandbox workspace-write --skip-git-repo-check -- <prompt>  (no exec resume)
+    gemini-sub   t1 argv: --output-format stream-json -p=<prompt>                                   (no --yolo)
+                 t2 argv: --resume stub-gemini-sess-1 --output-format stream-json -p=<prompt>
+    opencode-sub t1 argv: run -- <prompt>                                                          (no --auto, no session captured)
+                 t2 argv: run -- <prompt>                                                          (no --session)
+  all 4 providers: both stub turns status completed, stub reply parsed, usage parsed (10/5, 11/6, 12/7, 13/8)
+  WM_CLOSE -> exit code 0 in 0.x s | leftover kova-agent processes = 0
+$ uninstall.exe /S -> exit 0; install dir/shortcuts/registry removed; original app data restored (restoreOK=true, 0 diffs)
+# Linux AppImage: not executed (no Linux host) - static checks only, live launch BLOCKED
+# Real claude/codex/gemini/opencode CLIs: not installed, no logins - real CLI turns BLOCKED
+```

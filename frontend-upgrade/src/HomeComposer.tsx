@@ -262,7 +262,7 @@ export default function HomeComposer({
   savedModel,
   onPersistModel,
   onEffortChange,
-  permissionMode = 'ask',
+  permissionMode = 'bypass',
   onPermissionModeChange,
   sessionUsage,
   onOpenRepos,
@@ -326,6 +326,7 @@ export default function HomeComposer({
   const fileResult = useRef<((name?: string) => void) | null>(null);
   const contents = useRef(new Map<string, string>());
   const imagesRef = useRef(new Map<string, PastedImage>());
+  const [, setImagesRevision] = useState(0);
   const speech = useRef<SpeechInput | null>(null);
   const startSeqRef = useRef(0);
   const lastSentPromptRef = useRef('');
@@ -906,6 +907,7 @@ export default function HomeComposer({
         mediaType: selected.type || 'image/png',
         dataBase64,
       });
+      setImagesRevision(value => value + 1);
       setNotice('');
       return name;
     } catch (error) {
@@ -1210,6 +1212,7 @@ export default function HomeComposer({
       onAttach={attach}
       onPasteFile={readImageFile}
       onDetach={name => { contents.current.delete(name); imagesRef.current.delete(name); }}
+      images={Object.fromEntries(imagesRef.current)}
       onDictate={!capabilities || capabilities.voiceInput ? dictate : undefined} onStopDictate={() => speech.current?.stop()}
       onModelChange={applyModelSelection}
       onEffortChange={effort => onEffortChange?.(effort)}

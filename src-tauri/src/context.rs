@@ -2566,6 +2566,31 @@ pub fn search_codebase_bm25(
         if score <= 0.0 {
             continue;
         }
+        // Path & filename stem boosts + exact symbol definition boost (#347).
+        let path_tokens = tokenize_code_terms(&doc.rel);
+        let file_stem = Path::new(&doc.rel)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        let stem_tokens = tokenize_code_terms(file_stem);
+        let lower_content = doc.content.to_ascii_lowercase();
+        for qt in &q_terms {
+            if path_tokens.contains(qt) {
+                score += 2.5;
+            }
+            if stem_tokens.contains(qt) {
+                score += 1.5;
+            }
+            const DEF_PREFIXES: &[&str] = &[
+                "fn ", "struct ", "enum ", "trait ", "function ", "class ", "const ", "def ",
+            ];
+            if DEF_PREFIXES
+                .iter()
+                .any(|p| lower_content.contains(&format!("{p}{qt}")))
+            {
+                score += 2.0;
+            }
+        }
         let mut best_line = 1usize;
         let mut best_count = 0usize;
         let mut best_snippet = String::new();
@@ -2623,6 +2648,32 @@ mod bm25_tests {
         let hits = search_codebase_bm25(&dir, "verify_auth token", 5).unwrap();
         assert!(!hits.is_empty());
         assert_eq!(hits[0].file, "auth.ts");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_codebase_bm25_boosts_matching_path_and_symbol_definitions() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova_bm25_boost_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("src/notes.txt"),
+            "verify_auth verify_auth verify_auth verify_auth mentioned in notes\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("src/verify_auth.rs"),
+            "pub fn verify_auth(token: &str) -> bool { !token.is_empty() }\n",
+        )
+        .unwrap();
+        let hits = search_codebase_bm25(&dir, "verify_auth", 5).unwrap();
+        assert!(!hits.is_empty());
+        assert_eq!(hits[0].file, "src/verify_auth.rs");
         let _ = fs::remove_dir_all(&dir);
     }
 }

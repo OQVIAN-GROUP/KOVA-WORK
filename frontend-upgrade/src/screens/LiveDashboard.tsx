@@ -16,6 +16,7 @@ import {
   createLiveEventBuffer,
   eventKindLabel,
   filterLiveEvents,
+  filterEventsBySeverityAndSource,
   isHarnessEvent,
   LIVE_EVENT_KINDS,
   mergeLiveEvents,
@@ -39,10 +40,10 @@ const kinds = LIVE_EVENT_KINDS;
 function previewEvents(): HarnessEvent[] {
   const now = Date.now();
   return [
-    { id: 4, kind: 'task_started', actor: 'Atlas', ts: now - 15000, payload: { taskId: 'API validation' } },
-    { id: 3, kind: 'verify_finished', actor: 'Forge', ts: now - 45000, payload: { ok: true } },
-    { id: 2, kind: 'lease_claimed', actor: 'Atlas', ts: now - 60000, payload: { taskId: 'API validation' } },
-    { id: 1, kind: 'handoff_write', actor: 'Forge', ts: now - 90000, payload: { taskId: 'Release review' } },
+    { id: 4, seq: 4, kind: 'task_started', actor: 'Atlas', ts: now - 15000, payload: { taskId: 'API validation' }, severity: 'info', source: 'runner' },
+    { id: 3, seq: 3, kind: 'verify_finished', actor: 'Forge', ts: now - 45000, payload: { ok: true }, severity: 'info', source: 'runner' },
+    { id: 2, seq: 2, kind: 'lease_claimed', actor: 'Atlas', ts: now - 60000, payload: { taskId: 'API validation' }, severity: 'info', source: 'harness' },
+    { id: 1, seq: 1, kind: 'handoff_write', actor: 'Forge', ts: now - 90000, payload: { taskId: 'Release review' }, severity: 'info', source: 'harness' },
   ];
 }
 
@@ -66,6 +67,8 @@ export default function LiveDashboard() {
   const [droppedEvents, setDroppedEvents] = useState(0);
   const [subscribers, setSubscribers] = useState(0);
   const [kindFilter, setKindFilter] = useState('all');
+  const [severityFilter, setSeverityFilter] = useState<'all' | 'error' | 'warn' | 'info'>('all');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'budget' | 'governor' | 'relay'>('all');
   const eventBuffer = useRef(createLiveEventBuffer());
   const pausedRef = useRef(false);
   const [leases, setLeases] = useState<Lease[]>(() => available ? [] : [{ taskId: 'API validation', agentId: 'Atlas', patterns: ['src/api/**'] }]);
@@ -271,8 +274,28 @@ export default function LiveDashboard() {
     setBufferedCount(0);
   }
 
-  const visibleEvents = filterLiveEvents(events, kindFilter)
-    .filter(event => !selectedAgent || event.actor === selectedAgent);
+  async function fetchFilteredEvents() {
+    if (!available) return;
+    const sev = severityFilter === 'all' ? undefined : severityFilter === 'error' ? 'critical' : severityFilter;
+    const src = sourceFilter === 'all' ? undefined : sourceFilter;
+    try {
+      const result = await invoke<HarnessEvent[]>('event_stream_filtered', { severity: sev, source: src, limit: 64 });
+      setEvents(Array.isArray(result) ? result : []);
+    } catch {
+      setEvents([]);
+    }
+  }
+
+  const visibleEvents = filterEventsBySeverityAndSource(
+    filterLiveEvents(events, kindFilter)
+      .filter(event => !selectedAgent || event.actor === selectedAgent),
+    severityFilter,
+    sourceFilter,
+  );
+
+  useEffect(() => {
+    void fetchFilteredEvents();
+  }, [severityFilter, sourceFilter, available]);
 
   async function checkLeases(event: React.FormEvent) {
     event.preventDefault();
@@ -492,6 +515,34 @@ export default function LiveDashboard() {
             <option value="all">All event types</option>
             {kinds.map(kind => <option key={kind} value={kind}>{eventKindLabel(kind)}</option>)}
           </select>
+          <div className="kova-ops-chip-group">
+            <button type="button" className={`kova-ops-chip ${severityFilter === 'all' ? 'kova-ops-chip--selected' : ''}`} onClick={() => setSeverityFilter('all')}>
+              All
+            </button>
+            <button type="button" className={`kova-ops-chip ${severityFilter === 'warn' ? 'kova-ops-chip--selected' : ''}`} onClick={() => setSeverityFilter('warn')}>
+              Warn
+            </button>
+            <button type="button" className={`kova-ops-chip ${severityFilter === 'error' ? 'kova-ops-chip--selected' : ''}`} onClick={() => setSeverityFilter('error')}>
+              Error
+            </button>
+            <button type="button" className={`kova-ops-chip ${severityFilter === 'info' ? 'kova-ops-chip--selected' : ''}`} onClick={() => setSeverityFilter('info')}>
+              Info
+            </button>
+          </div>
+          <div className="kova-ops-chip-group">
+            <button type="button" className={`kova-ops-chip ${sourceFilter === 'all' ? 'kova-ops-chip--selected' : ''}`} onClick={() => setSourceFilter('all')}>
+              All
+            </button>
+            <button type="button" className={`kova-ops-chip ${sourceFilter === 'budget' ? 'kova-ops-chip--selected' : ''}`} onClick={() => setSourceFilter('budget')}>
+              Budget
+            </button>
+            <button type="button" className={`kova-ops-chip ${sourceFilter === 'governor' ? 'kova-ops-chip--selected' : ''}`} onClick={() => setSourceFilter('governor')}>
+              Governor
+            </button>
+            <button type="button" className={`kova-ops-chip ${sourceFilter === 'relay' ? 'kova-ops-chip--selected' : ''}`} onClick={() => setSourceFilter('relay')}>
+              Relay
+            </button>
+          </div>
           <button type="button" className="ops-btn ops-btn--sm" aria-pressed={paused} onClick={togglePaused}>
             {paused ? 'Resume stream' : 'Pause stream'}
           </button>

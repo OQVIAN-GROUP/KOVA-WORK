@@ -35,6 +35,7 @@ import { modelAuthMode, modelLogo } from '../modelPresentation';
 import { groupPickerModels, type ModelAuthMode } from '../modelIdentity';
 import { RECENT_MODELS_STORAGE_KEY } from '../lastModel';
 import { parsePromptToken, type PromptToken } from '../promptTokens';
+import { capabilityChips, fetchProviderCapabilities, type ProviderCapabilities } from '../providersCapabilities';
 import {
   groupAutocompleteRows,
   matchRepoFiles,
@@ -120,6 +121,7 @@ export interface PromptBarProps {
   pressScale?: number;
   className?: string;
   onRecallLastPrompt?: () => void;
+  images?: Record<string, { mediaType: string; dataBase64: string }>;
 }
 
 type Row = {
@@ -298,6 +300,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onPasteFile,
   onDetach,
   onRecallLastPrompt,
+  images,
   onDictate,
   background = '#19191b',
   color = '#fafafa',
@@ -343,6 +346,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const modelOptionRef = useRef<HTMLButtonElement>(null);
   const [modelOpen, setModelOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
+  const [capabilities, setCapabilities] = useState<Record<string, ProviderCapabilities>>({});
   const [modelMode, setModelMode] = useState<ModelAuthMode>('api');
   const [modelProviderId, setModelProviderId] = useState<string>();
   const [activeModelIndex, setActiveModelIndex] = useState<number>();
@@ -355,6 +359,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
       return [];
     }
   });
+  useEffect(() => {
+    void fetchProviderCapabilities().then(setCapabilities);
+  }, []);
   const [effortOpen, setEffortOpen] = useState(false);
   const model: PromptBarModel | undefined = models.find(m => m.key === modelKey) ?? (modelKey ? models[0] : { key: '', name: 'Select a model' });
   const selectedModelLogo = model && modelLogo(model.key, model.name, model.group);
@@ -1056,6 +1063,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   <div className="prompt-bar__providers" role="radiogroup" aria-label="Model providers">
                     {modelGroups.map(group => {
                       const logo = modelLogo(group.brand, group.label);
+                      const cap = capabilities[group.brand?.toLowerCase()];
+                      const chips = cap ? capabilityChips(cap) : [];
                       return (
                         <label key={group.id} className="prompt-bar__provider" title={group.label}>
                           <input type="radio" name={`${menuId}-providers`} checked={group.id === modelGroup?.id}
@@ -1064,6 +1073,13 @@ const PromptBar: React.FC<PromptBarProps> = ({
                             {logo ? <img className="prompt-bar__brand-mark" src={logo} alt="" /> : group.label.charAt(0).toUpperCase()}
                           </span>
                           <span className="prompt-bar__row-name">{group.label}</span>
+                          {chips.length > 0 && (
+                            <span className="prompt-bar__cap-chips">
+                              {chips.map((chip: string, i: number) => (
+                                <span key={chip} className="prompt-bar__cap-chip">{chip}</span>
+                              ))}
+                            </span>
+                          )}
                         </label>
                       );
                     })}
@@ -1162,6 +1178,35 @@ const PromptBar: React.FC<PromptBarProps> = ({
         ref={fieldRef}
         className="prompt-bar__field"
         role="presentation"
+        onDragOver={e => {
+          e.preventDefault();
+        }}
+        onDrop={e => {
+          e.preventDefault();
+          const pasted: File[] = [];
+          const items = e.dataTransfer?.items;
+          if (items) {
+            for (const item of Array.from(items)) {
+              if (item.kind === 'file' && item.type.startsWith('image/')) {
+                const file = item.getAsFile();
+                if (file) pasted.push(file);
+              }
+            }
+          }
+          if (pasted.length === 0 && e.dataTransfer?.files) {
+            for (const file of Array.from(e.dataTransfer.files)) {
+              if (file.type.startsWith('image/')) pasted.push(file);
+            }
+          }
+          if (pasted.length === 0 || !latest.current.onPasteFile) return;
+          for (const file of pasted) {
+            Promise.resolve(latest.current.onPasteFile(file)).then(name => {
+              if (typeof name === 'string' && name) {
+                setAttachments(a => (a.includes(name) ? a : [...a, name]));
+              }
+            }).catch(() => {});
+          }
+        }}
         onPointerDown={e => {
           if (e.target === e.currentTarget || e.target === inputRef.current) closeMenus();
         }}
@@ -1179,27 +1224,50 @@ const PromptBar: React.FC<PromptBarProps> = ({
         />
         {attachments.length > 0 ? (
           <div className="prompt-bar__chips">
-            {attachments.map((file, i) => (
-              <span key={`${file}-${i}`} className="prompt-bar__chip">
-                <HugeiconsIcon icon={File02Icon} size={12} strokeWidth={2} />
-                <span className="prompt-bar__chip-name">{file}</span>
-                <button
-                  type="button"
-                  className="prompt-bar__chip-x"
-                  aria-label={`Remove ${file}`}
-                  onClick={() => {
-                    setAttachments(a => {
-                      const next = a.filter((_, j) => j !== i);
-                      if (!next.includes(file)) latest.current.onDetach?.(file);
-                      return next;
-                    });
-                    focusInput();
-                  }}
-                >
-                  <HugeiconsIcon icon={Cancel01Icon} size={10} strokeWidth={2.5} />
-                </button>
-              </span>
-            ))}
+            {attachments.map((file, i) => {
+              const image = images?.[file];
+              const removeFile = () => {
+                setAttachments(a => {
+                  const next = a.filter((_, j) => j !== i);
+                  if (!next.includes(file)) latest.current.onDetach?.(file);
+                  return next;
+                });
+                focusInput();
+              };
+              if (image && image.mediaType.startsWith('image/')) {
+                return (
+                  <span key={`${file}-${i}`} className="prompt-bar__chip prompt-bar__chip--image">
+                    <img
+                      className="prompt-bar__chip-thumb"
+                      src={`data:${image.mediaType};base64,${image.dataBase64}`}
+                      alt={file}
+                    />
+                    <button
+                      type="button"
+                      className="prompt-bar__chip-x"
+                      aria-label={`Remove ${file}`}
+                      onClick={removeFile}
+                    >
+                      <HugeiconsIcon icon={Cancel01Icon} size={10} strokeWidth={2.5} />
+                    </button>
+                  </span>
+                );
+              }
+              return (
+                <span key={`${file}-${i}`} className="prompt-bar__chip">
+                  <HugeiconsIcon icon={File02Icon} size={12} strokeWidth={2} />
+                  <span className="prompt-bar__chip-name">{file}</span>
+                  <button
+                    type="button"
+                    className="prompt-bar__chip-x"
+                    aria-label={`Remove ${file}`}
+                    onClick={removeFile}
+                  >
+                    <HugeiconsIcon icon={Cancel01Icon} size={10} strokeWidth={2.5} />
+                  </button>
+                </span>
+              );
+            })}
           </div>
         ) : null}
 
