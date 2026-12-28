@@ -2209,11 +2209,15 @@ pub(crate) fn discover_available_skills(repo_root: &Path) -> Vec<DiscoveredSkill
         }
     }
 
-    // 2. Repo-local skills (<repo>/skills/<slug>/SKILL.md and skills/auto/<slug>/SKILL.md).
+    // 2. Repo-local skills (<repo>/.claude/skills, <repo>/.kova/skills, <repo>/skills).
+    scan_skills_dir(&repo_root.join(".claude").join("skills"), "repo", &mut out, &mut seen);
+    scan_skills_dir(&repo_root.join(".kova").join("skills"), "repo", &mut out, &mut seen);
     scan_skills_dir(&repo_root.join("skills"), "repo", &mut out, &mut seen);
 
-    // 3. Global user skills (~/.agents/skills/ and ~/.gemini/skills/).
+    // 3. Global user skills (~/.kova/skills, ~/.claude/skills, ~/.agents/skills, ~/.gemini/skills).
     if let Some(home) = dirs::home_dir() {
+        scan_skills_dir(&home.join(".kova").join("skills"), "global", &mut out, &mut seen);
+        scan_skills_dir(&home.join(".claude").join("skills"), "global", &mut out, &mut seen);
         scan_skills_dir(&home.join(".agents").join("skills"), "global", &mut out, &mut seen);
         scan_skills_dir(&home.join(".gemini").join("skills"), "global", &mut out, &mut seen);
     }
@@ -2328,6 +2332,155 @@ pub(crate) fn load_skill_by_id(
     ))
 }
 
+fn copy_dir_recursive_no_git(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("Failed to create '{}': {e}", dst.display()))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("Failed to read '{}': {e}", src.display()))? {
+        let entry = entry.map_err(|e| format!("Dir entry error: {e}"))?;
+        let name = entry.file_name();
+        if name == ".git" {
+            continue;
+        }
+        let src_path = entry.path();
+        let dst_path = dst.join(&name);
+        let meta = fs::symlink_metadata(&src_path).map_err(|e| format!("Stat error: {e}"))?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            copy_dir_recursive_no_git(&src_path, &dst_path)?;
+        } else if meta.is_file() {
+            fs::copy(&src_path, &dst_path)
+                .map_err(|e| format!("Failed to copy '{}': {e}", src_path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn find_skill_dirs(root: &Path, depth: usize, max_depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > max_depth {
+        return;
+    }
+    if root.join("SKILL.md").is_file() {
+        out.push(root.to_path_buf());
+        return;
+    }
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|x| x.path())).collect();
+    children.sort();
+    for child in children {
+        if child.file_name().and_then(|s| s.to_str()) == Some(".git") {
+            continue;
+        }
+        if child.is_dir() {
+            find_skill_dirs(&child, depth + 1, max_depth, out);
+        }
+    }
+}
+
+/// Installs one or more skills from a GitHub URL, `owner/repo` shorthand, or local directory
+/// into `~/.kova/skills` (global) or `<repo>/.claude/skills` (project). Skills hot-reload
+/// immediately on the next `load_skill` / `discover_available_skills` call with zero restart.
+pub(crate) fn install_skill_from_source(
+    repo_root: &Path,
+    raw_source: &str,
+    scope: Option<&str>,
+) -> Result<Value, String> {
+    let trimmed = raw_source.trim();
+    if trimmed.is_empty() {
+        return Err("Skill source cannot be empty".into());
+    }
+    let scope_norm = scope.unwrap_or("global").trim().to_ascii_lowercase();
+    let is_project = matches!(scope_norm.as_str(), "project" | "repo");
+    let dest_base = if is_project {
+        repo_root.join(".claude").join("skills")
+    } else {
+        dirs::home_dir()
+            .ok_or_else(|| "Could not determine home directory".to_string())?
+            .join(".kova")
+            .join("skills")
+    };
+    fs::create_dir_all(&dest_base)
+        .map_err(|e| format!("Failed to create skills directory '{}': {e}", dest_base.display()))?;
+
+    let local_candidate = PathBuf::from(trimmed);
+    let mut temp_clone: Option<PathBuf> = None;
+    let source_dir = if local_candidate.is_dir() {
+        local_candidate
+    } else {
+        let url = if !trimmed.contains("://")
+            && !trimmed.starts_with('/')
+            && !trimmed.starts_with('.')
+            && !trimmed.starts_with("git@")
+            && trimmed.split('/').count() == 2
+        {
+            format!("https://github.com/{trimmed}.git")
+        } else {
+            trimmed.to_string()
+        };
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let tmp = std::env::temp_dir().join(format!("kova-skill-install-{}-{nanos}", std::process::id()));
+        let output = std::process::Command::new("git")
+            .args(["clone", "--depth", "1", &url, &tmp.to_string_lossy()])
+            .output()
+            .map_err(|e| format!("Failed to spawn git clone: {e}"))?;
+        if !output.status.success() {
+            let _ = fs::remove_dir_all(&tmp);
+            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(format!("git clone failed for '{url}': {stderr}"));
+        }
+        temp_clone = Some(tmp.clone());
+        tmp
+    };
+
+    let mut skill_dirs = Vec::new();
+    find_skill_dirs(&source_dir, 0, 3, &mut skill_dirs);
+    if skill_dirs.is_empty() {
+        if let Some(tmp) = temp_clone {
+            let _ = fs::remove_dir_all(tmp);
+        }
+        return Err(format!("No SKILL.md found in '{trimmed}'"));
+    }
+
+    let mut installed = Vec::new();
+    for sdir in skill_dirs {
+        let raw_name = sdir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("skill");
+        let slug = slug_from_text(raw_name);
+        let target = dest_base.join(&slug);
+        if target.exists() {
+            let _ = fs::remove_dir_all(&target);
+        }
+        copy_dir_recursive_no_git(&sdir, &target)?;
+        let content = read_bounded_file(&target.join("SKILL.md")).unwrap_or_default();
+        let (parsed_name, _desc, _ver) = parse_skill_frontmatter(&content);
+        let display_name = if parsed_name.is_empty() { slug.clone() } else { parsed_name };
+        installed.push(json!({
+            "id": slug,
+            "name": display_name,
+            "path": target.to_string_lossy(),
+        }));
+    }
+
+    if let Some(tmp) = temp_clone {
+        let _ = fs::remove_dir_all(tmp);
+    }
+
+    let _ = discover_available_skills(repo_root);
+    Ok(json!({
+        "installed": installed,
+        "scope": if is_project { "project" } else { "global" },
+        "hotReloaded": true,
+        "message": "Skill(s) installed and active immediately — no restart required. Use load_skill with the skill id right away."
+    }))
+}
+
 #[cfg(test)]
 mod skill_loader_tests {
     use super::*;
@@ -2381,6 +2534,29 @@ mod skill_loader_tests {
         assert!(trunc.contains("### Loaded skill: deploy-check"));
         assert!(trunc.contains("[...truncated]"));
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn install_skill_from_local_source_hot_reloads_immediately() {
+        let base = std::env::temp_dir().join(format!("kova-install-skill-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let src = base.join("src").join("demo-ui");
+        let repo = base.join("repo");
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(
+            src.join("SKILL.md"),
+            "---\nname: Demo UI\ndescription: Instant hot-reload test\n---\n# Demo UI\nUse crisp spacing.\n",
+        )
+        .unwrap();
+
+        let res = install_skill_from_source(&repo, &src.to_string_lossy(), Some("project")).unwrap();
+        assert_eq!(res.get("hotReloaded").and_then(Value::as_bool), Some(true));
+        let (id, path, body) = load_skill_by_id(&repo, "demo-ui", 4096).unwrap();
+        assert_eq!(id, "demo-ui");
+        assert!(path.contains(".claude"));
+        assert!(body.contains("Use crisp spacing."));
         let _ = fs::remove_dir_all(&base);
     }
 }

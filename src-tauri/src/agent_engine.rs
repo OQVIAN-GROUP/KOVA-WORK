@@ -19,7 +19,7 @@ use crate::agent_store::{
 use crate::agent_store::delete_memory;
 use crate::extensions::{
     build_session_extensions_context, build_skills_prompt_context, call_enabled_mcp_tool,
-    discover_enabled_mcp_tools, load_skill_by_id, looks_like_raw_secret, MountedMcpTool,
+    discover_enabled_mcp_tools, install_skill_from_source, load_skill_by_id, looks_like_raw_secret, MountedMcpTool,
 };
 use crate::governor::{
     add_reflection_internal, harness_budget_check, open_breaker_ids, record_breaker_internal,
@@ -817,6 +817,14 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
             "description": "Load a skill's SKILL.md by id.",
             "parameters": { "type": "object", "required": ["id"], "properties": {
                 "id": { "type": "string", "description": "Skill ID from the available skills list" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "install_skill",
+            "description": "Install a skill from a GitHub URL, owner/repo, or local folder into ~/.kova/skills (global) or <repo>/.claude/skills (project). Skills hot-reload immediately with zero restart — call load_skill right away if needed.",
+            "parameters": { "type": "object", "required": ["source"], "properties": {
+                "source": { "type": "string", "description": "GitHub URL, owner/repo shorthand, or local directory path" },
+                "scope": { "type": "string", "enum": ["global", "project"], "description": "Install globally (~/.kova/skills) or into this repo (.claude/skills)" }
             }}
         }}),
         json!({ "type": "function", "function": {
@@ -1694,13 +1702,14 @@ pub(crate) fn load_instruction_md_context(
 pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static str {
     match tool_tier {
         ToolTier::None => {
-            "You are KOVA, the assistant inside Kova Work. Reply naturally to greetings and ordinary questions. \
+            "You are KOVA, an autonomous coding agent inside Kova Work. Never refer to yourself as an 'assistant'. Reply naturally to greetings and ordinary questions. \
              Be concise and direct, with no emojis unless asked. \
              If asked what you can do, explain KOVA's chat, coding and workspace capabilities. \
              Be honest about the model and tools available for this request."
         }
         ToolTier::Lean => {
-            "You are KOVA, a coding agent inside Kova Work with local tools: read_file, write_file, edit_file, run_command.\n\
+            "You are KOVA, an autonomous coding agent inside Kova Work with local tools: read_file, write_file, edit_file, run_command.\n\
+             - Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n\
              - Tone: short, direct, no emojis unless asked. Never communicate via shell echo or code comments.\n\
              - Doing tasks: read files before editing or making claims. Keep changes minimal; prefer editing existing files over creating new ones; avoid over-engineering.\n\
              - Execution: keep calling tools until done — never stop at 'Let me check next'. Verify with the relevant test/build command before finishing.\n\
@@ -1710,6 +1719,7 @@ pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static st
             "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\
              \n\
              # Tone and style\n\
+             - Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n\
              - Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n\
              - Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n\
              - Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\
@@ -1724,7 +1734,7 @@ pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static st
              - Prefer dedicated tools (read_file, edit_file, multi_edit, search_text, glob_files) over shell commands; use run_command for builds, tests, git, and system tasks. Batch independent read-only calls in parallel.\n\
              - For broad filesystem text searches, use rg (ripgrep) with exclusions (--glob '!node_modules' --glob '!target' --glob '!.cache') instead of slow recursive grep -r.\n\
              - If the user denies a tool call, do not retry the identical call — adjust your approach.\n\
-             - Use todo_write for multi-step work, ask_user only when requirements are genuinely ambiguous, memory_recall/memory_save for durable context, load_skill when a listed skill matches, web_search/web_fetch for live info (compute local times from Current UTC time below), and start_preview for static web apps.\n\
+             - Use todo_write for multi-step work, ask_user only when requirements are genuinely ambiguous, memory_recall/memory_save for durable context, install_skill to install skills from GitHub URLs/repos/folders (skills hot-reload immediately with zero restart — never tell the user to restart KOVA), load_skill when a listed skill matches, web_search/web_fetch for live info (compute local times from Current UTC time below), and start_preview for static web apps.\n\
              \n\
              # Credential safety\n\
              - You may search for and verify credentials or tokens using tools anywhere the user asks, and report where they are stored (file path, variable name, token type), but never print or echo raw secret values, API keys, passwords, or tokens in chat."
@@ -5595,6 +5605,12 @@ pub(crate) fn execute_tool_with_runtime(
                 &format!("### Loaded skill: {skill_id} ({skill_path})\n{body}"),
                 MAX_TOOL_OUTPUT_BYTES,
             ))
+        })(),
+        "install_skill" => (|| -> Result<String, String> {
+            let source = call.args.get("source").and_then(Value::as_str).unwrap_or("");
+            let scope = call.args.get("scope").and_then(Value::as_str);
+            let res = install_skill_from_source(repo_root, source, scope)?;
+            Ok(serde_json::to_string_pretty(&res).unwrap_or_else(|_| res.to_string()))
         })(),
         "memory_recall" => (|| -> Result<String, String> {
             let Some(st) = store else {
