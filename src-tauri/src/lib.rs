@@ -246,6 +246,8 @@ pub fn run() {
             agent_engine::engine_run_steer,
             agent_engine::engine_run_answer,
             agent_engine::engine_workspace_files,
+            agent_engine::hooks_config_read,
+            agent_engine::hooks_config_write,
             agent_engine::engine_session_compact,
             agent_engine::engine_session_rename,
             agent_engine::engine_session_delete,

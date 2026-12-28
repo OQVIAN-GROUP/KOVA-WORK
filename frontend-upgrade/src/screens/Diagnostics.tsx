@@ -5,6 +5,12 @@ import { getRuntimeHealth, type RuntimeHealth } from '../engineRuntimeIpc';
 import { parseRuntimeHealth } from '../enginePanelLogic';
 import { summarizeRuntimeHealth } from '../runtimeStatusLogic';
 import {
+  parseAppInfo,
+  summarizeDaemonMetrics,
+  type AppInfoView,
+  type DaemonMetricsSummary,
+} from '../appInfoDiagnostics';
+import {
   DIAGNOSTICS_BUCKET_LIMIT,
   DIAGNOSTICS_HARNESS_LIMIT,
   DIAGNOSTICS_ROW_LIMIT,
@@ -142,6 +148,8 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
   const [actionStatus, setActionStatus] = useState('');
   const [runtimeHealth, setRuntimeHealth] = useState<RuntimeHealth | null>(null);
   const [runtimeHealthError, setRuntimeHealthError] = useState('');
+  const [appInfo, setAppInfo] = useState<AppInfoView | null>(null);
+  const [daemonMetrics, setDaemonMetrics] = useState<DaemonMetricsSummary | null>(null);
   const revokeTimers = useRef<number[]>([]);
   const available = isTauri();
 
@@ -246,6 +254,22 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
   }, [available, revision]);
 
   useEffect(() => {
+    if (!available) {
+      setAppInfo(null);
+      setDaemonMetrics(null);
+      return;
+    }
+    let current = true;
+    invoke<unknown>('app_info')
+      .then(raw => { if (current) setAppInfo(parseAppInfo(raw)); })
+      .catch(() => { if (current) setAppInfo(null); });
+    invoke<unknown>('daemon_dashboard')
+      .then(raw => { if (current) setDaemonMetrics(summarizeDaemonMetrics(raw)); })
+      .catch(() => { if (current) setDaemonMetrics(null); });
+    return () => { current = false; };
+  }, [available, revision]);
+
+  useEffect(() => {
     if (!available) return;
     let current = true;
     setData(null);
@@ -293,6 +317,16 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
       </div>
     </header>
     {actionStatus && <p role="status">{actionStatus}</p>}
+    {available && (appInfo || daemonMetrics) && (
+      <section className="kova-ops-panel" aria-label="About and local daemon">
+        <div className="kova-metrics">
+          {appInfo && <div><strong>v{appInfo.version}</strong>{appInfo.name} · {appInfo.os}/{appInfo.arch}</div>}
+          {daemonMetrics && <div><strong>{daemonMetrics.running ? 'Running' : 'Stopped'}</strong>Daemon</div>}
+          {daemonMetrics && <div><strong>{number.format(daemonMetrics.runsCount)}</strong>Daemon /runs</div>}
+          {daemonMetrics && <div><strong>{number.format(daemonMetrics.requestsTotal)}</strong>/metrics reqs</div>}
+        </div>
+      </section>
+    )}
     {!available ? <OpsPreviewGrid
       message="Open the Tauri desktop app to inspect usage totals, audit records, and harness activity."
       capabilities={[
