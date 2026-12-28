@@ -35,6 +35,16 @@ test('engineSnapshotKey detects text growth, tool changes, approvals, and done t
   assert.notEqual(k1, engineSnapshotKey({ ...base, pendingQuestion: { callId: 'q1' } }));
   assert.notEqual(k1, engineSnapshotKey({ ...base, steeredMessages: ['focus on tests'] }));
   assert.notEqual(k1, engineSnapshotKey({ ...base, done: true, status: 'completed' }));
+  assert.notEqual(
+    k1,
+    engineSnapshotKey({ ...base, usage: { totalTokens: 10, cacheReadTokens: 5 } }),
+  );
+  assert.notEqual(
+    k1,
+    engineSnapshotKey({ ...base, usage: { totalTokens: 10, cacheCreationTokens: 3 } }),
+  );
+  assert.notEqual(k1, engineSnapshotKey({ ...base, durationMs: 1200 }));
+  assert.notEqual(k1, engineSnapshotKey({ ...base, tokensPerSec: 48.2 }));
 });
 
 test('buildResumePrompt formats continuation prompt with and without completed tool calls', () => {

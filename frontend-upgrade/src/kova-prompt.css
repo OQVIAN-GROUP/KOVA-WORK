@@ -1415,7 +1415,7 @@
   }
 }
 
-/* Quiet ChatGPT-style generation speed readout inline right of message actions */
+/* Quiet generation telemetry readout inline right of message actions */
 .kova-run-tps {
   margin: 0 0 0 6px;
   color: var(--muted);
@@ -1425,6 +1425,41 @@
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.01em;
   white-space: nowrap;
+}
+
+/* Issue #371 — compact prompt-cache + tok/s badge after completed turns */
+.kova-run-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 8px;
+  padding: 2px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--soft);
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
+}
+
+.kova-run-metric {
+  white-space: nowrap;
+}
+
+.kova-run-metric--cached {
+  color: var(--sp-accent-fill, var(--accent));
+}
+
+.kova-run-metric-sep {
+  color: var(--muted);
+  opacity: 0.6;
+}
+
+[data-theme="light"] .kova-run-metrics {
+  border-color: var(--line);
+  background: var(--soft);
+  color: var(--muted);
 }
 
 .kova-activity-item {

@@ -29,7 +29,9 @@ export function engineSnapshotKey(res: {
   pendingApproval?: { callId: string } | null;
   pendingQuestion?: { callId: string } | null;
   steeredMessages?: ReadonlyArray<string>;
-  usage?: { totalTokens?: number };
+  usage?: { totalTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number };
+  durationMs?: number | null;
+  tokensPerSec?: number | null;
   error?: string | null;
 }): string {
   const lastTool = res.toolCalls[res.toolCalls.length - 1];
@@ -45,6 +47,10 @@ export function engineSnapshotKey(res: {
     res.pendingQuestion?.callId ?? '',
     res.steeredMessages?.length ?? 0,
     res.usage?.totalTokens ?? 0,
+    res.usage?.cacheReadTokens ?? 0,
+    res.usage?.cacheCreationTokens ?? 0,
+    res.durationMs ?? 0,
+    res.tokensPerSec ?? 0,
     res.error ?? '',
   ].join('|');
 }
