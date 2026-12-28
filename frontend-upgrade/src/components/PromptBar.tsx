@@ -454,28 +454,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const list = useMemo<Row[]>(() => {
     if (open === 'at') return atGrouped.rows;
     if (open === 'slash') return slashGrouped.rows;
-    if (open === 'model') {
-      const q = modelSearch.trim().toLowerCase();
-      const matches = models.filter(m => modelAuthMode(m.key, m.group) === modelMode).filter(m => !q ||
-        m.name.toLowerCase().includes(q)
-        || (m.group ?? '').toLowerCase().includes(q)
-        || (m.tag ?? '').toLowerCase().includes(q)
-        || (m.tier ?? '').toLowerCase().includes(q)
-        || (Boolean(m.free) && 'free'.includes(q))
-        || (m.execution === 'direct' ? 'direct completion no tools' : 'coding tools').includes(q)
-        || m.key.toLowerCase().includes(q)
-      );
-      const groups = new Map<string, PromptBarModel[]>();
-      for (const m of matches) {
-        const label = modelGroupLabel(m.key, m.name, m.group);
-        const group = groups.get(label);
-        if (group) group.push(m);
-        else groups.set(label, [m]);
-      }
-      return [...groups.values()].flat();
-    }
     return [];
-  }, [open, modelSearch, modelMode, models, atGrouped, slashGrouped]);
+  }, [open, atGrouped, slashGrouped]);
   const optionGroups: AutocompleteGroup<Row>[] =
     open === 'slash' ? slashGrouped.groups : open === 'at' ? atGrouped.groups : [];
 
