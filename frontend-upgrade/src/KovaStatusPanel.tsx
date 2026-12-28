@@ -5,9 +5,9 @@ import { Icon } from './screens/work-icons';
 import { useVisibilityPoll } from './hooks/useVisibilityPoll';
 import { modelContextWindow } from './engineRouting';
 import { MiniPipIcon, PanelRightIcon } from './KovaWorkbench';
-import { formatCompactUsage, type WorkbenchWidthMode } from './workbenchLogic';
+import { type WorkbenchWidthMode } from './workbenchLogic';
 import { TRUSTED_REPOS_CHANGED_EVENT } from './pickFolder';
-import { RELAY_MAX_BODY } from './relayChat';
+import { resolveContextUsage, formatCompactTokens } from './contextGauge';
 import type { ReportTask } from './reportTasks';
 import {
   cancelAllRuns,
@@ -72,66 +72,12 @@ function pathBasename(dirPath: string): string {
   return parts[parts.length - 1] ?? cleaned;
 }
 
-function formatCompactTokens(tokens: number): string {
-  if (!Number.isFinite(tokens) || tokens <= 0) return '0';
-  if (tokens < 1000) return String(Math.round(tokens));
-  if (tokens < 1_000_000) {
-    const k = tokens / 1000;
-    return `${k < 10 ? k.toFixed(1) : Math.round(k)}k`;
-  }
-  return `${(tokens / 1_000_000).toFixed(1)}M`;
-}
-
-export function computeContextUsage(
-  usedTokens: number,
-  maxTokens: number,
-  draftBytes: number,
-): {
-  used: number;
-  max: number;
-  pct: number;
-  ringPct: number;
-  tone: 'ok' | 'warn' | 'danger';
-  compactLabel: string;
-  detailLabel: string;
-} {
-  const safeMax = Number.isFinite(maxTokens) && maxTokens > 0 ? maxTokens : 250_000;
-  const safeUsed = Number.isFinite(usedTokens) && usedTokens > 0 ? usedTokens : 0;
-  if (safeUsed > 0) {
-    const pct = Math.min(100, Math.round((safeUsed / safeMax) * 100));
-    const ringPct = Math.max(3, pct);
-    const tone: 'ok' | 'warn' | 'danger' = pct >= 85 ? 'danger' : pct >= 60 ? 'warn' : 'ok';
-    return {
-      used: safeUsed,
-      max: safeMax,
-      pct,
-      ringPct,
-      tone,
-      compactLabel: `${formatCompactTokens(safeUsed)} · ${pct}%`,
-      detailLabel: `${formatCompactTokens(safeUsed)} / ${formatCompactTokens(safeMax)} tok`,
-    };
-  }
-  const safeDraft = Number.isFinite(draftBytes) && draftBytes > 0 ? draftBytes : 0;
-  const draftPct = Math.min(100, Math.round((safeDraft / RELAY_MAX_BODY) * 100));
-  const ringPct = safeDraft > 0 ? Math.max(3, draftPct) : 0;
-  return {
-    used: 0,
-    max: safeMax,
-    pct: draftPct,
-    ringPct,
-    tone: 'ok',
-    compactLabel: safeDraft > 0 ? formatBytes(safeDraft) : '0%',
-    detailLabel: `${formatBytes(safeDraft)} / 8 KB draft`,
-  };
-}
-
 /** Circular context-window ring gauge matching desktop agent inspector aesthetics. */
 function UsageRing({ pct, tone }: { pct: number; tone: 'ok' | 'warn' | 'danger' }) {
   const r = 6;
   const c = 2 * Math.PI * r;
   const clamped = Math.max(0, Math.min(100, pct));
   const offset = c - (clamped / 100) * c;
-  const strokeColor = tone === 'danger' ? '#ef4444' : tone === 'warn' ? '#f59e0b' : '#22c55e';
   return (
     <svg className="ksp-ring" data-tone={tone} width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
       <circle className="ksp-ring-track" cx="8" cy="8" r={r} fill="none" strokeWidth="1.9" />
@@ -141,7 +87,6 @@ function UsageRing({ pct, tone }: { pct: number; tone: 'ok' | 'warn' | 'danger' 
         cy="8"
         r={r}
         fill="none"
-        stroke={strokeColor}
         strokeWidth="1.9"
         strokeLinecap="round"
         strokeDasharray={c}
@@ -330,12 +275,11 @@ export default function KovaStatusPanel({
     () => modelContextWindow(runMode === 'cli' ? modelName : (engineModel || modelName), runMode === 'cli' ? cliProviderId : engineProvider),
     [runMode, modelName, engineModel, cliProviderId, engineProvider],
   );
-  const ctxUsage = useMemo(
-    () => computeContextUsage(sessionUsage?.used ?? 0, modelCtx, draftBytes),
+  const contextUsage = useMemo(
+    () => resolveContextUsage({ usedTokens: sessionUsage?.used ?? 0, maxTokens: modelCtx, draftBytes }),
     [sessionUsage?.used, modelCtx, draftBytes],
   );
-  const draftPct = ctxUsage.pct;
-  const draftTone = ctxUsage.tone;
+  const { used: contextUsed, max: contextMax, pct: contextPct, tone: contextTone, ringPct: contextRingPct } = contextUsage;
 
   const taskStats = useMemo(() => {
     if (!tasks || tasks.length === 0) return null;
@@ -369,8 +313,8 @@ export default function KovaStatusPanel({
         title="Context, plugins, skills & MCP"
         onClick={() => setPopover(p => (p === 'context' ? 'none' : 'context'))}
       >
-        <UsageRing pct={ctxUsage.ringPct} tone={draftTone} />
-        <span>{ctxUsage.compactLabel}</span>
+        <UsageRing pct={contextRingPct} tone={contextTone} />
+        <span>{formatCompactTokens(contextUsed)} · {contextPct}%</span>
       </button>
       <button
         type="button"
@@ -454,9 +398,9 @@ export default function KovaStatusPanel({
       {open && (
         <aside className="ksp" data-open="true" aria-label="Session inspector">
           <div className="ksp-head">
-            <UsageRing pct={ctxUsage.ringPct} tone={draftTone} />
+            <UsageRing pct={contextRingPct} tone={contextTone} />
             <span className="ksp-head-title">Context</span>
-            <span className="ksp-head-pct" data-tone={draftTone}>{draftPct}%</span>
+            <span className="ksp-head-pct" data-tone={contextTone}>{contextPct}%</span>
             <span className="ksp-head-chip" data-live={liveOnline ? 'true' : undefined}>
               {available ? 'Desktop' : 'Preview'}
             </span>
@@ -541,13 +485,13 @@ export default function KovaStatusPanel({
             >
               <Icon name="layers" size={11} strokeWidth={1.7} />
               <span>Usage</span>
-              <span className="ksp-group-meta" data-tone={draftTone}>{ctxUsage.detailLabel}</span>
+              <span className="ksp-group-meta" data-tone={contextTone}>{formatCompactTokens(contextUsed)} / {formatCompactTokens(contextMax)}</span>
               <Icon name="chevron-down" size={10} strokeWidth={2} className="ksp-chevron" />
             </button>
             {sectionsOpen.context && (
               <div className="ksp-group-body">
-                <div className="ksp-meter" role="progressbar" aria-label="Draft size" aria-valuemin={0} aria-valuemax={RELAY_MAX_BODY} aria-valuenow={Math.min(draftBytes, RELAY_MAX_BODY)}>
-                  <span className="ksp-meter-fill" data-tone={draftTone} style={{ transform: `scaleX(${draftPct / 100})` }} />
+                <div className="ksp-meter" role="progressbar" aria-label="Context tokens" aria-valuemin={0} aria-valuemax={contextMax} aria-valuenow={Math.min(contextUsed, contextMax)}>
+                  <span className="ksp-meter-fill" data-tone={contextTone} style={{ transform: `scaleX(${contextRingPct / 100})` }} />
                 </div>
                 <div className="ksp-row">
                   <span className="ksp-row-key">
