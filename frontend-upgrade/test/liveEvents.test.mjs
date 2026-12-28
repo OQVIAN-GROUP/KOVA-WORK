@@ -4,6 +4,7 @@ import {
   createLiveEventBuffer,
   eventKindLabel,
   filterLiveEvents,
+  filterEventsBySeverityAndSource,
   isHarnessEvent,
   isEventStreamStatus,
   LIVE_BUFFER_LIMIT,
@@ -18,6 +19,17 @@ const event = (id, kind = 'task_started', ts = id * 1000) => ({
   actor: 'atlas',
   ts,
   payload: { taskId: `task-${id}` },
+});
+
+const fullEvent = (id, severity = 'info', source = 'runner') => ({
+  id,
+  seq: id,
+  kind: 'task_started',
+  actor: 'atlas',
+  ts: id * 1000,
+  payload: { taskId: `task-${id}` },
+  severity,
+  source,
 });
 
 test('isHarnessEvent validates live payloads and optional kind strictly', () => {
@@ -50,6 +62,59 @@ test('filterLiveEvents filters by event type without mutating the view', () => {
   assert.deepEqual(filterLiveEvents(items, 'task_finished').map((item) => item.id), [3]);
   assert.deepEqual(filterLiveEvents(items, 'breaker_tripped'), []);
   assert.equal(items.length, 3);
+});
+
+test('filterEventsBySeverityAndSource filters severity and source chips (#378)', () => {
+  const items = [
+    fullEvent(1, 'critical', 'budget'),
+    fullEvent(2, 'warn', 'governor'),
+    fullEvent(3, 'info', 'relay'),
+    fullEvent(4, 'warn', 'budget'),
+    fullEvent(5, 'critical', 'relay'),
+  ];
+
+  // "error" maps to backend "critical"
+  assert.deepEqual(
+    filterEventsBySeverityAndSource(items, 'error', 'all').map((i) => i.id),
+    [1, 5],
+  );
+  assert.deepEqual(
+    filterEventsBySeverityAndSource(items, 'warn', 'all').map((i) => i.id),
+    [2, 4],
+  );
+  assert.deepEqual(
+    filterEventsBySeverityAndSource(items, 'info', 'all').map((i) => i.id),
+    [3],
+  );
+
+  // source filters
+  assert.deepEqual(
+    filterEventsBySeverityAndSource(items, 'all', 'budget').map((i) => i.id),
+    [1, 4],
+  );
+  assert.deepEqual(
+    filterEventsBySeverityAndSource(items, 'all', 'governor').map((i) => i.id),
+    [2],
+  );
+  assert.deepEqual(
+    filterEventsBySeverityAndSource(items, 'all', 'relay').map((i) => i.id),
+    [3, 5],
+  );
+
+  // combined filter
+  assert.deepEqual(
+    filterEventsBySeverityAndSource(items, 'warn', 'budget').map((i) => i.id),
+    [4],
+  );
+
+  // no-op when all/all
+  assert.deepEqual(
+    filterEventsBySeverityAndSource(items, 'all', 'all').map((i) => i.id),
+    [1, 2, 3, 4, 5],
+  );
+
+  // does not mutate input
+  assert.equal(items.length, 5);
 });
 
 test('paused event buffer preserves events, caps growth and flushes on resume', () => {
