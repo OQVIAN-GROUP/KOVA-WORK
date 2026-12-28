@@ -309,8 +309,15 @@
   min-height: 0;
   margin: 0;
   overflow-y: auto;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
   padding: 6px 3px 20px;
+}
+
+.astra-app[data-kova-layout] .chat-home-inner > .kova-run::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
 }
 
 .astra-app[data-kova-layout] .chat-home-inner > .kova-prompt {

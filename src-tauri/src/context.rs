@@ -1662,6 +1662,8 @@ pub fn ox_syntax_check(content: String, extension: String) -> SyntaxCheckResult 
 
 const CONTEXT_CANDIDATES: &[&str] = &[
     "AGENTS.md",
+    "AGENT.md",
+    "agent.md",
     "CLAUDE.md",
     "GEMINI.md",
     ".hermes.md",
