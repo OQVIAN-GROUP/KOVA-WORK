@@ -10099,6 +10099,47 @@ pub fn engine_doctor_report(
     Ok(engine_doctor_report_inner(active_runs, repo_path))
 }
 
+pub(crate) fn engine_export_diagnostics_inner(active_runs: usize, repo_cwd: Option<&Path>) -> Value {
+    let caps: Vec<Value> = crate::providers::default_providers()
+        .iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "capabilities": crate::providers::summarize_provider_capabilities(p),
+            })
+        })
+        .collect();
+    json!({
+        "schemaVersion": 1,
+        "appVersion": env!("CARGO_PKG_VERSION"),
+        "exportedAtMs": crate::util::now_epoch_ms(),
+        "doctor": engine_doctor_report_inner(active_runs, repo_cwd),
+        "providerCapabilities": caps,
+    })
+}
+
+#[tauri::command]
+pub fn engine_export_diagnostics(
+    engine_state: State<'_, AgentEngineState>,
+    repo_cwd: Option<String>,
+) -> Result<Value, String> {
+    let active_runs = engine_state
+        .0
+        .lock()
+        .map(|runs| {
+            runs.values()
+                .filter(|r| r.snap.lock().map(|s| !s.done).unwrap_or(false))
+                .count()
+        })
+        .unwrap_or(0);
+    let repo_path = repo_cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Path::new);
+    Ok(engine_export_diagnostics_inner(active_runs, repo_path))
+}
+
 #[tauri::command]
 pub fn engine_active_runs_list(engine_state: State<'_, AgentEngineState>) -> Result<Vec<Value>, String> {
     let runs = engine_state
@@ -14176,6 +14217,10 @@ mod tests {
         assert!(report["tools"].get("bwrap").is_some());
         assert!(report["tools"].get("sandbox-exec").is_some());
         assert_eq!(report["repo"]["exists"], true);
+        let bundle = engine_export_diagnostics_inner(0, Some(&dir));
+        assert_eq!(bundle["schemaVersion"], 1);
+        assert!(bundle.get("doctor").is_some());
+        assert!(bundle["providerCapabilities"].is_array());
         let _ = fs::remove_dir_all(&dir);
     }
 

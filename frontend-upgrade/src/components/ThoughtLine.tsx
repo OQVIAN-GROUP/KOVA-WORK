@@ -153,10 +153,11 @@ const ThoughtLine: React.FC<ThoughtLineProps> = ({
     const startedAt = performance.now();
     paint(0);
     const id = setInterval(() => {
+      if (document.hidden) return;
       const ds = Math.floor((performance.now() - startedAt) / 100);
       paint(ds);
       if (settleAfter > 0 && ds >= Math.round(settleAfter * 10)) setAutoSettled(true);
-    }, 100);
+    }, 250);
     return () => clearInterval(id);
   }, [isWorking, elapsed, settleAfter]);
 

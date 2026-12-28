@@ -1,22 +1,34 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { extractReleaseUpdate } from './engineRouting';
-import CommandPalette from './CommandPalette';
-import FirstRunWizard, { resetWizardCompletion } from './FirstRunWizard';
+import { type OperationsTab } from './screens/OperationsHub';
+import WorkspaceSwitcher from './WorkspaceSwitcher';
+const CommandPalette = React.lazy(() => import('./CommandPalette'));
+const FirstRunWizard = React.lazy(() => import('./FirstRunWizard'));
+const OperationsHub = React.lazy(() => import('./screens/OperationsHub'));
+const Vault = React.lazy(() => import('./screens/Vault'));
+const Recent = React.lazy(() => import('./screens/Recent'));
+const WebhookServer = React.lazy(() => import('./screens/WebhookServer'));
+const Groups = React.lazy(() => import('./screens/Groups'));
+const Connected = React.lazy(() => import('./screens/Connected'));
+const HarnessTools = React.lazy(() => import('./screens/HarnessTools'));
+const Jobs = React.lazy(() => import('./screens/Jobs'));
+const Settings = React.lazy(() => import('./screens/Settings'));
+const ContextExplorer = React.lazy(() => import('./screens/ContextExplorer'));
+const Terminal = React.lazy(() => import('./screens/Terminal'));
+const MemoryBrowser = React.lazy(() => import('./MemoryBrowser'));
+const ShortcutsHelp = React.lazy(() => import('./ShortcutsHelp'));
+const ConnectProviderModal = React.lazy(() => import('./components/ConnectProviderModal'));
+const Report = React.lazy(() => import('./screens/Report'));
+const MeetingRoom = React.lazy(() => import('./screens/MeetingRoom'));
+const Tasks = React.lazy(() => import('./screens/Tasks'));
+const AiTeam = React.lazy(() => import('./screens/AiTeam'));
+import Extensions from './screens/Extensions';
+const Connectors = React.lazy(() => import('./screens/Connectors'));
+import { resetWizardCompletion } from './FirstRunWizard';
+import { isOperationsTab } from './screens/OperationsHub';
 import ToastCenter from './ToastCenter';
 import { SplashFeather } from './components/SplashFeather';
-import OperationsHub, { isOperationsTab, type OperationsTab } from './screens/OperationsHub';
-import WorkspaceSwitcher from './WorkspaceSwitcher';
-import Vault from './screens/Vault';
-import Recent from './screens/Recent';
-import WebhookServer from './screens/WebhookServer';
-import Groups from './screens/Groups';
-import Connected from './screens/Connected';
 import { Icon as PageIcon, type WorkIconName } from './screens/work-icons';
-import HarnessTools from './screens/HarnessTools';
-import Jobs from './screens/Jobs';
-import Settings from './screens/Settings';
-import ContextExplorer from './screens/ContextExplorer';
-import Terminal from './screens/Terminal';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { createRoot } from 'react-dom/client';
@@ -31,11 +43,8 @@ import HomeComposer from './HomeComposer';
 import KovaStatusPanel from './KovaStatusPanel';
 import KovaWorkRun from './KovaWorkRun';
 import KovaWorkbench from './KovaWorkbench';
-import MemoryBrowser from './MemoryBrowser';
 import { WORKBENCH_LAUNCHER_ITEMS, type WorkbenchView, type WorkbenchWidthMode } from './workbenchLogic';
 import FloatingAgent from './FloatingAgent';
-import ShortcutsHelp from './ShortcutsHelp';
-import ConnectProviderModal from './components/ConnectProviderModal';
 import BgProcessIndicator from './components/BgProcessIndicator';
 import { isShortcutsHelpTrigger } from './shortcuts';
 import { safeGetItem, safeSetItem } from './storage';
@@ -52,13 +61,7 @@ import { applyReducedMotion, applyTheme, formatSettingsHash, parseSettingsSectio
 import kovaLogo from './assets/kova-logo.png';
 import './screens/settings.css';
 import './compact-type.css';
-import Report from './screens/Report';
 import type { ReportTask } from './reportTasks';
-import MeetingRoom from './screens/MeetingRoom';
-import Tasks from './screens/Tasks';
-import AiTeam from './screens/AiTeam';
-import Extensions from './screens/Extensions';
-import Connectors from './screens/Connectors';
 
 const MeetingRoomView = React.memo(MeetingRoom);
 const TasksView = React.memo(Tasks);
@@ -1203,4 +1206,8 @@ function App() {
     />
   </div>;
 }
-createRoot(document.getElementById('root')!).render(<App/>);
+createRoot(document.getElementById('root')!).render(
+  <React.Suspense fallback={null}>
+    <App />
+  </React.Suspense>
+);

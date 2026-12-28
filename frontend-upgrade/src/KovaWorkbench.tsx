@@ -603,7 +603,9 @@ export default function KovaWorkbench({
       }).catch(() => { if (active) setDeskRuns(null); });
     };
     refreshRuns();
-    const timer = window.setInterval(refreshRuns, 3000);
+    const timer = window.setInterval(() => {
+      if (!document.hidden) refreshRuns();
+    }, 3000);
     return () => { active = false; window.clearInterval(timer); };
   }, [open, activeTab, available]);
 

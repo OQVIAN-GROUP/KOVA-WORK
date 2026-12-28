@@ -251,6 +251,7 @@ pub fn run() {
             agent_engine::engine_repo_git_summary,
             agent_engine::engine_runtime_health,
             agent_engine::engine_doctor_report,
+            agent_engine::engine_export_diagnostics,
             agent_engine::engine_active_runs_list,
             agent_engine::engine_cancel_all,
             agent_engine::engine_subagent_worktree_start,

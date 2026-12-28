@@ -22,15 +22,15 @@ export function KovaThinking({
   useEffect(() => {
     const start = startedAt ?? Date.now();
     setElapsedSec(Math.max(0, Math.floor((Date.now() - start) / 1000)));
-    const verbTimer = window.setInterval(() => {
-      setVerbTick(prev => prev + 1);
-    }, 2400);
-    const clockTimer = window.setInterval(() => {
+    let ticks = 0;
+    const timer = window.setInterval(() => {
+      if (document.hidden) return;
+      ticks += 1;
       setElapsedSec(Math.max(0, Math.floor((Date.now() - start) / 1000)));
-    }, 500);
+      if (ticks % 3 === 0) setVerbTick(prev => prev + 1);
+    }, 1000);
     return () => {
-      window.clearInterval(verbTimer);
-      window.clearInterval(clockTimer);
+      window.clearInterval(timer);
     };
   }, [startedAt]);
 
