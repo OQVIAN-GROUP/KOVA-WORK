@@ -1,5 +1,5 @@
 import CheckpointRestoreDialog from './CheckpointRestoreDialog';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -256,7 +256,7 @@ function RunFooterBadge({ metrics }: { metrics: RunFooterMetrics }) {
   );
 }
 
-export default function KovaWorkRun({
+function KovaWorkRun({
   workspaceId,
   chatSessionId,
   chatSessionTitle,
@@ -1378,21 +1378,37 @@ export default function KovaWorkRun({
     onOpenKit(kit);
   }
 
-  function handleRunScroll() {
-    const el = runScrollRef.current;
-    if (!el) return;
-    const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const near = dist <= 96;
-    nearBottomRef.current = near;
-    setShowJumpDown(!near && el.scrollHeight > el.clientHeight + 48);
-    if (turns.length >= THREAD_VIRTUALIZE_THRESHOLD) {
-      setVirtualScrollTop(el.scrollTop);
-      scrollAnchorRef.current = near ? null : captureScrollAnchor(el, turnsRef.current);
+  const scrollRafRef = useRef<number | null>(null);
+  const turnsLenRef = useRef(0);
+
+  useEffect(() => () => {
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current);
+      scrollRafRef.current = null;
     }
+  }, []);
+
+  function handleRunScroll() {
+    if (scrollRafRef.current !== null) return;
+    scrollRafRef.current = window.requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const el = runScrollRef.current;
+      if (!el) return;
+      const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+      const near = dist <= 96;
+      nearBottomRef.current = near;
+      const shouldShow = !near && el.scrollHeight > el.clientHeight + 48;
+      setShowJumpDown(prev => (prev === shouldShow ? prev : shouldShow));
+      if (turnsRef.current && turnsLenRef.current >= THREAD_VIRTUALIZE_THRESHOLD) {
+        setVirtualScrollTop(el.scrollTop);
+        scrollAnchorRef.current = near ? null : captureScrollAnchor(el, turnsRef.current);
+      }
+    });
   }
 
   const sendPromptRef = useRef(sendInteractivePrompt);
   sendPromptRef.current = sendInteractivePrompt;
+  turnsLenRef.current = turns.length;
   const stableSendPrompt = useCallback((p: string) => sendPromptRef.current(p), []);
   const openCanvasRef = useRef(openCanvasFromSnippet);
   openCanvasRef.current = openCanvasFromSnippet;
@@ -2178,3 +2194,5 @@ export default function KovaWorkRun({
     </section>
   );
 }
+
+export default memo(KovaWorkRun);
