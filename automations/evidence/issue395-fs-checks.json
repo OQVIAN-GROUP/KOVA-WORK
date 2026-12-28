@@ -1,0 +1,40 @@
+﻿{
+    "schedulesAfterMainSha":  "F1B7756475645C977ADF4783F93315AA63A878D4DF34DDDF0FFED1009AB99FF6",
+    "schedulesAfterRestartSha":  "78D811D11C81BCBE91C50F19EFF2F6BA62B2C9B0DC37A2E88C322F9619A537CF",
+    "corruptWrittenSha":  "229739D9E96D341ED140CCB3786312EB584AD76E975BCE8ECDB3194B277175A7",
+    "corruptBytes":  61,
+    "corruptShaAfterPhase":  "229739D9E96D341ED140CCB3786312EB584AD76E975BCE8ECDB3194B277175A7",
+    "corruptUnchanged":  true,
+    "corruptContentAfter":  "{\"schedules\": [ {\"id\": \"qa395-corrupt\", \"name\": \"unterminated",
+    "restoreOK":  true,
+    "restoreDetail":  {
+                          "local-webview":  {
+                                                "beforeCount":  920,
+                                                "afterCount":  920,
+                                                "diffs":  [
+
+                                                          ]
+                                            },
+                          "local-data":  {
+                                             "beforeCount":  53,
+                                             "afterCount":  53,
+                                             "diffs":  [
+
+                                                       ]
+                                         },
+                          "roaming-data":  {
+                                               "beforeCount":  7,
+                                               "afterCount":  7,
+                                               "diffs":  [
+
+                                                         ]
+                                           },
+                          "user-kova":  {
+                                            "beforeCount":  7,
+                                            "afterCount":  7,
+                                            "diffs":  [
+
+                                                      ]
+                                        }
+                      }
+}

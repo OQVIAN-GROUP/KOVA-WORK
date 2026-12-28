@@ -12,6 +12,10 @@ pub const BROWSER_OPEN_EVENT: &str = "kova:browser-open";
 
 static APP_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 static LAST_URL: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+/// Serializes child-webview creation. `browser_embed_open` is an async command
+/// (see the Windows deadlock note below), so two invocations could otherwise
+/// race the `get_webview` check and both try to `add_child` the same label.
+static OPEN_LOCK: Mutex<()> = Mutex::new(());
 
 fn last_url_slot() -> &'static Mutex<Option<String>> {
     LAST_URL.get_or_init(|| Mutex::new(None))
@@ -61,8 +65,16 @@ fn clamp_bounds(x: f64, y: f64, width: f64, height: f64) -> (LogicalPosition<f64
     (LogicalPosition::new(cx, cy), LogicalSize::new(cw, ch))
 }
 
+/// Creates or navigates the built-in child webview.
+///
+/// Must stay `async`: on Windows, `Window::add_child` deadlocks when called
+/// from a synchronous Tauri command (i.e. on the main thread / inside the
+/// WebView2 IPC handler). See the `add_child` "Known issues" note in
+/// `tauri::window` and tauri-apps/wry#583. Async commands run on the async
+/// runtime, so `add_child` can block that worker while the main thread pumps
+/// the event loop and performs the creation.
 #[tauri::command]
-pub fn browser_embed_open(
+pub async fn browser_embed_open(
     app: AppHandle,
     url: String,
     x: f64,
@@ -74,13 +86,24 @@ pub fn browser_embed_open(
     let url_str = parsed.to_string();
     set_last_url(&url_str);
     let (pos, size) = clamp_bounds(x, y, width, height);
+    embed_open_sync(app, &parsed, pos, size)
+}
 
+fn embed_open_sync(
+    app: AppHandle,
+    parsed: &Url,
+    pos: LogicalPosition<f64>,
+    size: LogicalSize<f64>,
+) -> Result<(), String> {
+    // Guard lives only in this synchronous helper so the async command future
+    // never stores a non-Send `MutexGuard`.
+    let _open = OPEN_LOCK.lock().map_err(|_| "browser open lock poisoned".to_string())?;
     if let Some(existing) = app.get_webview(BROWSER_LABEL) {
         let _ = existing.set_position(pos);
         let _ = existing.set_size(size);
         let _ = existing.show();
         existing
-            .navigate(parsed)
+            .navigate(parsed.clone())
             .map_err(|e| format!("Could not navigate embedded browser: {e}"))?;
         return Ok(());
     }
@@ -88,7 +111,7 @@ pub fn browser_embed_open(
     let main_win = app
         .get_window("main")
         .ok_or_else(|| "Main window not available".to_string())?;
-    let builder = WebviewBuilder::new(BROWSER_LABEL, WebviewUrl::External(parsed))
+    let builder = WebviewBuilder::new(BROWSER_LABEL, WebviewUrl::External(parsed.clone()))
         .focused(false)
         .on_page_load(|_webview, payload| {
             let loaded = payload.url().to_string();

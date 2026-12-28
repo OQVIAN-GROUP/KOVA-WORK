@@ -1,0 +1,3218 @@
+{
+  "issue": 395,
+  "phase": "main",
+  "startedAt": "2026-12-28T21:30:07.382Z",
+  "cdpPort": 9365,
+  "mockPort": 48062,
+  "sitePort": 48095,
+  "checks": {
+    "launch": {
+      "url": "http://127.0.0.1:5173/",
+      "title": "KOVA WORK",
+      "appInfo": {
+        "ok": true,
+        "value": {
+          "name": "KOVA AGENT",
+          "version": "0.9.8",
+          "runtime": "rust-tauri-v2",
+          "os": "windows",
+          "arch": "x86_64"
+        },
+        "ms": 5
+      },
+      "dialogText": [],
+      "dismissedFolderDialog": false,
+      "model": {
+        "text": "Select a model",
+        "exists": true
+      },
+      "perm": {
+        "text": "Ask",
+        "aria": "Permission mode"
+      },
+      "folder": "Select folder",
+      "targets": [
+        {
+          "type": "page",
+          "url": "http://127.0.0.1:5173/",
+          "title": "KOVA WORK"
+        }
+      ]
+    },
+    "desktopControl": {
+      "deskdiveBefore": {
+        "ok": true,
+        "ms": 409,
+        "error": null,
+        "value": {
+          "id": "deskdive",
+          "installed": true,
+          "path": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+          "doctorOk": true,
+          "doctorStatus": "ok",
+          "doctorIssues": [],
+          "doctorSummary": "{\"checks\":[{\"detail\":\"active\",\"fix\":null,\"name\":\"Physical input monitoring\",\"ok\":true},{\"detail\":\"available\",\"fix\":null,\"name\":\"Input injection\",\"ok\":true},{\"detail\":\"1920x1080 at (0, 0) · 120.0 DPI (1.25x) primary\",\"fix\":null,\"name\":\"Monitor \\\\\\\\.\\\\DISPLAY1\",\"ok\":true},{\"detail\":\"1.25x\",\"fix\":null,\"name\":\"HUD scale\",\"ok\":true},{\"detail\":\"Native capture cycle check\",\"fix\":null,\"name\":\"Capture excl",
+          "mcpDiscovered": false,
+          "usable": false,
+          "installHint": "irm https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.ps1 | iex"
+        }
+      },
+      "freefall": {
+        "ok": true,
+        "ms": 5,
+        "error": null,
+        "value": {
+          "id": "freefall",
+          "installed": false,
+          "path": null,
+          "doctorOk": false,
+          "doctorStatus": null,
+          "doctorIssues": [],
+          "doctorSummary": null,
+          "mcpDiscovered": false,
+          "usable": false,
+          "installHint": "Install from https://github.com/walidboulanouar/freefall and add `freefall` to PATH"
+        }
+      },
+      "missingId": {
+        "ok": false,
+        "ms": 4,
+        "error": "invalid args `id` for command `desktop_control_status`: command desktop_control_status missing required key id",
+        "value": null
+      },
+      "unknownId": {
+        "ok": false,
+        "ms": 4,
+        "error": "unknown desktop control tool",
+        "value": null
+      },
+      "mcpListBefore": {
+        "ok": true,
+        "ms": 4,
+        "error": null,
+        "value": []
+      },
+      "mcpAdd": {
+        "ok": true,
+        "ms": 9,
+        "error": null,
+        "value": {
+          "id": "deskdive",
+          "name": "DeskDive QA395",
+          "transport": "stdio",
+          "command": "deskdive",
+          "args": [
+            "mcp"
+          ],
+          "url": null,
+          "secretName": null,
+          "enabled": true
+        }
+      },
+      "mcpListAfterAdd": {
+        "ok": true,
+        "ms": 3,
+        "error": null,
+        "value": [
+          {
+            "id": "deskdive",
+            "name": "DeskDive QA395",
+            "transport": "stdio",
+            "command": "deskdive",
+            "args": [
+              "mcp"
+            ],
+            "url": null,
+            "secretName": null,
+            "enabled": true
+          }
+        ]
+      },
+      "deskdiveWithMcp": {
+        "ok": true,
+        "ms": 649,
+        "error": null,
+        "value": {
+          "id": "deskdive",
+          "installed": true,
+          "path": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+          "doctorOk": true,
+          "doctorStatus": "ok",
+          "doctorIssues": [],
+          "doctorSummary": "{\"checks\":[{\"detail\":\"active\",\"fix\":null,\"name\":\"Physical input monitoring\",\"ok\":true},{\"detail\":\"available\",\"fix\":null,\"name\":\"Input injection\",\"ok\":true},{\"detail\":\"1920x1080 at (0, 0) · 120.0 DPI (1.25x) primary\",\"fix\":null,\"name\":\"Monitor \\\\\\\\.\\\\DISPLAY1\",\"ok\":true},{\"detail\":\"1.25x\",\"fix\":null,\"name\":\"HUD scale\",\"ok\":true},{\"detail\":\"Native capture cycle check\",\"fix\":null,\"name\":\"Capture excl",
+          "mcpDiscovered": true,
+          "usable": true,
+          "installHint": "irm https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.ps1 | iex"
+        }
+      },
+      "computerHeadingSeen": true,
+      "computerBadgeWait": true,
+      "computerUi": {
+        "hasDriversHeading": true,
+        "hasDeskDive": true,
+        "hasFreefall": true,
+        "badges": [
+          "Discovered",
+          "Not installed"
+        ],
+        "driversSnippet": " windows / x86_64 Runtime rust-tauri-v2 Desktop control drivers Refresh DeskDive Discovered Path C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe Doctor {\"checks\":[{\"detail\":\"active\",\"fix\":null,\"name\":\"Physical input monitoring\",\"ok\":true},{\"detail\":\"available\",\"fix\":null,\"name\":\"Input injection\",\"ok\":true},{\"detail\":\"1920x1080 at (0, 0) · 120.0 DPI (1.25x) primary\",\"fix\":null,\"name\":\"Monitor \\\\\\\\.\\\\DISPLAY1\",\"ok\":true},{\"detail\":\"1.25x\",\"fix\":null,\"name\":\"HUD scale\",\"ok\":true},{\"detail\":\"Native capture cycle check\",\"fix\":null,\"name\":\"Capture excl No active KOVA runs. Freefall Not installed Install from https://github.com/walidboulanouar/freefall and add `freefall` to PATH Copy Computer actions never run automatically in the background. Ask Select a model Local Select folder 0 / 128k · 0% ↵ send · ⇧↵ newline Model catalog is partial (OpenCode CLI: OpenCode CLI catalog unavailable). Models shown are not the complete catalog.",
+        "deskdiveCards": "sktop control drivers Refresh DeskDive Discovered Path C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe Doctor {\"checks\":[{\"detail\":\"active\",\"fix\":null,\"name\":\"Physical input monitoring\",\"ok\":true},{\"detail\":\"available\",\"fix\":null,\"name\":\"Input injection\",\"ok\":true",
+        "freefallCards": "ure excl No active KOVA runs. Freefall Not installed Install from https://github.com/walidboulanouar/freefall and add `freefall` to PATH Copy Computer actions never run automatically in the background. Ask Select a model Local Select folder 0 / 128k · 0% ↵ send · ⇧↵ new"
+      },
+      "computerShot": {
+        "saved": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue395\\shots\\issue395-computer-tab.png",
+        "bytes": 33295
+      },
+      "mcpRemove": {
+        "ok": true,
+        "ms": 13,
+        "error": null,
+        "value": {
+          "removed": true
+        }
+      },
+      "mcpListAfterRemove": {
+        "ok": true,
+        "ms": 8,
+        "error": null,
+        "value": []
+      },
+      "deskdiveAfterRemove": {
+        "ok": true,
+        "ms": 550,
+        "error": null,
+        "value": {
+          "id": "deskdive",
+          "installed": true,
+          "path": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+          "doctorOk": true,
+          "doctorStatus": "ok",
+          "doctorIssues": [],
+          "doctorSummary": "{\"checks\":[{\"detail\":\"active\",\"fix\":null,\"name\":\"Physical input monitoring\",\"ok\":true},{\"detail\":\"available\",\"fix\":null,\"name\":\"Input injection\",\"ok\":true},{\"detail\":\"1920x1080 at (0, 0) · 120.0 DPI (1.25x) primary\",\"fix\":null,\"name\":\"Monitor \\\\\\\\.\\\\DISPLAY1\",\"ok\":true},{\"detail\":\"1.25x\",\"fix\":null,\"name\":\"HUD scale\",\"ok\":true},{\"detail\":\"Native capture cycle check\",\"fix\":null,\"name\":\"Capture excl",
+          "mcpDiscovered": false,
+          "usable": false,
+          "installHint": "irm https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.ps1 | iex"
+        }
+      }
+    },
+    "providerSetup": {
+      "upsert": {
+        "ok": true,
+        "error": null
+      },
+      "keySet": {
+        "ok": true,
+        "error": null
+      },
+      "trustedRepoAdd": {
+        "ok": true,
+        "error": null,
+        "returned": [
+          "\\\\?\\C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue395\\scratch-repo"
+        ]
+      },
+      "canonicalScratch": "\\\\?\\C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue395\\scratch-repo",
+      "dialogTextAfterReload": [],
+      "folder": {
+        "text": "scratch-repo",
+        "title": "\\\\?\\C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue395\\scratch-repo — click to change folder"
+      },
+      "dialogsNow": [],
+      "model": {
+        "text": "mock-coder",
+        "exists": true
+      },
+      "perm": {
+        "text": "Bypass",
+        "aria": "Permission mode"
+      }
+    },
+    "webFetch": {
+      "perm": {
+        "text": "Bypass",
+        "aria": "Permission mode"
+      },
+      "curlExample": {
+        "scenario": "web-fetch-curl",
+        "prompt": "[[QA395:web-fetch-curl]] Execute the QA395 scenario.",
+        "busies": [],
+        "permBefore": {
+          "text": "Bypass",
+          "aria": "Permission mode"
+        },
+        "prevented": true,
+        "elapsedMs": 299,
+        "finalSeen": true,
+        "busyAfter": false,
+        "visibleDone": true,
+        "draftAfter": "",
+        "requestCount": 2,
+        "requestSequence": [
+          {
+            "step": 0,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:18.120Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 1,
+            "mode": "final",
+            "tool": null,
+            "at": "2026-12-28T21:30:18.426Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          }
+        ],
+        "toolResults": [
+          {
+            "tool_call_id": "call_qa395_web-fetch-curl_0",
+            "name": "web_fetch",
+            "arguments": "{\"url\":\"https://example.com/\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nExample Domain This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.\n</untrusted_external_data>",
+            "contentLength": 243,
+            "latencyMs": 306
+          }
+        ],
+        "assistantToolCalls": [
+          {
+            "step": 0,
+            "name": "web_fetch",
+            "args": "{\"url\":\"https://example.com/\"}"
+          }
+        ]
+      },
+      "curlJsPage": {
+        "scenario": "web-fetch-curl-js",
+        "prompt": "[[QA395:web-fetch-curl-js]] Execute the QA395 scenario.",
+        "busies": [],
+        "permBefore": {
+          "text": "Bypass",
+          "aria": "Permission mode"
+        },
+        "prevented": true,
+        "elapsedMs": 1295,
+        "finalSeen": true,
+        "busyAfter": false,
+        "visibleDone": true,
+        "draftAfter": "",
+        "requestCount": 2,
+        "requestSequence": [
+          {
+            "step": 0,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:19.762Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 1,
+            "mode": "final",
+            "tool": null,
+            "at": "2026-12-28T21:30:20.876Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          }
+        ],
+        "toolResults": [
+          {
+            "tool_call_id": "call_qa395_web-fetch-curl-js_0",
+            "name": "web_fetch",
+            "arguments": "{\"url\":\"https://quotes.toscrape.com/js/\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nQuotes to Scrape\nQuotes to Scrape\nLogin\nNext &rarr;\nQuotes by: GoodReads.com\nMade with ❤ by Zyte\n</untrusted_external_data>",
+            "contentLength": 168,
+            "latencyMs": 1114
+          }
+        ],
+        "assistantToolCalls": [
+          {
+            "step": 0,
+            "name": "web_fetch",
+            "args": "{\"url\":\"https://quotes.toscrape.com/js/\"}"
+          }
+        ]
+      },
+      "renderJs": {
+        "scenario": "web-fetch-renderjs",
+        "prompt": "[[QA395:web-fetch-renderjs]] Execute the QA395 scenario.",
+        "busies": [],
+        "permBefore": {
+          "text": "Bypass",
+          "aria": "Permission mode"
+        },
+        "prevented": true,
+        "elapsedMs": 7899,
+        "finalSeen": true,
+        "busyAfter": false,
+        "visibleDone": true,
+        "draftAfter": "",
+        "requestCount": 4,
+        "requestSequence": [
+          {
+            "step": 0,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:22.352Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 1,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:26.320Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 2,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:28.241Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 3,
+            "mode": "final",
+            "tool": null,
+            "at": "2026-12-28T21:30:30.192Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          }
+        ],
+        "toolResults": [
+          {
+            "tool_call_id": "call_qa395_web-fetch-renderjs_0",
+            "name": "web_fetch",
+            "arguments": "{\"renderJs\":true,\"url\":\"https://quotes.toscrape.com/js/\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nQuotes to Scrape\nQuotes to Scrape\nLogin\n“The world as we have created it is a process of our thinking. It cannot be changed without changing our thinking.” by Albert Einstein Tags: change deep-thoughts thinking world “It is our choices, Harry, that show what we truly are, far more than our abilities.” by J.K. Rowling Tags: abilities choices “There are only two ways to live your life. One is as though nothing is a miracle. The other is as though everything is a miracle.” by Albert Einstein Tags: inspirational life live miracle miracles “The person, be it gentleman or lady, who has not pleasure in a good novel, must be intolerably stupid.” by Jane Austen Tags: aliteracy books classic humor “Imperfection is beauty, madness is genius and it's better to be absolutely ridiculous than absolutely boring.” by Marilyn Monroe Tags: be-yourself inspirational “Try not to become a man of success. Rather become a man of value.” by Albert Einstein Tags: adulthood success value “It is better to be hated for what you are than to be loved for what you are not.” by André Gide Tags: life love “I have not failed. I've just found 10,000 ways that won't work.” by Thomas A. Edison Tags: edison failure inspirational paraphrased “A woman is like a tea bag; you never know how strong it is until it's in hot water.” by Eleanor Roosevelt Tags: misattributed-eleanor-roosevelt “A day without sunshine is like, you know, night.” by Steve Martin Tags: humor obvious simile\nNext →\nQuotes by: GoodReads.com\nMade with ❤ by Zyte\n</untrusted_external_data>",
+            "contentLength": 1584,
+            "latencyMs": 3968
+          },
+          {
+            "tool_call_id": "call_qa395_web-fetch-renderjs_1",
+            "name": "web_fetch",
+            "arguments": "{\"renderJs\":true,\"url\":\"https://example.com/\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nExample Domain This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes. هذا النطاق مُخصص للاستخدام في أمثلة التوثيق دون الحاجة إلى إذن. هذه ليست خدمة، يُرجى تجنب الاعتماد عليها لأغراض الاختبار والمراقبة. 该域名仅用于文档示例，无需获得许可。这并非一项服务，请勿将其用于测试和监控目的。 L’usage de ce domaine est réservé à des exemples de documentation, sans autorisation préalable. Il ne s’agit pas d’un service ; son utilisation à des fins de test ou de surveillance est à éviter. Данный домен предназначен для использования в примерах документации без необходимости получения предварительного разрешения. Это не сервис; не рекомендуется его использование для тестирования и мониторинга. Este dominio está destinado al uso en ejemplos de documentación sin necesidad de permiso. Esto no es un servicio; evitar utilizarlo para realizar pruebas o monitoreos. Learn more\n</untrusted_external_data>",
+            "contentLength": 998,
+            "latencyMs": 1921
+          },
+          {
+            "tool_call_id": "call_qa395_web-fetch-renderjs_2",
+            "name": "web_fetch",
+            "arguments": "{\"renderJs\":true,\"url\":\"https://www.selenium.dev/selenium/web/qa395-missing-page.html\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nPage not found · GitHub Pages\n404\nFile not found\nThe site configured at this address does not\ncontain the requested file.\nIf this is your site, make sure that the filename case matches the URL\nas well as any file permissions.\nFor root URLs (like http://example.com/ ) you must provide an\nindex.html file.\nRead the full documentation\nfor more information about using GitHub Pages .\nGitHub Status —\n@githubstatus\n</untrusted_external_data>",
+            "contentLength": 482,
+            "latencyMs": 1951
+          }
+        ],
+        "assistantToolCalls": [
+          {
+            "step": 0,
+            "name": "web_fetch",
+            "args": "{\"url\":\"https://quotes.toscrape.com/js/\",\"renderJs\":true}"
+          },
+          {
+            "step": 1,
+            "name": "web_fetch",
+            "args": "{\"url\":\"https://example.com/\",\"renderJs\":true}"
+          },
+          {
+            "step": 2,
+            "name": "web_fetch",
+            "args": "{\"url\":\"https://www.selenium.dev/selenium/web/qa395-missing-page.html\",\"renderJs\":true}"
+          }
+        ]
+      },
+      "edges": {
+        "scenario": "web-fetch-edges",
+        "prompt": "[[QA395:web-fetch-edges]] Execute the QA395 scenario.",
+        "busies": [],
+        "permBefore": {
+          "text": "Bypass",
+          "aria": "Permission mode"
+        },
+        "prevented": true,
+        "elapsedMs": 797,
+        "finalSeen": true,
+        "busyAfter": false,
+        "visibleDone": true,
+        "draftAfter": "",
+        "requestCount": 14,
+        "requestSequence": [
+          {
+            "step": 0,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:31.575Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 1,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:31.593Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 2,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:31.611Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 3,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:31.630Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 4,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:31.648Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 5,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:31.802Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 6,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:32.018Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 7,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:32.039Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 8,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:32.057Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 9,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:32.073Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 10,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:32.093Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 11,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:32.111Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 12,
+            "mode": "tool_call",
+            "tool": "web_fetch",
+            "at": "2026-12-28T21:30:32.127Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 13,
+            "mode": "final",
+            "tool": null,
+            "at": "2026-12-28T21:30:32.181Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          }
+        ],
+        "toolResults": [
+          {
+            "tool_call_id": "call_qa395_web-fetch-edges_0",
+            "name": "web_fetch",
+            "arguments": "{\"url\":\"http://127.0.0.1:48095/test.html\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nOnly ports 80 and 443 are allowed for web_fetch\n</untrusted_external_data>",
+            "contentLength": 119,
+            "latencyMs": 18
+          },
+          {
+            "tool_call_id": "call_qa395_web-fetch-edges_1",
+            "name": "web_fetch",
+            "arguments": "{\"url\":\"http://localhost:48095/\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nOnly ports 80 and 443 are allowed for web_fetch\n</untrusted_external_data>",
+            "contentLength": 119,
+            "latencyMs": 18
+          },
+          {
+            "tool_call_id": "call_qa395_web-fetch-edges_2",
+            "name": "web_fetch",
+            "arguments": "{\"url\":\"https://example.com:8443/\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nOnly ports 80 and 443 are allowed for web_fetch\n</untrusted_external_data>",
+            "contentLength": 119,
+            "latencyMs": 19
+          },
+          {
+            "tool_call_id": "call_qa395_web-fetch-edges_3",
+            "name": "web_fetch",
+            "arguments": "{\"url\":\"file:///C:/Windows/win.ini\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nOnly http:// and https:// URLs are allowed\n</untrusted_external_data>",
+            "contentLength": 114,
+            "latencyMs": 18
+          },
+          {
+            "tool_call_id": "call_qa395_web-fetch-edges_4",
+            "name": "web_fetch",
+            "arguments": "{\"url\":\"http://example.com/\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nExample Domain This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.\n</untrusted_external_data>",
+            "contentLength": 243,
+            "latencyMs": 154
+          },
+          {
+            "tool_call_id": "call_qa395_web-fetch-edges_5",
+            "name": "web_fetch",
+            "arguments": "{\"url\":\"https://www.selenium.dev/selenium/web/qa395-missing-page.html\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nPage not found at that URL (HTTP 404).\n</untrusted_external_data>",
+            "contentLength": 110,
+            "latencyMs": 216
+          },
+          {
+            "tool_call_id": "call_qa395_web-fetch-edges_6",
+            "name": "web_fetch",
+            "arguments": "{\"url\":\"http://127.0.0.1/\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nPrivate, loopback, or link-local IP addresses are blocked\n</untrusted_external_data>",
+            "contentLength": 129,
+            "latencyMs": 21
+          },
+          {
+            "tool_call_id": "call_qa395_web-fetch-edges_7",
+            "name": "web_fetch",
+            "arguments": "{\"url\":\"http://localhost/\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nPrivate or local hosts are blocked for web_fetch\n</untrusted_external_data>",
+            "contentLength": 120,
+            "latencyMs": 18
+          },
+          {
+            "tool_call_id": "call_qa395_web-fetch-edges_8",
+            "name": "web_fetch",
+            "arguments": "{\"url\":\"http://[::1]/\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nPrivate, loopback, or link-local IP addresses are blocked\n</untrusted_external_data>",
+            "contentLength": 129,
+            "latencyMs": 17
+          },
+          {
+            "tool_call_id": "call_qa395_web-fetch-edges_9",
+            "name": "web_fetch",
+            "arguments": "{\"url\":\"http://169.254.169.254/latest/meta-data/\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nPrivate, loopback, or link-local IP addresses are blocked\n</untrusted_external_data>",
+            "contentLength": 129,
+            "latencyMs": 19
+          },
+          {
+            "tool_call_id": "call_qa395_web-fetch-edges_10",
+            "name": "web_fetch",
+            "arguments": "{\"url\":\"https://user:pass@example.com/\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nEmbedded credentials in URLs are not allowed\n</untrusted_external_data>",
+            "contentLength": 116,
+            "latencyMs": 18
+          },
+          {
+            "tool_call_id": "call_qa395_web-fetch-edges_11",
+            "name": "web_fetch",
+            "arguments": "{\"url\":\"https://example.com/a b\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nURL must not contain whitespace or control characters\n</untrusted_external_data>",
+            "contentLength": 125,
+            "latencyMs": 16
+          },
+          {
+            "tool_call_id": "call_qa395_web-fetch-edges_12",
+            "name": "web_fetch",
+            "arguments": "{\"url\":\"https://qa395-nonexistent-host.invalid/\"}",
+            "content": "<untrusted_external_data source=\"web_fetch\">\nDNS resolution failed (failing closed): No such host is known. (os error 11001)\n</untrusted_external_data>",
+            "contentLength": 151,
+            "latencyMs": 54
+          }
+        ],
+        "assistantToolCalls": [
+          {
+            "step": 0,
+            "name": "web_fetch",
+            "args": "{\"url\":\"http://127.0.0.1:48095/test.html\"}"
+          },
+          {
+            "step": 1,
+            "name": "web_fetch",
+            "args": "{\"url\":\"http://localhost:48095/\"}"
+          },
+          {
+            "step": 2,
+            "name": "web_fetch",
+            "args": "{\"url\":\"https://example.com:8443/\"}"
+          },
+          {
+            "step": 3,
+            "name": "web_fetch",
+            "args": "{\"url\":\"file:///C:/Windows/win.ini\"}"
+          },
+          {
+            "step": 4,
+            "name": "web_fetch",
+            "args": "{\"url\":\"http://example.com/\"}"
+          },
+          {
+            "step": 5,
+            "name": "web_fetch",
+            "args": "{\"url\":\"https://www.selenium.dev/selenium/web/qa395-missing-page.html\"}"
+          },
+          {
+            "step": 6,
+            "name": "web_fetch",
+            "args": "{\"url\":\"http://127.0.0.1/\"}"
+          },
+          {
+            "step": 7,
+            "name": "web_fetch",
+            "args": "{\"url\":\"http://localhost/\"}"
+          },
+          {
+            "step": 8,
+            "name": "web_fetch",
+            "args": "{\"url\":\"http://[::1]/\"}"
+          },
+          {
+            "step": 9,
+            "name": "web_fetch",
+            "args": "{\"url\":\"http://169.254.169.254/latest/meta-data/\"}"
+          },
+          {
+            "step": 10,
+            "name": "web_fetch",
+            "args": "{\"url\":\"https://user:pass@example.com/\"}"
+          },
+          {
+            "step": 11,
+            "name": "web_fetch",
+            "args": "{\"url\":\"https://example.com/a b\"}"
+          },
+          {
+            "step": 12,
+            "name": "web_fetch",
+            "args": "{\"url\":\"https://qa395-nonexistent-host.invalid/\"}"
+          }
+        ]
+      }
+    },
+    "browserBuiltin": {
+      "embedInvalidFile": {
+        "ok": false,
+        "error": "Only http:// and https:// URLs are allowed",
+        "ms": 6
+      },
+      "embedInvalidJs": {
+        "ok": false,
+        "error": "Only http:// and https:// URLs are allowed",
+        "ms": 4
+      },
+      "empty": {
+        "scenario": "browser-empty",
+        "prompt": "[[QA395:browser-empty]] Execute the QA395 scenario.",
+        "busies": [],
+        "permBefore": {
+          "text": "Bypass",
+          "aria": "Permission mode"
+        },
+        "prevented": true,
+        "elapsedMs": 278,
+        "finalSeen": true,
+        "busyAfter": false,
+        "visibleDone": true,
+        "draftAfter": "",
+        "requestCount": 7,
+        "requestSequence": [
+          {
+            "step": 0,
+            "mode": "tool_call",
+            "tool": "browser_tabs",
+            "at": "2026-12-28T21:30:33.721Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 1,
+            "mode": "tool_call",
+            "tool": "browser_snapshot",
+            "at": "2026-12-28T21:30:33.742Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 2,
+            "mode": "tool_call",
+            "tool": "browser_action",
+            "at": "2026-12-28T21:30:33.766Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 3,
+            "mode": "tool_call",
+            "tool": "browser_action",
+            "at": "2026-12-28T21:30:33.786Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 4,
+            "mode": "tool_call",
+            "tool": "browser_action",
+            "at": "2026-12-28T21:30:33.811Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 5,
+            "mode": "tool_call",
+            "tool": "browser_action",
+            "at": "2026-12-28T21:30:33.834Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 6,
+            "mode": "final",
+            "tool": null,
+            "at": "2026-12-28T21:30:33.913Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          }
+        ],
+        "toolResults": [
+          {
+            "tool_call_id": "call_qa395_browser-empty_0",
+            "name": "browser_tabs",
+            "arguments": "{}",
+            "content": "<untrusted_external_data source=\"browser_tabs\">\n{\"connected\":true,\"note\":\"No page open in the built-in Browser pane yet. Call browser_action with kind=\\\"open_tab\\\" and an http/https url to open one.\",\"source\":\"builtin\",\"tabs\":[]}\n</untrusted_external_data>",
+            "contentLength": 256,
+            "latencyMs": 21
+          },
+          {
+            "tool_call_id": "call_qa395_browser-empty_1",
+            "name": "browser_snapshot",
+            "arguments": "{}",
+            "content": "<untrusted_external_data source=\"browser_snapshot\">\n{\"note\":\"No page is open in the built-in Browser pane yet. Call browser_action with kind=\\\"open_tab\\\" and an http/https url first.\",\"source\":\"builtin\",\"url\":null}\n</untrusted_external_data>",
+            "contentLength": 241,
+            "latencyMs": 24
+          },
+          {
+            "tool_call_id": "call_qa395_browser-empty_2",
+            "name": "browser_action",
+            "arguments": "{\"kind\":\"open_tab\",\"url\":\"http://127.0.0.1:48095/test.html\"}",
+            "content": "Only ports 80 and 443 are allowed for web_fetch",
+            "contentLength": 47,
+            "latencyMs": 20
+          },
+          {
+            "tool_call_id": "call_qa395_browser-empty_3",
+            "name": "browser_action",
+            "arguments": "{\"kind\":\"open_tab\",\"url\":\"http://localhost/\"}",
+            "content": "Private or local hosts are blocked for web_fetch",
+            "contentLength": 48,
+            "latencyMs": 25
+          },
+          {
+            "tool_call_id": "call_qa395_browser-empty_4",
+            "name": "browser_action",
+            "arguments": "{\"kind\":\"click\",\"selector\":\"\"}",
+            "content": "browser_action click requires a CSS selector (1..256 chars)",
+            "contentLength": 59,
+            "latencyMs": 23
+          },
+          {
+            "tool_call_id": "call_qa395_browser-empty_5",
+            "name": "browser_action",
+            "arguments": "{\"kind\":\"hover\",\"selector\":\"#name\"}",
+            "content": "Unsupported browser_action kind: hover",
+            "contentLength": 38,
+            "latencyMs": 79
+          }
+        ],
+        "assistantToolCalls": [
+          {
+            "step": 0,
+            "name": "browser_tabs",
+            "args": "{}"
+          },
+          {
+            "step": 1,
+            "name": "browser_snapshot",
+            "args": "{}"
+          },
+          {
+            "step": 2,
+            "name": "browser_action",
+            "args": "{\"kind\":\"open_tab\",\"url\":\"http://127.0.0.1:48095/test.html\"}"
+          },
+          {
+            "step": 3,
+            "name": "browser_action",
+            "args": "{\"kind\":\"open_tab\",\"url\":\"http://localhost/\"}"
+          },
+          {
+            "step": 4,
+            "name": "browser_action",
+            "args": "{\"kind\":\"click\",\"selector\":\"\"}"
+          },
+          {
+            "step": 5,
+            "name": "browser_action",
+            "args": "{\"kind\":\"hover\",\"selector\":\"#name\"}"
+          }
+        ]
+      },
+      "openPublic": {
+        "scenario": "browser-open-public",
+        "prompt": "[[QA395:browser-open-public]] Execute the QA395 scenario.",
+        "busies": [],
+        "permBefore": {
+          "text": "Bypass",
+          "aria": "Permission mode"
+        },
+        "prevented": true,
+        "elapsedMs": 288,
+        "finalSeen": true,
+        "busyAfter": false,
+        "visibleDone": true,
+        "draftAfter": "",
+        "requestCount": 2,
+        "requestSequence": [
+          {
+            "step": 0,
+            "mode": "tool_call",
+            "tool": "browser_action",
+            "at": "2026-12-28T21:30:35.326Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 1,
+            "mode": "final",
+            "tool": null,
+            "at": "2026-12-28T21:30:35.350Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          }
+        ],
+        "toolResults": [
+          {
+            "tool_call_id": "call_qa395_browser-open-public_0",
+            "name": "browser_action",
+            "arguments": "{\"kind\":\"open_tab\",\"url\":\"https://www.selenium.dev/selenium/web/web-form.html\"}",
+            "content": "{\"kind\":\"open_tab\",\"ok\":true,\"source\":\"builtin\",\"url\":\"https://www.selenium.dev/selenium/web/web-form.html\"}",
+            "contentLength": 108,
+            "latencyMs": 24
+          }
+        ],
+        "assistantToolCalls": [
+          {
+            "step": 0,
+            "name": "browser_action",
+            "args": "{\"kind\":\"open_tab\",\"url\":\"https://www.selenium.dev/selenium/web/web-form.html\"}"
+          }
+        ]
+      },
+      "targetsAfterOpenPublic": [
+        {
+          "type": "page",
+          "url": "https://www.selenium.dev/selenium/web/web-form.html",
+          "title": "Web form"
+        },
+        {
+          "type": "page",
+          "url": "http://127.0.0.1:5173/",
+          "title": "KOVA WORK"
+        }
+      ],
+      "publicDesktopShot": {
+        "saved": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue395\\shots\\issue395-browser-public-desktop.png",
+        "bytes": 84564,
+        "log": "saved C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue395\\shots\\issue395-browser-public-desktop.png 1454x882"
+      },
+      "publicTools": {
+        "scenario": "browser-public-tools",
+        "prompt": "[[QA395:browser-public-tools]] Execute the QA395 scenario.",
+        "busies": [],
+        "permBefore": {
+          "text": "Bypass",
+          "aria": "Permission mode"
+        },
+        "prevented": true,
+        "elapsedMs": 821,
+        "finalSeen": true,
+        "busyAfter": false,
+        "visibleDone": true,
+        "draftAfter": "",
+        "requestCount": 4,
+        "requestSequence": [
+          {
+            "step": 0,
+            "mode": "tool_call",
+            "tool": "browser_tabs",
+            "at": "2026-12-28T21:30:40.935Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 1,
+            "mode": "tool_call",
+            "tool": "browser_snapshot",
+            "at": "2026-12-28T21:30:41.109Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 2,
+            "mode": "tool_call",
+            "tool": "browser_action",
+            "at": "2026-12-28T21:30:41.598Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 3,
+            "mode": "final",
+            "tool": null,
+            "at": "2026-12-28T21:30:41.619Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          }
+        ],
+        "toolResults": [
+          {
+            "tool_call_id": "call_qa395_browser-public-tools_0",
+            "name": "browser_tabs",
+            "arguments": "{}",
+            "content": "<untrusted_external_data source=\"browser_tabs\">\n{\"connected\":true,\"source\":\"builtin\",\"tabs\":[{\"active\":true,\"id\":\"kova-browser\",\"url\":\"https://www.selenium.dev/selenium/web/web-form.html\"}]}\n</untrusted_external_data>",
+            "contentLength": 217,
+            "latencyMs": 174
+          },
+          {
+            "tool_call_id": "call_qa395_browser-public-tools_1",
+            "name": "browser_snapshot",
+            "arguments": "{}",
+            "content": "<untrusted_external_data source=\"browser_snapshot\">\n{\"content\":\"Web form\\nWeb form\\nText input\\nPassword\\nTextarea\\nDisabled input\\nReadonly input\\nReturn to index\\nDropdown (select)\\nOpen this select menu\\nOne\\nTwo\\nThree\\nDropdown (datalist)\\nFile input\\nChecked checkbox\\nDefault checkbox\\nChecked radio\\nDefault radio\\nSubmit\\nColor picker\\nDate picker\\nExample range\",\"source\":\"builtin\",\"url\":\"https://www.selenium.dev/selenium/web/web-form.html\"}\n</untrusted_external_data>",
+            "contentLength": 479,
+            "latencyMs": 489
+          },
+          {
+            "tool_call_id": "call_qa395_browser-public-tools_2",
+            "name": "browser_action",
+            "arguments": "{\"kind\":\"fill\",\"selector\":\"#my-text-id\",\"value\":\"qa395 public fill\"}",
+            "content": "{\"kind\":\"fill\",\"ok\":true,\"source\":\"builtin\",\"url\":\"https://www.selenium.dev/selenium/web/web-form.html\"}",
+            "contentLength": 104,
+            "latencyMs": 21
+          }
+        ],
+        "assistantToolCalls": [
+          {
+            "step": 0,
+            "name": "browser_tabs",
+            "args": "{}"
+          },
+          {
+            "step": 1,
+            "name": "browser_snapshot",
+            "args": "{}"
+          },
+          {
+            "step": 2,
+            "name": "browser_action",
+            "args": "{\"kind\":\"fill\",\"selector\":\"#my-text-id\",\"value\":\"qa395 public fill\"}"
+          }
+        ]
+      },
+      "publicChildTarget": {
+        "type": "page",
+        "url": "https://www.selenium.dev/selenium/web/web-form.html",
+        "title": "Web form"
+      },
+      "toolbarInitially": false,
+      "toolbarAfterSlashBrowser": true,
+      "localNavigate": {
+        "ok": true
+      },
+      "siteLoadSeen": true,
+      "siteLoadEvents": [
+        {
+          "type": "load",
+          "href": "http://127.0.0.1:48095/test.html",
+          "title": "QA395 Local Fixture",
+          "at": "2026-12-28T21:30:45.190Z"
+        }
+      ],
+      "paneState": {
+        "toolbar": true,
+        "urlInput": "http://127.0.0.1:48095/test.html",
+        "err": null,
+        "emptyText": "Loading http://127.0.0.1:48095/test.html…"
+      },
+      "targetsWithLocal": [
+        {
+          "type": "page",
+          "url": "http://127.0.0.1:48095/test.html",
+          "title": "QA395 Local Fixture"
+        },
+        {
+          "type": "page",
+          "url": "http://127.0.0.1:5173/",
+          "title": "KOVA WORK"
+        }
+      ],
+      "localDesktopShot": {
+        "saved": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue395\\shots\\issue395-browser-local-desktop.png",
+        "bytes": 81592,
+        "log": "saved C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue395\\shots\\issue395-browser-local-desktop.png 1454x882"
+      },
+      "localShot": {
+        "saved": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue395\\shots\\issue395-browser-local.png",
+        "bytes": 44302
+      },
+      "localChildShot": {
+        "saved": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue395\\shots\\issue395-browser-local-child.png",
+        "bytes": 12648,
+        "url": "http://127.0.0.1:48095/test.html",
+        "title": "QA395 Local Fixture"
+      },
+      "localSnapshot": {
+        "scenario": "browser-local-snapshot",
+        "prompt": "[[QA395:browser-local-snapshot]] Execute the QA395 scenario.",
+        "busies": [],
+        "permBefore": {
+          "text": "Bypass",
+          "aria": "Permission mode"
+        },
+        "prevented": true,
+        "elapsedMs": 292,
+        "finalSeen": true,
+        "busyAfter": false,
+        "visibleDone": true,
+        "draftAfter": "",
+        "requestCount": 3,
+        "requestSequence": [
+          {
+            "step": 0,
+            "mode": "tool_call",
+            "tool": "browser_tabs",
+            "at": "2026-12-28T21:30:49.454Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 1,
+            "mode": "tool_call",
+            "tool": "browser_snapshot",
+            "at": "2026-12-28T21:30:49.617Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 2,
+            "mode": "final",
+            "tool": null,
+            "at": "2026-12-28T21:30:49.642Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          }
+        ],
+        "toolResults": [
+          {
+            "tool_call_id": "call_qa395_browser-local-snapshot_0",
+            "name": "browser_tabs",
+            "arguments": "{}",
+            "content": "<untrusted_external_data source=\"browser_tabs\">\n{\"connected\":true,\"source\":\"builtin\",\"tabs\":[{\"active\":true,\"id\":\"kova-browser\",\"url\":\"http://127.0.0.1:48095/test.html\"}]}\n</untrusted_external_data>",
+            "contentLength": 198,
+            "latencyMs": 162
+          },
+          {
+            "tool_call_id": "call_qa395_browser-local-snapshot_1",
+            "name": "browser_snapshot",
+            "arguments": "{}",
+            "content": "<untrusted_external_data source=\"browser_snapshot\">\n{\"error\":\"Only ports 80 and 443 are allowed for web_fetch\",\"source\":\"builtin\",\"url\":\"http://127.0.0.1:48095/test.html\"}\n</untrusted_external_data>",
+            "contentLength": 198,
+            "latencyMs": 25
+          }
+        ],
+        "assistantToolCalls": [
+          {
+            "step": 0,
+            "name": "browser_tabs",
+            "args": "{}"
+          },
+          {
+            "step": 1,
+            "name": "browser_snapshot",
+            "args": "{}"
+          }
+        ]
+      },
+      "localActions": {
+        "scenario": "browser-local-actions",
+        "prompt": "[[QA395:browser-local-actions]] Execute the QA395 scenario.",
+        "busies": [],
+        "permBefore": {
+          "text": "Bypass",
+          "aria": "Permission mode"
+        },
+        "prevented": true,
+        "elapsedMs": 302,
+        "finalSeen": true,
+        "busyAfter": false,
+        "visibleDone": true,
+        "draftAfter": "",
+        "requestCount": 7,
+        "requestSequence": [
+          {
+            "step": 0,
+            "mode": "tool_call",
+            "tool": "browser_tabs",
+            "at": "2026-12-28T21:30:51.057Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 1,
+            "mode": "tool_call",
+            "tool": "browser_action",
+            "at": "2026-12-28T21:30:51.241Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 2,
+            "mode": "tool_call",
+            "tool": "browser_action",
+            "at": "2026-12-28T21:30:51.262Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 3,
+            "mode": "tool_call",
+            "tool": "browser_action",
+            "at": "2026-12-28T21:30:51.289Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 4,
+            "mode": "tool_call",
+            "tool": "browser_action",
+            "at": "2026-12-28T21:30:51.311Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 5,
+            "mode": "tool_call",
+            "tool": "browser_tabs",
+            "at": "2026-12-28T21:30:51.335Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          },
+          {
+            "step": 6,
+            "mode": "final",
+            "tool": null,
+            "at": "2026-12-28T21:30:51.358Z",
+            "model": "mock-coder",
+            "authorization": "present",
+            "stream": true
+          }
+        ],
+        "toolResults": [
+          {
+            "tool_call_id": "call_qa395_browser-local-actions_0",
+            "name": "browser_tabs",
+            "arguments": "{}",
+            "content": "<untrusted_external_data source=\"browser_tabs\">\n{\"connected\":true,\"source\":\"builtin\",\"tabs\":[{\"active\":true,\"id\":\"kova-browser\",\"url\":\"http://127.0.0.1:48095/test.html\"}]}\n</untrusted_external_data>",
+            "contentLength": 198,
+            "latencyMs": 184
+          },
+          {
+            "tool_call_id": "call_qa395_browser-local-actions_1",
+            "name": "browser_action",
+            "arguments": "{\"dy\":400,\"kind\":\"scroll\"}",
+            "content": "{\"kind\":\"scroll\",\"ok\":true,\"source\":\"builtin\",\"url\":\"http://127.0.0.1:48095/test.html\"}",
+            "contentLength": 87,
+            "latencyMs": 21
+          },
+          {
+            "tool_call_id": "call_qa395_browser-local-actions_2",
+            "name": "browser_action",
+            "arguments": "{\"kind\":\"fill\",\"selector\":\"#name\",\"value\":\"qa395 typed via agent\"}",
+            "content": "{\"kind\":\"fill\",\"ok\":true,\"source\":\"builtin\",\"url\":\"http://127.0.0.1:48095/test.html\"}",
+            "contentLength": 85,
+            "latencyMs": 27
+          },
+          {
+            "tool_call_id": "call_qa395_browser-local-actions_3",
+            "name": "browser_action",
+            "arguments": "{\"kind\":\"fill\",\"selector\":\"#secret\",\"value\":\"must-not-set\"}",
+            "content": "{\"kind\":\"fill\",\"ok\":true,\"source\":\"builtin\",\"url\":\"http://127.0.0.1:48095/test.html\"}",
+            "contentLength": 85,
+            "latencyMs": 22
+          },
+          {
+            "tool_call_id": "call_qa395_browser-local-actions_4",
+            "name": "browser_action",
+            "arguments": "{\"kind\":\"click\",\"selector\":\"#greet\"}",
+            "content": "{\"kind\":\"click\",\"ok\":true,\"source\":\"builtin\",\"url\":\"http://127.0.0.1:48095/test.html\"}",
+            "contentLength": 86,
+            "latencyMs": 24
+          },
+          {
+            "tool_call_id": "call_qa395_browser-local-actions_5",
+            "name": "browser_tabs",
+            "arguments": "{}",
+            "content": "<untrusted_external_data source=\"browser_tabs\">\n{\"connected\":true,\"source\":\"builtin\",\"tabs\":[{\"active\":true,\"id\":\"kova-browser\",\"url\":\"http://127.0.0.1:48095/test.html\"}]}\n</untrusted_external_data>",
+            "contentLength": 198,
+            "latencyMs": 23
+          }
+        ],
+        "assistantToolCalls": [
+          {
+            "step": 0,
+            "name": "browser_tabs",
+            "args": "{}"
+          },
+          {
+            "step": 1,
+            "name": "browser_action",
+            "args": "{\"kind\":\"scroll\",\"dy\":400}"
+          },
+          {
+            "step": 2,
+            "name": "browser_action",
+            "args": "{\"kind\":\"fill\",\"selector\":\"#name\",\"value\":\"qa395 typed via agent\"}"
+          },
+          {
+            "step": 3,
+            "name": "browser_action",
+            "args": "{\"kind\":\"fill\",\"selector\":\"#secret\",\"value\":\"must-not-set\"}"
+          },
+          {
+            "step": 4,
+            "name": "browser_action",
+            "args": "{\"kind\":\"click\",\"selector\":\"#greet\"}"
+          },
+          {
+            "step": 5,
+            "name": "browser_tabs",
+            "args": "{}"
+          }
+        ]
+      },
+      "siteEventsAfterActions": [
+        {
+          "type": "load",
+          "href": "http://127.0.0.1:48095/test.html",
+          "title": "QA395 Local Fixture",
+          "at": "2026-12-28T21:30:45.190Z"
+        },
+        {
+          "type": "input",
+          "value": "qa395 typed via agent",
+          "at": "2026-12-28T21:30:51.280Z"
+        },
+        {
+          "type": "change",
+          "value": "qa395 typed via agent",
+          "at": "2026-12-28T21:30:51.284Z"
+        },
+        {
+          "type": "click",
+          "out": "Hello, qa395 typed via agent!",
+          "nameValue": "qa395 typed via agent",
+          "at": "2026-12-28T21:30:51.329Z"
+        }
+      ]
+    },
+    "schedulerIpc": {
+      "baseline": {
+        "ok": true,
+        "count": 7,
+        "ids": [
+          "qa199-weekdays",
+          "qa199-weekly",
+          "qa199-daily",
+          "qa199-sat",
+          "qa199-sun",
+          "qa199-paused",
+          "qa199-wd"
+        ],
+        "error": null
+      },
+      "baselineDueReadOnly": {
+        "ok": true,
+        "ms": 6,
+        "error": null,
+        "value": []
+      },
+      "baselineRealClockPassed": {
+        "advance": false
+      },
+      "parse": {
+        "every 15m": {
+          "ok": true,
+          "ms": 6,
+          "error": null,
+          "value": {
+            "raw": "every 15m",
+            "kind": "interval",
+            "intervalSecs": 900,
+            "hour": null,
+            "minute": null,
+            "weekday": null,
+            "summary": "Every 900s"
+          }
+        },
+        "every 2h": {
+          "ok": true,
+          "ms": 4,
+          "error": null,
+          "value": {
+            "raw": "every 2h",
+            "kind": "interval",
+            "intervalSecs": 7200,
+            "hour": null,
+            "minute": null,
+            "weekday": null,
+            "summary": "Every 7200s"
+          }
+        },
+        "every 1d": {
+          "ok": true,
+          "ms": 4,
+          "error": null,
+          "value": {
+            "raw": "every 1d",
+            "kind": "interval",
+            "intervalSecs": 86400,
+            "hour": null,
+            "minute": null,
+            "weekday": null,
+            "summary": "Every 86400s"
+          }
+        },
+        "every 1m": {
+          "ok": true,
+          "ms": 5,
+          "error": null,
+          "value": {
+            "raw": "every 1m",
+            "kind": "interval",
+            "intervalSecs": 60,
+            "hour": null,
+            "minute": null,
+            "weekday": null,
+            "summary": "Every 60s"
+          }
+        },
+        "every 365d": {
+          "ok": true,
+          "ms": 5,
+          "error": null,
+          "value": {
+            "raw": "every 365d",
+            "kind": "interval",
+            "intervalSecs": 31536000,
+            "hour": null,
+            "minute": null,
+            "weekday": null,
+            "summary": "Every 31536000s"
+          }
+        },
+        "daily at 09:00": {
+          "ok": true,
+          "ms": 4,
+          "error": null,
+          "value": {
+            "raw": "daily at 09:00",
+            "kind": "daily",
+            "intervalSecs": 86400,
+            "hour": 9,
+            "minute": 0,
+            "weekday": null,
+            "summary": "Daily at 09:00 UTC"
+          }
+        },
+        "weekdays at 08:30": {
+          "ok": true,
+          "ms": 4,
+          "error": null,
+          "value": {
+            "raw": "weekdays at 08:30",
+            "kind": "weekdays",
+            "intervalSecs": 86400,
+            "hour": 8,
+            "minute": 30,
+            "weekday": null,
+            "summary": "Weekdays at 08:30 UTC"
+          }
+        },
+        "weekly on monday 10:00": {
+          "ok": true,
+          "ms": 5,
+          "error": null,
+          "value": {
+            "raw": "weekly on monday 10:00",
+            "kind": "weekly",
+            "intervalSecs": 604800,
+            "hour": 10,
+            "minute": 0,
+            "weekday": "monday",
+            "summary": "Every monday at 10:00 UTC"
+          }
+        },
+        "WEEKDAYS AT 08:30": {
+          "ok": true,
+          "ms": 5,
+          "error": null,
+          "value": {
+            "raw": "WEEKDAYS AT 08:30",
+            "kind": "weekdays",
+            "intervalSecs": 86400,
+            "hour": 8,
+            "minute": 30,
+            "weekday": null,
+            "summary": "Weekdays at 08:30 UTC"
+          }
+        },
+        "  daily at 09:00  ": {
+          "ok": true,
+          "ms": 4,
+          "error": null,
+          "value": {
+            "raw": "daily at 09:00",
+            "kind": "daily",
+            "intervalSecs": 86400,
+            "hour": 9,
+            "minute": 0,
+            "weekday": null,
+            "summary": "Daily at 09:00 UTC"
+          }
+        },
+        "every 0m": {
+          "ok": false,
+          "ms": 5,
+          "error": "interval quantity must be 1..=365",
+          "value": null
+        },
+        "every 366m": {
+          "ok": false,
+          "ms": 4,
+          "error": "interval quantity must be 1..=365",
+          "value": null
+        },
+        "every 400m": {
+          "ok": false,
+          "ms": 4,
+          "error": "interval quantity must be 1..=365",
+          "value": null
+        },
+        "daily at 25:00": {
+          "ok": false,
+          "ms": 5,
+          "error": "time out of range in '25:00'",
+          "value": null
+        },
+        "weekdays at 08:60": {
+          "ok": false,
+          "ms": 4,
+          "error": "time out of range in '08:60'",
+          "value": null
+        },
+        "weekly on funday 10:00": {
+          "ok": false,
+          "ms": 4,
+          "error": "invalid weekday 'funday'",
+          "value": null
+        },
+        "*/5 * * * *": {
+          "ok": false,
+          "ms": 4,
+          "error": "unrecognized schedule '*/5 * * * *' — try 'every 15m', 'every 2h', 'daily at 09:00', 'weekdays at 08:30', or 'weekly on monday 10:00'",
+          "value": null
+        },
+        "0 9 * * 1-5": {
+          "ok": false,
+          "ms": 5,
+          "error": "unrecognized schedule '0 9 * * 1-5' — try 'every 15m', 'every 2h', 'daily at 09:00', 'weekdays at 08:30', or 'weekly on monday 10:00'",
+          "value": null
+        },
+        "whenever": {
+          "ok": false,
+          "ms": 5,
+          "error": "unrecognized schedule 'whenever' — try 'every 15m', 'every 2h', 'daily at 09:00', 'weekdays at 08:30', or 'weekly on monday 10:00'",
+          "value": null
+        },
+        "": {
+          "ok": false,
+          "ms": 5,
+          "error": "schedule must be 1..=80 chars",
+          "value": null
+        },
+        "daily at 9:00": {
+          "ok": true,
+          "ms": 4,
+          "error": null,
+          "value": {
+            "raw": "daily at 9:00",
+            "kind": "daily",
+            "intervalSecs": 86400,
+            "hour": 9,
+            "minute": 0,
+            "weekday": null,
+            "summary": "Daily at 09:00 UTC"
+          }
+        },
+        "weekly on Monday 10:00": {
+          "ok": true,
+          "ms": 5,
+          "error": null,
+          "value": {
+            "raw": "weekly on Monday 10:00",
+            "kind": "weekly",
+            "intervalSecs": 604800,
+            "hour": 10,
+            "minute": 0,
+            "weekday": "monday",
+            "summary": "Every monday at 10:00 UTC"
+          }
+        }
+      },
+      "validation": {
+        "badId": {
+          "ok": false,
+          "ms": 6,
+          "error": "invalid schedule id",
+          "value": null
+        },
+        "emptyName": {
+          "ok": false,
+          "ms": 5,
+          "error": "name and prompt are required",
+          "value": null
+        },
+        "emptyPrompt": {
+          "ok": false,
+          "ms": 4,
+          "error": "name and prompt are required",
+          "value": null
+        },
+        "badExpr": {
+          "ok": false,
+          "ms": 5,
+          "error": "unrecognized schedule '*/5 * * * *' — try 'every 15m', 'every 2h', 'daily at 09:00', 'weekdays at 08:30', or 'weekly on monday 10:00'",
+          "value": null
+        },
+        "toggleUnknown": {
+          "ok": false,
+          "ms": 8,
+          "error": "schedule 'qa395-does-not-exist' not found",
+          "value": null
+        },
+        "deleteUnknown": {
+          "ok": false,
+          "ms": 7,
+          "error": "schedule 'qa395-does-not-exist' not found",
+          "value": null
+        },
+        "deleteBadId": {
+          "ok": false,
+          "ms": 5,
+          "error": "invalid schedule id",
+          "value": null
+        },
+        "deleteEmptyId": {
+          "ok": false,
+          "ms": 4,
+          "error": "invalid schedule id",
+          "value": null
+        }
+      },
+      "utcMath": {
+        "window": {
+          "t0": 1798493452910,
+          "t1": 1798493452966
+        },
+        "daily": {
+          "value": {
+            "id": "qa395-daily",
+            "name": "QA395 daily",
+            "prompt": "qa395 daily prompt",
+            "schedule": {
+              "raw": "daily at 09:00",
+              "kind": "daily",
+              "intervalSecs": 86400,
+              "hour": 9,
+              "minute": 0,
+              "weekday": null,
+              "summary": "Daily at 09:00 UTC"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798534800000,
+            "updatedAt": 1798493452916
+          },
+          "utc": "2026-12-29T09:00:00.000Z",
+          "hourOk": true,
+          "minuteOk": true,
+          "futureOk": true
+        },
+        "weekdays": {
+          "value": {
+            "id": "qa395-weekdays",
+            "name": "QA395 weekdays",
+            "prompt": "qa395 weekdays prompt",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "relay:general",
+            "paused": false,
+            "nextRunMs": 1798533000000,
+            "updatedAt": 1798493452940
+          },
+          "utc": "2026-12-29T08:30:00.000Z",
+          "weekdayMonFri": true,
+          "hourOk": true,
+          "minuteOk": true,
+          "futureOk": true
+        },
+        "weekly": {
+          "value": {
+            "id": "qa395-weekly",
+            "name": "QA395 weekly",
+            "prompt": "qa395 weekly prompt",
+            "schedule": {
+              "raw": "weekly on monday 10:00",
+              "kind": "weekly",
+              "intervalSecs": 604800,
+              "hour": 10,
+              "minute": 0,
+              "weekday": "monday",
+              "summary": "Every monday at 10:00 UTC"
+            },
+            "target": "job_queue",
+            "paused": false,
+            "nextRunMs": 1799056800000,
+            "updatedAt": 1798493452953
+          },
+          "utc": "2027-01-04T10:00:00.000Z",
+          "isMonday": true,
+          "hourOk": true,
+          "minuteOk": true,
+          "futureOk": true
+        }
+      },
+      "interval": {
+        "upsert": {
+          "ok": true,
+          "ms": 12,
+          "error": null,
+          "value": {
+            "id": "qa395-interval",
+            "name": "QA395 interval",
+            "prompt": "qa395 interval prompt",
+            "schedule": {
+              "raw": "every 1h",
+              "kind": "interval",
+              "intervalSecs": 3600,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 3600s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798497052973,
+            "updatedAt": 1798493452973
+          }
+        },
+        "intervalSecs": 3600,
+        "nextRunDeltaMs": 3600063,
+        "readOnlyBefore": {
+          "ok": true,
+          "mine": null,
+          "dueIds": [],
+          "error": null
+        },
+        "readOnlyAt": {
+          "ok": true,
+          "mine": {
+            "id": "qa395-interval",
+            "name": "QA395 interval",
+            "prompt": "qa395 interval prompt",
+            "schedule": {
+              "raw": "every 1h",
+              "kind": "interval",
+              "intervalSecs": 3600,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 3600s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798497052973,
+            "updatedAt": 1798493452973
+          },
+          "dueIds": [
+            "qa395-interval"
+          ],
+          "error": null
+        },
+        "nextRunUnchangedAfterReadOnly": true,
+        "advanceAt": {
+          "ok": true,
+          "mine": {
+            "id": "qa395-interval",
+            "name": "QA395 interval",
+            "prompt": "qa395 interval prompt",
+            "schedule": {
+              "raw": "every 1h",
+              "kind": "interval",
+              "intervalSecs": 3600,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 3600s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798497052973,
+            "updatedAt": 1798493452973
+          },
+          "error": null
+        },
+        "afterAdvance": {
+          "nextRunMs": 1798500652973,
+          "expected": 1798500652973,
+          "updatedAt": 1798497052973,
+          "nextRunOk": true
+        },
+        "advanceAgainSameNow": {
+          "ok": true,
+          "mine": null,
+          "error": null
+        },
+        "overdue": {
+          "far": 1798511465318,
+          "advanceReturnedMine": true,
+          "dueIds": [
+            "qa395-interval"
+          ],
+          "error": null,
+          "newNextRunMs": 1798515065318,
+          "expectedNewNextRunMs": 1798515065318,
+          "skippedMissed": true
+        },
+        "overdueSecondCallSameNow": {
+          "mine": null,
+          "dueIds": []
+        }
+      },
+      "pause": {
+        "upsert": {
+          "ok": true,
+          "ms": 11,
+          "error": null,
+          "value": {
+            "id": "qa395-pause",
+            "name": "QA395 pause",
+            "prompt": "qa395 pause prompt",
+            "schedule": {
+              "raw": "every 30m",
+              "kind": "interval",
+              "intervalSecs": 1800,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 1800s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798495253087,
+            "updatedAt": 1798493453087
+          }
+        },
+        "togglePaused": {
+          "ok": true,
+          "ms": 15,
+          "error": null,
+          "value": {
+            "id": "qa395-pause",
+            "name": "QA395 pause",
+            "prompt": "qa395 pause prompt",
+            "schedule": {
+              "raw": "every 30m",
+              "kind": "interval",
+              "intervalSecs": 1800,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 1800s"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798495253087,
+            "updatedAt": 1798493453104
+          }
+        },
+        "dueWhilePaused": {
+          "mine": null,
+          "dueIds": [
+            "qa395-daily",
+            "qa395-weekdays",
+            "qa395-weekly",
+            "qa395-interval"
+          ],
+          "nextRunPreserved": true
+        },
+        "resume": {
+          "ok": true,
+          "returned": {
+            "id": "qa395-pause",
+            "name": "QA395 pause",
+            "prompt": "qa395 pause prompt",
+            "schedule": {
+              "raw": "every 30m",
+              "kind": "interval",
+              "intervalSecs": 1800,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 1800s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798495253137,
+            "updatedAt": 1798493453137
+          },
+          "error": null,
+          "resumedNextInWindow": true
+        }
+      },
+      "dailyOverdue": {
+        "upsert": {
+          "ok": true,
+          "nextRunMs": 1798534800000,
+          "error": null
+        },
+        "farNowMs": 1798794060000,
+        "dueIdsReturned": [
+          "qa395-daily",
+          "qa395-weekdays",
+          "qa395-interval",
+          "qa395-pause",
+          "qa395-daily-past"
+        ],
+        "returnedMine": true,
+        "newNextRunMs": 1798880400000,
+        "expectedNextRunMs": 1798880400000,
+        "skippedMissedRuns": true,
+        "utc": "2027-01-02T09:00:00.000Z"
+      },
+      "truncation": {
+        "ok": true,
+        "error": null,
+        "nameLen": 80,
+        "promptLen": 2000,
+        "targetLen": 64,
+        "expression": "every 2h",
+        "scheduleKind": "interval",
+        "reUpsert": {
+          "ok": true,
+          "paused": false,
+          "name": "QA395 trunc re-upsert",
+          "targetDefault": "notification"
+        }
+      },
+      "defaultTarget": {
+        "ok": true,
+        "target": "notification",
+        "error": null
+      },
+      "badTargetUpsert": {
+        "ok": true,
+        "returnedTarget": "shell:rm",
+        "error": null
+      },
+      "listBeforeUi": {
+        "ok": true,
+        "ms": 13,
+        "error": null,
+        "value": [
+          {
+            "id": "qa199-weekdays",
+            "name": "QA weekdays",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798705800000,
+            "updatedAt": 1798198464812
+          },
+          {
+            "id": "qa199-weekly",
+            "name": "QA weekly",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekly on wednesday 10:00",
+              "kind": "weekly",
+              "intervalSecs": 604800,
+              "hour": 10,
+              "minute": 0,
+              "weekday": "wednesday",
+              "summary": "Every wednesday at 10:00 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1799229600000,
+            "updatedAt": 1798198464834
+          },
+          {
+            "id": "qa199-daily",
+            "name": "QA daily",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "daily at 09:00",
+              "kind": "daily",
+              "intervalSecs": 86400,
+              "hour": 9,
+              "minute": 0,
+              "weekday": null,
+              "summary": "Daily at 09:00 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798362000000,
+            "updatedAt": 1798198464865
+          },
+          {
+            "id": "qa199-sat",
+            "name": "QA199 sat",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798446600000,
+            "updatedAt": 1798196101813
+          },
+          {
+            "id": "qa199-sun",
+            "name": "QA199 sun",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798446600000,
+            "updatedAt": 1798196101830
+          },
+          {
+            "id": "qa199-paused",
+            "name": "QA199 paused",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "every 15m",
+              "kind": "interval",
+              "intervalSecs": 900,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 900s"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798197067413,
+            "updatedAt": 1798196167445
+          },
+          {
+            "id": "qa199-wd",
+            "name": "QA199 wd",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798533000000,
+            "updatedAt": 1798196167530
+          },
+          {
+            "id": "qa395-daily",
+            "name": "QA395 daily",
+            "prompt": "qa395 daily prompt",
+            "schedule": {
+              "raw": "daily at 09:00",
+              "kind": "daily",
+              "intervalSecs": 86400,
+              "hour": 9,
+              "minute": 0,
+              "weekday": null,
+              "summary": "Daily at 09:00 UTC"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798880400000,
+            "updatedAt": 1798794060000
+          },
+          {
+            "id": "qa395-weekdays",
+            "name": "QA395 weekdays",
+            "prompt": "qa395 weekdays prompt",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "relay:general",
+            "paused": false,
+            "nextRunMs": 1799051400000,
+            "updatedAt": 1798794060000
+          },
+          {
+            "id": "qa395-weekly",
+            "name": "QA395 weekly",
+            "prompt": "qa395 weekly prompt",
+            "schedule": {
+              "raw": "weekly on monday 10:00",
+              "kind": "weekly",
+              "intervalSecs": 604800,
+              "hour": 10,
+              "minute": 0,
+              "weekday": "monday",
+              "summary": "Every monday at 10:00 UTC"
+            },
+            "target": "job_queue",
+            "paused": false,
+            "nextRunMs": 1799056800000,
+            "updatedAt": 1798493452953
+          },
+          {
+            "id": "qa395-interval",
+            "name": "QA395 interval",
+            "prompt": "qa395 interval prompt",
+            "schedule": {
+              "raw": "every 1h",
+              "kind": "interval",
+              "intervalSecs": 3600,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 3600s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798797660000,
+            "updatedAt": 1798794060000
+          },
+          {
+            "id": "qa395-pause",
+            "name": "QA395 pause",
+            "prompt": "qa395 pause prompt",
+            "schedule": {
+              "raw": "every 30m",
+              "kind": "interval",
+              "intervalSecs": 1800,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 1800s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798795860000,
+            "updatedAt": 1798794060000
+          },
+          {
+            "id": "qa395-daily-past",
+            "name": "QA395 daily past",
+            "prompt": "qa395 daily past prompt",
+            "schedule": {
+              "raw": "daily at 09:00",
+              "kind": "daily",
+              "intervalSecs": 86400,
+              "hour": 9,
+              "minute": 0,
+              "weekday": null,
+              "summary": "Daily at 09:00 UTC"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798880400000,
+            "updatedAt": 1798794060000
+          },
+          {
+            "id": "qa395-trunc",
+            "name": "QA395 trunc re-upsert",
+            "prompt": "re-upserted",
+            "schedule": {
+              "raw": "every 2h",
+              "kind": "interval",
+              "intervalSecs": 7200,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 7200s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798500653225,
+            "updatedAt": 1798493453225
+          },
+          {
+            "id": "qa395-notarget",
+            "name": "QA395 no target",
+            "prompt": "qa395 no target prompt",
+            "schedule": {
+              "raw": "every 15m",
+              "kind": "interval",
+              "intervalSecs": 900,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 900s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798494353244,
+            "updatedAt": 1798493453244
+          },
+          {
+            "id": "qa395-bad-target",
+            "name": "QA395 bad target",
+            "prompt": "qa395 bad target prompt",
+            "schedule": {
+              "raw": "every 1h",
+              "kind": "interval",
+              "intervalSecs": 3600,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 3600s"
+            },
+            "target": "shell:rm",
+            "paused": false,
+            "nextRunMs": 1798497053261,
+            "updatedAt": 1798493453261
+          }
+        ]
+      }
+    },
+    "schedulerUi": {
+      "nav": {
+        "prevented": true,
+        "heading": true
+      },
+      "heading": true,
+      "badTargetPanel": {
+        "meta": "0/64",
+        "alert": "Error: Malformed scheduled mission list.",
+        "status": null,
+        "hint": null,
+        "cards": [],
+        "text": "Routine scheduler 0/64 Error: Malformed scheduled mission list. Routine ID Name Schedule Target Mission prompt Save routine Refresh routines"
+      },
+      "badTargetShot": {
+        "saved": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue395\\shots\\issue395-governor-bad-target.png",
+        "bytes": 38815
+      },
+      "badTargetDelete": {
+        "ok": true,
+        "value": [
+          {
+            "id": "qa199-weekdays",
+            "name": "QA weekdays",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798705800000,
+            "updatedAt": 1798198464812
+          },
+          {
+            "id": "qa199-weekly",
+            "name": "QA weekly",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekly on wednesday 10:00",
+              "kind": "weekly",
+              "intervalSecs": 604800,
+              "hour": 10,
+              "minute": 0,
+              "weekday": "wednesday",
+              "summary": "Every wednesday at 10:00 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1799229600000,
+            "updatedAt": 1798198464834
+          },
+          {
+            "id": "qa199-daily",
+            "name": "QA daily",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "daily at 09:00",
+              "kind": "daily",
+              "intervalSecs": 86400,
+              "hour": 9,
+              "minute": 0,
+              "weekday": null,
+              "summary": "Daily at 09:00 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798362000000,
+            "updatedAt": 1798198464865
+          },
+          {
+            "id": "qa199-sat",
+            "name": "QA199 sat",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798446600000,
+            "updatedAt": 1798196101813
+          },
+          {
+            "id": "qa199-sun",
+            "name": "QA199 sun",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798446600000,
+            "updatedAt": 1798196101830
+          },
+          {
+            "id": "qa199-paused",
+            "name": "QA199 paused",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "every 15m",
+              "kind": "interval",
+              "intervalSecs": 900,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 900s"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798197067413,
+            "updatedAt": 1798196167445
+          },
+          {
+            "id": "qa199-wd",
+            "name": "QA199 wd",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798533000000,
+            "updatedAt": 1798196167530
+          },
+          {
+            "id": "qa395-daily",
+            "name": "QA395 daily",
+            "prompt": "qa395 daily prompt",
+            "schedule": {
+              "raw": "daily at 09:00",
+              "kind": "daily",
+              "intervalSecs": 86400,
+              "hour": 9,
+              "minute": 0,
+              "weekday": null,
+              "summary": "Daily at 09:00 UTC"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798880400000,
+            "updatedAt": 1798794060000
+          },
+          {
+            "id": "qa395-weekdays",
+            "name": "QA395 weekdays",
+            "prompt": "qa395 weekdays prompt",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "relay:general",
+            "paused": false,
+            "nextRunMs": 1799051400000,
+            "updatedAt": 1798794060000
+          },
+          {
+            "id": "qa395-weekly",
+            "name": "QA395 weekly",
+            "prompt": "qa395 weekly prompt",
+            "schedule": {
+              "raw": "weekly on monday 10:00",
+              "kind": "weekly",
+              "intervalSecs": 604800,
+              "hour": 10,
+              "minute": 0,
+              "weekday": "monday",
+              "summary": "Every monday at 10:00 UTC"
+            },
+            "target": "job_queue",
+            "paused": false,
+            "nextRunMs": 1799056800000,
+            "updatedAt": 1798493452953
+          },
+          {
+            "id": "qa395-interval",
+            "name": "QA395 interval",
+            "prompt": "qa395 interval prompt",
+            "schedule": {
+              "raw": "every 1h",
+              "kind": "interval",
+              "intervalSecs": 3600,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 3600s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798797660000,
+            "updatedAt": 1798794060000
+          },
+          {
+            "id": "qa395-pause",
+            "name": "QA395 pause",
+            "prompt": "qa395 pause prompt",
+            "schedule": {
+              "raw": "every 30m",
+              "kind": "interval",
+              "intervalSecs": 1800,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 1800s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798795860000,
+            "updatedAt": 1798794060000
+          },
+          {
+            "id": "qa395-daily-past",
+            "name": "QA395 daily past",
+            "prompt": "qa395 daily past prompt",
+            "schedule": {
+              "raw": "daily at 09:00",
+              "kind": "daily",
+              "intervalSecs": 86400,
+              "hour": 9,
+              "minute": 0,
+              "weekday": null,
+              "summary": "Daily at 09:00 UTC"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798880400000,
+            "updatedAt": 1798794060000
+          },
+          {
+            "id": "qa395-trunc",
+            "name": "QA395 trunc re-upsert",
+            "prompt": "re-upserted",
+            "schedule": {
+              "raw": "every 2h",
+              "kind": "interval",
+              "intervalSecs": 7200,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 7200s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798500653225,
+            "updatedAt": 1798493453225
+          },
+          {
+            "id": "qa395-notarget",
+            "name": "QA395 no target",
+            "prompt": "qa395 no target prompt",
+            "schedule": {
+              "raw": "every 15m",
+              "kind": "interval",
+              "intervalSecs": 900,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 900s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798494353244,
+            "updatedAt": 1798493453244
+          }
+        ],
+        "ms": 13
+      },
+      "afterBadTargetCleanup": {
+        "meta": "15/64 · 0 due",
+        "alert": null,
+        "status": null,
+        "hint": null,
+        "cards": [
+          "QA weekdays (qa199-weekdays) Weekdays at 08:30 UTC · notification · next 12/31/2026, 2:30:00 PM Edit Resume Delete",
+          "QA weekly (qa199-weekly) Every wednesday at 10:00 UTC · notification · next 1/6/2027, 4:00:00 PM Edit Resume Delete",
+          "QA daily (qa199-daily) Daily at 09:00 UTC · notification · next 12/27/2026, 3:00:00 PM Edit Resume Delete",
+          "QA199 sat (qa199-sat) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete",
+          "QA199 sun (qa199-sun) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete",
+          "QA199 paused (qa199-paused) Every 900s · notification · next 12/25/2026, 5:11:07 PM Edit Resume Delete",
+          "QA199 wd (qa199-wd) Weekdays at 08:30 UTC · notification · next 12/29/2026, 2:30:00 PM Edit Resume Delete",
+          "QA395 daily (qa395-daily) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete",
+          "QA395 weekdays (qa395-weekdays) Weekdays at 08:30 UTC · relay:general · next 1/4/2027, 2:30:00 PM Edit Pause Delete",
+          "QA395 weekly (qa395-weekly) Every monday at 10:00 UTC · job_queue · next 1/4/2027, 4:00:00 PM Edit Pause Delete",
+          "QA395 interval (qa395-interval) Every 3600s · notification · next 1/1/2027, 4:01:00 PM Edit Pause Delete",
+          "QA395 pause (qa395-pause) Every 1800s · notification · next 1/1/2027, 3:31:00 PM Edit Pause Delete",
+          "QA395 daily past (qa395-daily-past) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete",
+          "QA395 trunc re-upsert (qa395-trunc) Every 7200s · notification · next 12/29/2026, 5:30:53 AM Edit Pause Delete",
+          "QA395 no target (qa395-notarget) Every 900s · notification · next 12/29/2026, 3:45:53 AM Edit Pause Delete"
+        ],
+        "text": "Routine scheduler 15/64 · 0 due Routine ID Name Schedule Target Mission prompt Save routine Refresh routines QA weekdays (qa199-weekdays) Weekdays at 08:30 UTC · notification · next 12/31/2026, 2:30:00 PM Edit Resume Delete QA weekly (qa199-weekly) Every wednesday at 10:00 UTC · notification · next 1/6/2027, 4:00:00 PM Edit Resume Delete QA daily (qa199-daily) Daily at 09:00 UTC · notification · next 12/27/2026, 3:00:00 PM Edit Resume Delete QA199 sat (qa199-sat) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete QA199 sun (qa199-sun) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete QA199 paused (qa199-paused) Every 900s · notification · next 12/25/2026, 5:11:07 PM Edit Resume Delete QA199 wd (qa199-wd) Weekdays at 08:30 UTC · notification · next 12/29/2026, 2:30:00 PM Edit Resume Delete QA395 daily (qa395-daily) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete QA395 weekdays (qa395-weekdays) Weekdays at 08:30 UTC · relay:general · next 1/4/2027, 2:30:00 PM Edit Pause Delete QA395 weekly (qa395-weekly) Every monday at 10:00 UTC · job_queue · next 1/4/2027, 4:00:00 PM Edit Pause Delete QA395 interval (qa395-interval) Every 3600s · notification · next 1/1/2027, 4:01:00 PM Edit Pause Delete QA395 pause (qa395-pause) Every 1800s · notification · next 1/1/2027, 3:31:00 PM Edit Pause Delete QA395 daily past (qa395-daily-past) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete QA395 trunc re-upsert (qa395-trunc) Every 7200s · notification · next 12/29/2026, 5:30:53 AM Edit Pause Delete QA395 no target (qa395-notarget) Every 900s · notification · next 12/29/2026, 3:45:53 AM Edit Pause Delete"
+      },
+      "previewWeekdays": {
+        "hint": "Parsed: Weekdays at 08:30 UTC",
+        "alert": null
+      },
+      "previewInvalidCron": {
+        "hint": null,
+        "alert": "unrecognized schedule '*/5 * * * *' — try 'every 15m', 'every 2h', 'daily at 09:00', 'weekdays at 08:30', or 'weekly on monday 10:00'"
+      },
+      "previewInvalidShot": {
+        "saved": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue395\\shots\\issue395-governor-preview-error.png",
+        "bytes": 41223
+      },
+      "formBeforeSave": {
+        "id": "qa395-ui-routine",
+        "name": "QA395 UI routine",
+        "expr": "weekdays at 08:30",
+        "target": "notification",
+        "prompt": "QA395 UI probe prompt"
+      },
+      "afterSave": {
+        "meta": "16/64 · 0 due",
+        "alert": null,
+        "status": "Saved routine 'qa395-ui-routine'.",
+        "hint": null,
+        "cards": [
+          "QA weekdays (qa199-weekdays) Weekdays at 08:30 UTC · notification · next 12/31/2026, 2:30:00 PM Edit Resume Delete",
+          "QA weekly (qa199-weekly) Every wednesday at 10:00 UTC · notification · next 1/6/2027, 4:00:00 PM Edit Resume Delete",
+          "QA daily (qa199-daily) Daily at 09:00 UTC · notification · next 12/27/2026, 3:00:00 PM Edit Resume Delete",
+          "QA199 sat (qa199-sat) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete",
+          "QA199 sun (qa199-sun) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete",
+          "QA199 paused (qa199-paused) Every 900s · notification · next 12/25/2026, 5:11:07 PM Edit Resume Delete",
+          "QA199 wd (qa199-wd) Weekdays at 08:30 UTC · notification · next 12/29/2026, 2:30:00 PM Edit Resume Delete",
+          "QA395 daily (qa395-daily) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete",
+          "QA395 weekdays (qa395-weekdays) Weekdays at 08:30 UTC · relay:general · next 1/4/2027, 2:30:00 PM Edit Pause Delete",
+          "QA395 weekly (qa395-weekly) Every monday at 10:00 UTC · job_queue · next 1/4/2027, 4:00:00 PM Edit Pause Delete",
+          "QA395 interval (qa395-interval) Every 3600s · notification · next 1/1/2027, 4:01:00 PM Edit Pause Delete",
+          "QA395 pause (qa395-pause) Every 1800s · notification · next 1/1/2027, 3:31:00 PM Edit Pause Delete",
+          "QA395 daily past (qa395-daily-past) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete",
+          "QA395 trunc re-upsert (qa395-trunc) Every 7200s · notification · next 12/29/2026, 5:30:53 AM Edit Pause Delete",
+          "QA395 no target (qa395-notarget) Every 900s · notification · next 12/29/2026, 3:45:53 AM Edit Pause Delete",
+          "QA395 UI routine (qa395-ui-routine) Weekdays at 08:30 UTC · notification · next 12/29/2026, 2:30:00 PM Edit Pause Delete"
+        ],
+        "text": "Routine scheduler 16/64 · 0 due Saved routine 'qa395-ui-routine'. Routine ID Name Schedule Target Mission prompt Save routine Refresh routines QA weekdays (qa199-weekdays) Weekdays at 08:30 UTC · notification · next 12/31/2026, 2:30:00 PM Edit Resume Delete QA weekly (qa199-weekly) Every wednesday at 10:00 UTC · notification · next 1/6/2027, 4:00:00 PM Edit Resume Delete QA daily (qa199-daily) Daily at 09:00 UTC · notification · next 12/27/2026, 3:00:00 PM Edit Resume Delete QA199 sat (qa199-sat) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete QA199 sun (qa199-sun) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete QA199 paused (qa199-paused) Every 900s · notification · next 12/25/2026, 5:11:07 PM Edit Resume Delete QA199 wd (qa199-wd) Weekdays at 08:30 UTC · notification · next 12/29/2026, 2:30:00 PM Edit Resume Delete QA395 daily (qa395-daily) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete QA395 weekdays (qa395-weekdays) Weekdays at 08:30 UTC · relay:general · next 1/4/2027, 2:30:00 PM Edit Pause Delete QA395 weekly (qa395-weekly) Every monday at 10:00 UTC · job_queue · next 1/4/2027, 4:00:00 PM Edit Pause Delete QA395 interval (qa395-interval) Every 3600s · notification · next 1/1/2027, 4:01:00 PM Edit Pause Delete QA395 pause (qa395-pause) Every 1800s · notification · next 1/1/2027, 3:31:00 PM Edit Pause Delete QA395 daily past (qa395-daily-past) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete QA395 trunc re-upsert (qa395-trunc) Every 7200s · notification · next 12/29/2026, 5:30:53 AM Edit Pause Delete QA395 no target (qa395-notarget) Every 900s · notification · next 12/29/2026, 3:45:53 AM Edit Pause Delete QA395 UI routine (qa395"
+      },
+      "afterSaveForm": {
+        "id": "",
+        "name": "",
+        "expr": ""
+      },
+      "savedShot": {
+        "saved": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue395\\shots\\issue395-governor-scheduler.png",
+        "bytes": 42106
+      },
+      "afterPause": {
+        "meta": "16/64 · 0 due",
+        "alert": null,
+        "status": "Saved routine 'qa395-ui-routine'.",
+        "hint": null,
+        "cards": [
+          "QA weekdays (qa199-weekdays) Weekdays at 08:30 UTC · notification · next 12/31/2026, 2:30:00 PM Edit Resume Delete",
+          "QA weekly (qa199-weekly) Every wednesday at 10:00 UTC · notification · next 1/6/2027, 4:00:00 PM Edit Resume Delete",
+          "QA daily (qa199-daily) Daily at 09:00 UTC · notification · next 12/27/2026, 3:00:00 PM Edit Resume Delete",
+          "QA199 sat (qa199-sat) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete",
+          "QA199 sun (qa199-sun) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete",
+          "QA199 paused (qa199-paused) Every 900s · notification · next 12/25/2026, 5:11:07 PM Edit Resume Delete",
+          "QA199 wd (qa199-wd) Weekdays at 08:30 UTC · notification · next 12/29/2026, 2:30:00 PM Edit Resume Delete",
+          "QA395 daily (qa395-daily) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete",
+          "QA395 weekdays (qa395-weekdays) Weekdays at 08:30 UTC · relay:general · next 1/4/2027, 2:30:00 PM Edit Pause Delete",
+          "QA395 weekly (qa395-weekly) Every monday at 10:00 UTC · job_queue · next 1/4/2027, 4:00:00 PM Edit Pause Delete",
+          "QA395 interval (qa395-interval) Every 3600s · notification · next 1/1/2027, 4:01:00 PM Edit Pause Delete",
+          "QA395 pause (qa395-pause) Every 1800s · notification · next 1/1/2027, 3:31:00 PM Edit Pause Delete",
+          "QA395 daily past (qa395-daily-past) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete",
+          "QA395 trunc re-upsert (qa395-trunc) Every 7200s · notification · next 12/29/2026, 5:30:53 AM Edit Pause Delete",
+          "QA395 no target (qa395-notarget) Every 900s · notification · next 12/29/2026, 3:45:53 AM Edit Pause Delete",
+          "QA395 UI routine (qa395-ui-routine) Weekdays at 08:30 UTC · notification · next 12/29/2026, 2:30:00 PM Edit Resume Delete"
+        ],
+        "text": "Routine scheduler 16/64 · 0 due Saved routine 'qa395-ui-routine'. Routine ID Name Schedule Target Mission prompt Save routine Refresh routines QA weekdays (qa199-weekdays) Weekdays at 08:30 UTC · notification · next 12/31/2026, 2:30:00 PM Edit Resume Delete QA weekly (qa199-weekly) Every wednesday at 10:00 UTC · notification · next 1/6/2027, 4:00:00 PM Edit Resume Delete QA daily (qa199-daily) Daily at 09:00 UTC · notification · next 12/27/2026, 3:00:00 PM Edit Resume Delete QA199 sat (qa199-sat) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete QA199 sun (qa199-sun) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete QA199 paused (qa199-paused) Every 900s · notification · next 12/25/2026, 5:11:07 PM Edit Resume Delete QA199 wd (qa199-wd) Weekdays at 08:30 UTC · notification · next 12/29/2026, 2:30:00 PM Edit Resume Delete QA395 daily (qa395-daily) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete QA395 weekdays (qa395-weekdays) Weekdays at 08:30 UTC · relay:general · next 1/4/2027, 2:30:00 PM Edit Pause Delete QA395 weekly (qa395-weekly) Every monday at 10:00 UTC · job_queue · next 1/4/2027, 4:00:00 PM Edit Pause Delete QA395 interval (qa395-interval) Every 3600s · notification · next 1/1/2027, 4:01:00 PM Edit Pause Delete QA395 pause (qa395-pause) Every 1800s · notification · next 1/1/2027, 3:31:00 PM Edit Pause Delete QA395 daily past (qa395-daily-past) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete QA395 trunc re-upsert (qa395-trunc) Every 7200s · notification · next 12/29/2026, 5:30:53 AM Edit Pause Delete QA395 no target (qa395-notarget) Every 900s · notification · next 12/29/2026, 3:45:53 AM Edit Pause Delete QA395 UI routine (qa395"
+      },
+      "afterResume": {
+        "meta": "16/64 · 0 due",
+        "alert": null,
+        "status": "Saved routine 'qa395-ui-routine'.",
+        "hint": null,
+        "cards": [
+          "QA weekdays (qa199-weekdays) Weekdays at 08:30 UTC · notification · next 12/31/2026, 2:30:00 PM Edit Resume Delete",
+          "QA weekly (qa199-weekly) Every wednesday at 10:00 UTC · notification · next 1/6/2027, 4:00:00 PM Edit Resume Delete",
+          "QA daily (qa199-daily) Daily at 09:00 UTC · notification · next 12/27/2026, 3:00:00 PM Edit Resume Delete",
+          "QA199 sat (qa199-sat) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete",
+          "QA199 sun (qa199-sun) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete",
+          "QA199 paused (qa199-paused) Every 900s · notification · next 12/25/2026, 5:11:07 PM Edit Resume Delete",
+          "QA199 wd (qa199-wd) Weekdays at 08:30 UTC · notification · next 12/29/2026, 2:30:00 PM Edit Resume Delete",
+          "QA395 daily (qa395-daily) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete",
+          "QA395 weekdays (qa395-weekdays) Weekdays at 08:30 UTC · relay:general · next 1/4/2027, 2:30:00 PM Edit Pause Delete",
+          "QA395 weekly (qa395-weekly) Every monday at 10:00 UTC · job_queue · next 1/4/2027, 4:00:00 PM Edit Pause Delete",
+          "QA395 interval (qa395-interval) Every 3600s · notification · next 1/1/2027, 4:01:00 PM Edit Pause Delete",
+          "QA395 pause (qa395-pause) Every 1800s · notification · next 1/1/2027, 3:31:00 PM Edit Pause Delete",
+          "QA395 daily past (qa395-daily-past) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete",
+          "QA395 trunc re-upsert (qa395-trunc) Every 7200s · notification · next 12/29/2026, 5:30:53 AM Edit Pause Delete",
+          "QA395 no target (qa395-notarget) Every 900s · notification · next 12/29/2026, 3:45:53 AM Edit Pause Delete",
+          "QA395 UI routine (qa395-ui-routine) Weekdays at 08:30 UTC · notification · next 12/29/2026, 2:30:00 PM Edit Pause Delete"
+        ],
+        "text": "Routine scheduler 16/64 · 0 due Saved routine 'qa395-ui-routine'. Routine ID Name Schedule Target Mission prompt Save routine Refresh routines QA weekdays (qa199-weekdays) Weekdays at 08:30 UTC · notification · next 12/31/2026, 2:30:00 PM Edit Resume Delete QA weekly (qa199-weekly) Every wednesday at 10:00 UTC · notification · next 1/6/2027, 4:00:00 PM Edit Resume Delete QA daily (qa199-daily) Daily at 09:00 UTC · notification · next 12/27/2026, 3:00:00 PM Edit Resume Delete QA199 sat (qa199-sat) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete QA199 sun (qa199-sun) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete QA199 paused (qa199-paused) Every 900s · notification · next 12/25/2026, 5:11:07 PM Edit Resume Delete QA199 wd (qa199-wd) Weekdays at 08:30 UTC · notification · next 12/29/2026, 2:30:00 PM Edit Resume Delete QA395 daily (qa395-daily) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete QA395 weekdays (qa395-weekdays) Weekdays at 08:30 UTC · relay:general · next 1/4/2027, 2:30:00 PM Edit Pause Delete QA395 weekly (qa395-weekly) Every monday at 10:00 UTC · job_queue · next 1/4/2027, 4:00:00 PM Edit Pause Delete QA395 interval (qa395-interval) Every 3600s · notification · next 1/1/2027, 4:01:00 PM Edit Pause Delete QA395 pause (qa395-pause) Every 1800s · notification · next 1/1/2027, 3:31:00 PM Edit Pause Delete QA395 daily past (qa395-daily-past) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete QA395 trunc re-upsert (qa395-trunc) Every 7200s · notification · next 12/29/2026, 5:30:53 AM Edit Pause Delete QA395 no target (qa395-notarget) Every 900s · notification · next 12/29/2026, 3:45:53 AM Edit Pause Delete QA395 UI routine (qa395"
+      },
+      "afterDelete": {
+        "meta": "15/64 · 0 due",
+        "alert": null,
+        "status": "Deleted routine 'qa395-ui-routine'.",
+        "hint": null,
+        "cards": [
+          "QA weekdays (qa199-weekdays) Weekdays at 08:30 UTC · notification · next 12/31/2026, 2:30:00 PM Edit Resume Delete",
+          "QA weekly (qa199-weekly) Every wednesday at 10:00 UTC · notification · next 1/6/2027, 4:00:00 PM Edit Resume Delete",
+          "QA daily (qa199-daily) Daily at 09:00 UTC · notification · next 12/27/2026, 3:00:00 PM Edit Resume Delete",
+          "QA199 sat (qa199-sat) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete",
+          "QA199 sun (qa199-sun) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete",
+          "QA199 paused (qa199-paused) Every 900s · notification · next 12/25/2026, 5:11:07 PM Edit Resume Delete",
+          "QA199 wd (qa199-wd) Weekdays at 08:30 UTC · notification · next 12/29/2026, 2:30:00 PM Edit Resume Delete",
+          "QA395 daily (qa395-daily) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete",
+          "QA395 weekdays (qa395-weekdays) Weekdays at 08:30 UTC · relay:general · next 1/4/2027, 2:30:00 PM Edit Pause Delete",
+          "QA395 weekly (qa395-weekly) Every monday at 10:00 UTC · job_queue · next 1/4/2027, 4:00:00 PM Edit Pause Delete",
+          "QA395 interval (qa395-interval) Every 3600s · notification · next 1/1/2027, 4:01:00 PM Edit Pause Delete",
+          "QA395 pause (qa395-pause) Every 1800s · notification · next 1/1/2027, 3:31:00 PM Edit Pause Delete",
+          "QA395 daily past (qa395-daily-past) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete",
+          "QA395 trunc re-upsert (qa395-trunc) Every 7200s · notification · next 12/29/2026, 5:30:53 AM Edit Pause Delete",
+          "QA395 no target (qa395-notarget) Every 900s · notification · next 12/29/2026, 3:45:53 AM Edit Pause Delete"
+        ],
+        "text": "Routine scheduler 15/64 · 0 due Deleted routine 'qa395-ui-routine'. Routine ID Name Schedule Target Mission prompt Save routine Refresh routines QA weekdays (qa199-weekdays) Weekdays at 08:30 UTC · notification · next 12/31/2026, 2:30:00 PM Edit Resume Delete QA weekly (qa199-weekly) Every wednesday at 10:00 UTC · notification · next 1/6/2027, 4:00:00 PM Edit Resume Delete QA daily (qa199-daily) Daily at 09:00 UTC · notification · next 12/27/2026, 3:00:00 PM Edit Resume Delete QA199 sat (qa199-sat) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete QA199 sun (qa199-sun) Weekdays at 08:30 UTC · notification · next 12/28/2026, 2:30:00 PM Edit Resume Delete QA199 paused (qa199-paused) Every 900s · notification · next 12/25/2026, 5:11:07 PM Edit Resume Delete QA199 wd (qa199-wd) Weekdays at 08:30 UTC · notification · next 12/29/2026, 2:30:00 PM Edit Resume Delete QA395 daily (qa395-daily) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete QA395 weekdays (qa395-weekdays) Weekdays at 08:30 UTC · relay:general · next 1/4/2027, 2:30:00 PM Edit Pause Delete QA395 weekly (qa395-weekly) Every monday at 10:00 UTC · job_queue · next 1/4/2027, 4:00:00 PM Edit Pause Delete QA395 interval (qa395-interval) Every 3600s · notification · next 1/1/2027, 4:01:00 PM Edit Pause Delete QA395 pause (qa395-pause) Every 1800s · notification · next 1/1/2027, 3:31:00 PM Edit Pause Delete QA395 daily past (qa395-daily-past) Daily at 09:00 UTC · notification · next 1/2/2027, 3:00:00 PM Edit Pause Delete QA395 trunc re-upsert (qa395-trunc) Every 7200s · notification · next 12/29/2026, 5:30:53 AM Edit Pause Delete QA395 no target (qa395-notarget) Every 900s · notification · next 12/29/2026, 3:45:53 AM Edit Pause Delete"
+      },
+      "listAfterUi": {
+        "ok": true,
+        "value": [
+          {
+            "id": "qa199-weekdays",
+            "name": "QA weekdays",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798705800000,
+            "updatedAt": 1798198464812
+          },
+          {
+            "id": "qa199-weekly",
+            "name": "QA weekly",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekly on wednesday 10:00",
+              "kind": "weekly",
+              "intervalSecs": 604800,
+              "hour": 10,
+              "minute": 0,
+              "weekday": "wednesday",
+              "summary": "Every wednesday at 10:00 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1799229600000,
+            "updatedAt": 1798198464834
+          },
+          {
+            "id": "qa199-daily",
+            "name": "QA daily",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "daily at 09:00",
+              "kind": "daily",
+              "intervalSecs": 86400,
+              "hour": 9,
+              "minute": 0,
+              "weekday": null,
+              "summary": "Daily at 09:00 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798362000000,
+            "updatedAt": 1798198464865
+          },
+          {
+            "id": "qa199-sat",
+            "name": "QA199 sat",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798446600000,
+            "updatedAt": 1798196101813
+          },
+          {
+            "id": "qa199-sun",
+            "name": "QA199 sun",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798446600000,
+            "updatedAt": 1798196101830
+          },
+          {
+            "id": "qa199-paused",
+            "name": "QA199 paused",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "every 15m",
+              "kind": "interval",
+              "intervalSecs": 900,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 900s"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798197067413,
+            "updatedAt": 1798196167445
+          },
+          {
+            "id": "qa199-wd",
+            "name": "QA199 wd",
+            "prompt": "qa probe",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "notification",
+            "paused": true,
+            "nextRunMs": 1798533000000,
+            "updatedAt": 1798196167530
+          },
+          {
+            "id": "qa395-daily",
+            "name": "QA395 daily",
+            "prompt": "qa395 daily prompt",
+            "schedule": {
+              "raw": "daily at 09:00",
+              "kind": "daily",
+              "intervalSecs": 86400,
+              "hour": 9,
+              "minute": 0,
+              "weekday": null,
+              "summary": "Daily at 09:00 UTC"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798880400000,
+            "updatedAt": 1798794060000
+          },
+          {
+            "id": "qa395-weekdays",
+            "name": "QA395 weekdays",
+            "prompt": "qa395 weekdays prompt",
+            "schedule": {
+              "raw": "weekdays at 08:30",
+              "kind": "weekdays",
+              "intervalSecs": 86400,
+              "hour": 8,
+              "minute": 30,
+              "weekday": null,
+              "summary": "Weekdays at 08:30 UTC"
+            },
+            "target": "relay:general",
+            "paused": false,
+            "nextRunMs": 1799051400000,
+            "updatedAt": 1798794060000
+          },
+          {
+            "id": "qa395-weekly",
+            "name": "QA395 weekly",
+            "prompt": "qa395 weekly prompt",
+            "schedule": {
+              "raw": "weekly on monday 10:00",
+              "kind": "weekly",
+              "intervalSecs": 604800,
+              "hour": 10,
+              "minute": 0,
+              "weekday": "monday",
+              "summary": "Every monday at 10:00 UTC"
+            },
+            "target": "job_queue",
+            "paused": false,
+            "nextRunMs": 1799056800000,
+            "updatedAt": 1798493452953
+          },
+          {
+            "id": "qa395-interval",
+            "name": "QA395 interval",
+            "prompt": "qa395 interval prompt",
+            "schedule": {
+              "raw": "every 1h",
+              "kind": "interval",
+              "intervalSecs": 3600,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 3600s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798797660000,
+            "updatedAt": 1798794060000
+          },
+          {
+            "id": "qa395-pause",
+            "name": "QA395 pause",
+            "prompt": "qa395 pause prompt",
+            "schedule": {
+              "raw": "every 30m",
+              "kind": "interval",
+              "intervalSecs": 1800,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 1800s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798795860000,
+            "updatedAt": 1798794060000
+          },
+          {
+            "id": "qa395-daily-past",
+            "name": "QA395 daily past",
+            "prompt": "qa395 daily past prompt",
+            "schedule": {
+              "raw": "daily at 09:00",
+              "kind": "daily",
+              "intervalSecs": 86400,
+              "hour": 9,
+              "minute": 0,
+              "weekday": null,
+              "summary": "Daily at 09:00 UTC"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798880400000,
+            "updatedAt": 1798794060000
+          },
+          {
+            "id": "qa395-trunc",
+            "name": "QA395 trunc re-upsert",
+            "prompt": "re-upserted",
+            "schedule": {
+              "raw": "every 2h",
+              "kind": "interval",
+              "intervalSecs": 7200,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 7200s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798500653225,
+            "updatedAt": 1798493453225
+          },
+          {
+            "id": "qa395-notarget",
+            "name": "QA395 no target",
+            "prompt": "qa395 no target prompt",
+            "schedule": {
+              "raw": "every 15m",
+              "kind": "interval",
+              "intervalSecs": 900,
+              "hour": null,
+              "minute": null,
+              "weekday": null,
+              "summary": "Every 900s"
+            },
+            "target": "notification",
+            "paused": false,
+            "nextRunMs": 1798494353244,
+            "updatedAt": 1798493453244
+          }
+        ],
+        "ms": 6
+      }
+    },
+    "schedulerCapAndSeed": {
+      "cleanupBefore": [
+        {
+          "id": "qa395-daily",
+          "ok": true,
+          "error": null
+        },
+        {
+          "id": "qa395-weekdays",
+          "ok": true,
+          "error": null
+        },
+        {
+          "id": "qa395-weekly",
+          "ok": true,
+          "error": null
+        },
+        {
+          "id": "qa395-interval",
+          "ok": true,
+          "error": null
+        },
+        {
+          "id": "qa395-pause",
+          "ok": true,
+          "error": null
+        },
+        {
+          "id": "qa395-daily-past",
+          "ok": true,
+          "error": null
+        },
+        {
+          "id": "qa395-trunc",
+          "ok": true,
+          "error": null
+        },
+        {
+          "id": "qa395-notarget",
+          "ok": true,
+          "error": null
+        }
+      ],
+      "countAfterCleanup": 7,
+      "baselineIds": [
+        "qa199-weekdays",
+        "qa199-weekly",
+        "qa199-daily",
+        "qa199-sat",
+        "qa199-sun",
+        "qa199-paused",
+        "qa199-wd"
+      ],
+      "createdCapCount": 57,
+      "countAtCap": 64,
+      "overCapUpsert": {
+        "ok": false,
+        "error": "schedule limit (64) reached",
+        "value": null
+      },
+      "existingAtCapUpsert": {
+        "ok": true,
+        "error": null,
+        "name": "QA395 cap 0 updated",
+        "intervalSecs": 7200
+      },
+      "capRemoved": 57,
+      "capRemoveErrors": [],
+      "countAfterCapCleanup": 7,
+      "leftoverQa395AfterCapCleanup": [],
+      "persistUpsert": {
+        "ok": true,
+        "value": {
+          "id": "qa395-persist",
+          "name": "QA395 persist",
+          "prompt": "qa395 persistence probe",
+          "schedule": {
+            "raw": "every 30m",
+            "kind": "interval",
+            "intervalSecs": 1800,
+            "hour": null,
+            "minute": null,
+            "weekday": null,
+            "summary": "Every 1800s"
+          },
+          "target": "job_queue",
+          "paused": false,
+          "nextRunMs": 1798495266279,
+          "updatedAt": 1798493466279
+        },
+        "error": null
+      },
+      "finalMainList": [
+        {
+          "id": "qa199-weekdays",
+          "name": "QA weekdays",
+          "paused": true,
+          "target": "notification",
+          "nextRunMs": 1798705800000
+        },
+        {
+          "id": "qa199-weekly",
+          "name": "QA weekly",
+          "paused": true,
+          "target": "notification",
+          "nextRunMs": 1799229600000
+        },
+        {
+          "id": "qa199-daily",
+          "name": "QA daily",
+          "paused": true,
+          "target": "notification",
+          "nextRunMs": 1798362000000
+        },
+        {
+          "id": "qa199-sat",
+          "name": "QA199 sat",
+          "paused": true,
+          "target": "notification",
+          "nextRunMs": 1798446600000
+        },
+        {
+          "id": "qa199-sun",
+          "name": "QA199 sun",
+          "paused": true,
+          "target": "notification",
+          "nextRunMs": 1798446600000
+        },
+        {
+          "id": "qa199-paused",
+          "name": "QA199 paused",
+          "paused": true,
+          "target": "notification",
+          "nextRunMs": 1798197067413
+        },
+        {
+          "id": "qa199-wd",
+          "name": "QA199 wd",
+          "paused": true,
+          "target": "notification",
+          "nextRunMs": 1798533000000
+        },
+        {
+          "id": "qa395-persist",
+          "name": "QA395 persist",
+          "paused": false,
+          "target": "job_queue",
+          "nextRunMs": 1798495266279
+        }
+      ]
+    },
+    "cleanup": {
+      "removeCustom": {
+        "ok": true,
+        "value": true,
+        "ms": 11
+      },
+      "deleteSecret": {
+        "ok": true,
+        "value": false,
+        "ms": 7
+      },
+      "removeTrustedRepo": {
+        "ok": true,
+        "value": [],
+        "ms": 13
+      }
+    }
+  },
+  "errors": [],
+  "finishedAt": "2026-12-28T21:31:06.334Z"
+}

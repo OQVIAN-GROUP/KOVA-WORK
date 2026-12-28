@@ -1,0 +1,47 @@
+{
+  "issue": 395,
+  "phase": "corrupt",
+  "startedAt": "2026-12-28T21:31:15.832Z",
+  "cdpPort": 9365,
+  "mockPort": 48062,
+  "sitePort": 48095,
+  "checks": {
+    "corruptFile": {
+      "list": {
+        "ok": false,
+        "error": "Invalid JSON in C:\\Users\\User\\.kova-agent\\hive\\schedules.json: EOF while parsing a string at line 1 column 61; refusing to reset or overwrite it - restore it from a backup or remove the file, then retry",
+        "ms": 6
+      },
+      "due": {
+        "ok": false,
+        "error": "Invalid JSON in C:\\Users\\User\\.kova-agent\\hive\\schedules.json: EOF while parsing a string at line 1 column 61; refusing to reset or overwrite it - restore it from a backup or remove the file, then retry",
+        "ms": 5
+      },
+      "upsert": {
+        "ok": false,
+        "error": "Invalid JSON in C:\\Users\\User\\.kova-agent\\hive\\schedules.json: EOF while parsing a string at line 1 column 61; refusing to reset or overwrite it - restore it from a backup or remove the file, then retry",
+        "ms": 6
+      },
+      "delete": {
+        "ok": false,
+        "error": "Invalid JSON in C:\\Users\\User\\.kova-agent\\hive\\schedules.json: EOF while parsing a string at line 1 column 61; refusing to reset or overwrite it - restore it from a backup or remove the file, then retry",
+        "ms": 5
+      },
+      "parseStillWorks": {
+        "ok": true,
+        "value": {
+          "raw": "every 1h",
+          "kind": "interval",
+          "intervalSecs": 3600,
+          "hour": null,
+          "minute": null,
+          "weekday": null,
+          "summary": "Every 3600s"
+        },
+        "ms": 5
+      }
+    }
+  },
+  "errors": [],
+  "finishedAt": "2026-12-28T21:31:15.879Z"
+}
