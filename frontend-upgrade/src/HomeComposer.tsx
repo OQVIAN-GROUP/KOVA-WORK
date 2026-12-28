@@ -20,6 +20,7 @@ import {
 } from '@hugeicons/core-free-icons';
 import PromptBar, { type PromptBarCommand, type PromptBarModel, type PromptBarSource } from './components/PromptBar';
 import { expandAtMentions, expandSlashPrompt, splitSlashCommand } from './promptTokens';
+import type { SlashCommandCategory } from './promptAutocomplete';
 import { PREVIEW_PROVIDERS, catalogStatusSummary, type ModelCatalogResult } from './providersCatalog';
 import { PROVIDERS_CHANGED_EVENT } from './connectProviderLogic';
 import { DEFAULT_LAST_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
@@ -74,87 +75,85 @@ type SlashAction =
   | { kind: 'prompt'; prefix: string; description: string }
   | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'compact' | 'export' | 'pin' | 'undo' | 'help' | 'search' | 'connect'; description: string };
 
-const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; target: SlashAction }> = [
-  // Right workbench tools
-  { cmd: '/connect', target: { kind: 'action', id: 'connect', description: 'Connect a provider API key to Vault' } },
-  { cmd: '/plan', target: { kind: 'mode', mode: 'plan', description: 'Switch to Plan mode (read-only)' } },
-  { cmd: '/bypass', target: { kind: 'mode', mode: 'bypass', description: 'Switch to Bypass permissions mode' } },
-  { cmd: '/ask', target: { kind: 'mode', mode: 'ask', description: 'Switch to Ask for approval mode' } },
-  { cmd: '/diff', target: { kind: 'workbench', tab: 'changes', description: 'Open Git Changes / Diff pane' } },
-  { cmd: '/kits', target: { kind: 'workbench', tab: 'kits', description: 'Open Kits panel (Artifacts)' } },
-  { cmd: '/browser', target: { kind: 'workbench', tab: 'browser', description: 'Open built-in Browser pane' } },
-  { cmd: '/term', target: { kind: 'workbench', tab: 'terminal', description: 'Open right-side Terminal pane' } },
-  { cmd: '/computer', target: { kind: 'workbench', tab: 'computer', description: 'Open Computer control pane' } },
-  { cmd: '/files', target: { kind: 'workbench', tab: 'files', description: 'Open workspace Files pane' } },
-  { cmd: '/review', target: { kind: 'workbench', tab: 'changes', description: 'Open Git Changes / Review pane' } },
-  // Instant session & UI actions
-  { cmd: '/new', target: { kind: 'action', id: 'new', description: 'Start a new session' } },
-  { cmd: '/clear', target: { kind: 'action', id: 'clear', description: 'Clear the current draft & turns' } },
-  { cmd: '/compact', target: { kind: 'action', id: 'compact', description: 'Summarize older turns to keep thread snappy' } },
-  { cmd: '/export', target: { kind: 'action', id: 'export', description: 'Copy this conversation as Markdown' } },
-  { cmd: '/pin', target: { kind: 'action', id: 'pin', description: 'Pin or unpin the current chat thread' } },
-  { cmd: '/undo', target: { kind: 'action', id: 'undo', description: 'Revert the latest git checkpoint edits' } },
-  { cmd: '/search', target: { kind: 'action', id: 'search', description: 'Open command palette (Ctrl K)' } },
-  { cmd: '/help', target: { kind: 'action', id: 'help', description: 'Show keyboard shortcuts' } },
-  { cmd: '/hidebot', target: { kind: 'action', id: 'hidebot', description: 'Hide the floating agent bot' } },
-  // App screens
-  { cmd: '/recent', target: { kind: 'nav', page: 'Recent', description: 'Open Recent DM & Relay chats' } },
-  { cmd: '/connected', target: { kind: 'nav', page: 'Connected', description: 'Open Connected directory' } },
-  { cmd: '/groups', target: { kind: 'nav', page: 'Groups', description: 'Open Groups conversations' } },
-  { cmd: '/meetings', target: { kind: 'nav', page: 'Meetings', description: 'Open Meeting Room' } },
-  { cmd: '/tasks', target: { kind: 'nav', page: 'Tasks', description: 'Open Tasks board' } },
-  { cmd: '/aiteam', target: { kind: 'nav', page: 'AI Team', description: 'Open AI Team roster' } },
-  { cmd: '/report', target: { kind: 'nav', page: 'Report', description: 'Open Workspace report' } },
-  { cmd: '/operations', target: { kind: 'nav', page: 'Operations', description: 'Open Operations hub' } },
-  { cmd: '/livedashboard', target: { kind: 'nav', page: 'Live dashboard', description: 'Open Live dashboard' } },
-  { cmd: '/governor', target: { kind: 'nav', page: 'Governor', description: 'Breakers & budgets' } },
-  { cmd: '/evals', target: { kind: 'nav', page: 'Evals', description: 'Evals & benchmarks' } },
-  { cmd: '/checkpoints', target: { kind: 'nav', page: 'Checkpoints', description: 'Git checkpoints & diffs' } },
-  { cmd: '/audit', target: { kind: 'nav', page: 'Audit log', description: 'Security & action audit log' } },
-  { cmd: '/diagnostics', target: { kind: 'nav', page: 'Diagnostics', description: 'System & runtime diagnostics' } },
-  { cmd: '/webhooks', target: { kind: 'nav', page: 'Webhook server', description: 'Local webhook server' } },
-  { cmd: '/vault', target: { kind: 'nav', page: 'Vault', description: 'Write-only secret vault' } },
-  { cmd: '/harness', target: { kind: 'nav', page: 'Harness tools', description: 'Trusted repos & worktrees' } },
-  { cmd: '/context', target: { kind: 'nav', page: 'Context explorer', description: 'Repo context explorer' } },
-  { cmd: '/terminal', target: { kind: 'nav', page: 'Terminal', description: 'Open full Terminal screen' } },
-  { cmd: '/jobs', target: { kind: 'nav', page: 'Jobs', description: 'Background job queue' } },
-  { cmd: '/settings', target: { kind: 'nav', page: 'Workspace settings', description: 'Open Workspace settings' } },
-  { cmd: '/mcp', target: { kind: 'nav', page: 'MCP', description: 'Open MCP Servers page' } },
-  { cmd: '/plugins', target: { kind: 'nav', page: 'Plugins', description: 'Open Plugins page' } },
-  { cmd: '/skills', target: { kind: 'nav', page: 'Skills', description: 'Open Skills install page' } },
-  { cmd: '/connectors', target: { kind: 'nav', page: 'Connectors', description: 'Open Connectors page' } },
-  // Claude Code & ChatGPT/Codex UI aliases
-  { cmd: '/doctor', target: { kind: 'nav', page: 'Diagnostics', description: 'Run system & environment diagnostics' } },
-  { cmd: '/cost', target: { kind: 'nav', page: 'Report', description: 'View token usage & cost report' } },
-  { cmd: '/usage', target: { kind: 'nav', page: 'Report', description: 'View token usage & metrics' } },
-  { cmd: '/permissions', target: { kind: 'nav', page: 'Governor', description: 'Manage permissions, policies & breakers' } },
-  { cmd: '/approvals', target: { kind: 'nav', page: 'Governor', description: 'Configure approval & sandbox policies' } },
-  { cmd: '/status', target: { kind: 'nav', page: 'Live dashboard', description: 'View active runs & workspace status' } },
-  { cmd: '/resume', target: { kind: 'nav', page: 'Recent', description: 'Resume a recent conversation' } },
-  { cmd: '/rewind', target: { kind: 'action', id: 'undo', description: 'Rewind to the latest git checkpoint' } },
-  { cmd: '/agents', target: { kind: 'nav', page: 'AI Team', description: 'Open AI Team & subagents' } },
-  { cmd: '/config', target: { kind: 'nav', page: 'Workspace settings', description: 'Open workspace configuration' } },
-  { cmd: '/memory', target: { kind: 'nav', page: 'AI Team', description: 'Open workspace memory & learnings' } },
-  { cmd: '/canvas', target: { kind: 'workbench', tab: 'kits', description: 'Open Canvas / Kits artifact panel' } },
-  { cmd: '/fork', target: { kind: 'action', id: 'new', description: 'Start a fresh branched session' } },
-  // Prompt commands (Claude Code & ChatGPT/Codex)
-  { cmd: '/init', target: { kind: 'prompt', prefix: '/init', description: 'Create/update AGENTS.md project guide' } },
-  { cmd: '/commit', target: { kind: 'prompt', prefix: '/commit', description: 'Review diff and create a git commit' } },
-  { cmd: '/pr', target: { kind: 'prompt', prefix: '/pr', description: 'Draft a pull request title & summary' } },
-  { cmd: '/test', target: { kind: 'prompt', prefix: '/test', description: 'Run relevant tests and fix failures' } },
-  { cmd: '/fix', target: { kind: 'prompt', prefix: '/fix', description: 'Diagnose and fix a bug or error' } },
-  { cmd: '/explain', target: { kind: 'prompt', prefix: '/explain', description: 'Explain code or a concept step by step' } },
-  { cmd: '/refactor', target: { kind: 'prompt', prefix: '/refactor', description: 'Refactor code without changing behavior' } },
-  { cmd: '/debug', target: { kind: 'prompt', prefix: '/debug', description: 'Investigate root cause systematically' } },
-  { cmd: '/bugs', target: { kind: 'prompt', prefix: '/bugs', description: 'Audit changes for bugs & regressions' } },
-  { cmd: '/security-review', target: { kind: 'prompt', prefix: '/security-review', description: 'Security audit of diff or code' } },
-  { cmd: '/web', target: { kind: 'prompt', prefix: '/web', description: 'Search the web with citations' } },
-  { cmd: '/think', target: { kind: 'prompt', prefix: '/think', description: 'Reason carefully step by step' } },
-  { cmd: '/reason', target: { kind: 'prompt', prefix: '/reason', description: 'Deep tradeoff & edge-case analysis' } },
-  { cmd: '/research', target: { kind: 'prompt', prefix: '/research', description: 'Multi-source research & synthesis' } },
-  { cmd: '/deep-research', target: { kind: 'prompt', prefix: '/deep-research', description: 'Comprehensive cited research report' } },
-  { cmd: '/code', target: { kind: 'prompt', prefix: '/code', description: 'Write clean production-ready code' } },
-  { cmd: '/summarize', target: { kind: 'prompt', prefix: '/summarize', description: 'Concise bulleted summary' } },
+const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; category: SlashCommandCategory; target: SlashAction }> = [
+  // Claude Code — workbench tools, session controls & coding prompts
+  { cmd: '/connect', category: 'Claude Code', target: { kind: 'action', id: 'connect', description: 'Connect a provider API key to Vault' } },
+  { cmd: '/plan', category: 'Claude Code', target: { kind: 'mode', mode: 'plan', description: 'Switch to Plan mode (read-only)' } },
+  { cmd: '/bypass', category: 'Claude Code', target: { kind: 'mode', mode: 'bypass', description: 'Switch to Bypass permissions mode' } },
+  { cmd: '/ask', category: 'Claude Code', target: { kind: 'mode', mode: 'ask', description: 'Switch to Ask for approval mode' } },
+  { cmd: '/diff', category: 'Claude Code', target: { kind: 'workbench', tab: 'changes', description: 'Open Git Changes / Diff pane' } },
+  { cmd: '/kits', category: 'Claude Code', target: { kind: 'workbench', tab: 'kits', description: 'Open Kits panel (Artifacts)' } },
+  { cmd: '/browser', category: 'Claude Code', target: { kind: 'workbench', tab: 'browser', description: 'Open built-in Browser pane' } },
+  { cmd: '/term', category: 'Claude Code', target: { kind: 'workbench', tab: 'terminal', description: 'Open right-side Terminal pane' } },
+  { cmd: '/computer', category: 'Claude Code', target: { kind: 'workbench', tab: 'computer', description: 'Open Computer control pane' } },
+  { cmd: '/files', category: 'Claude Code', target: { kind: 'workbench', tab: 'files', description: 'Open workspace Files pane' } },
+  { cmd: '/review', category: 'Claude Code', target: { kind: 'workbench', tab: 'changes', description: 'Open Git Changes / Review pane' } },
+  { cmd: '/new', category: 'Claude Code', target: { kind: 'action', id: 'new', description: 'Start a new session' } },
+  { cmd: '/clear', category: 'Claude Code', target: { kind: 'action', id: 'clear', description: 'Clear the current draft & turns' } },
+  { cmd: '/compact', category: 'Claude Code', target: { kind: 'action', id: 'compact', description: 'Summarize older turns to keep thread snappy' } },
+  { cmd: '/export', category: 'Claude Code', target: { kind: 'action', id: 'export', description: 'Copy this conversation as Markdown' } },
+  { cmd: '/pin', category: 'Claude Code', target: { kind: 'action', id: 'pin', description: 'Pin or unpin the current chat thread' } },
+  { cmd: '/undo', category: 'Claude Code', target: { kind: 'action', id: 'undo', description: 'Revert the latest git checkpoint edits' } },
+  { cmd: '/help', category: 'Claude Code', target: { kind: 'action', id: 'help', description: 'Show keyboard shortcuts' } },
+  { cmd: '/hidebot', category: 'Claude Code', target: { kind: 'action', id: 'hidebot', description: 'Hide the floating agent bot' } },
+  { cmd: '/doctor', category: 'Claude Code', target: { kind: 'nav', page: 'Diagnostics', description: 'Run system & environment diagnostics' } },
+  { cmd: '/cost', category: 'Claude Code', target: { kind: 'nav', page: 'Report', description: 'View token usage & cost report' } },
+  { cmd: '/usage', category: 'Claude Code', target: { kind: 'nav', page: 'Report', description: 'View token usage & metrics' } },
+  { cmd: '/permissions', category: 'Claude Code', target: { kind: 'nav', page: 'Governor', description: 'Manage permissions, policies & breakers' } },
+  { cmd: '/approvals', category: 'Claude Code', target: { kind: 'nav', page: 'Governor', description: 'Configure approval & sandbox policies' } },
+  { cmd: '/status', category: 'Claude Code', target: { kind: 'nav', page: 'Live dashboard', description: 'View active runs & workspace status' } },
+  { cmd: '/resume', category: 'Claude Code', target: { kind: 'nav', page: 'Recent', description: 'Resume a recent conversation' } },
+  { cmd: '/rewind', category: 'Claude Code', target: { kind: 'action', id: 'undo', description: 'Rewind to the latest git checkpoint' } },
+  { cmd: '/agents', category: 'Claude Code', target: { kind: 'nav', page: 'AI Team', description: 'Open AI Team & subagents' } },
+  { cmd: '/config', category: 'Claude Code', target: { kind: 'nav', page: 'Workspace settings', description: 'Open workspace configuration' } },
+  { cmd: '/memory', category: 'Claude Code', target: { kind: 'nav', page: 'AI Team', description: 'Open workspace memory & learnings' } },
+  { cmd: '/init', category: 'Claude Code', target: { kind: 'prompt', prefix: '/init', description: 'Create/update AGENTS.md project guide' } },
+  { cmd: '/commit', category: 'Claude Code', target: { kind: 'prompt', prefix: '/commit', description: 'Review diff and create a git commit' } },
+  { cmd: '/pr', category: 'Claude Code', target: { kind: 'prompt', prefix: '/pr', description: 'Draft a pull request title & summary' } },
+  { cmd: '/test', category: 'Claude Code', target: { kind: 'prompt', prefix: '/test', description: 'Run relevant tests and fix failures' } },
+  { cmd: '/fix', category: 'Claude Code', target: { kind: 'prompt', prefix: '/fix', description: 'Diagnose and fix a bug or error' } },
+  { cmd: '/explain', category: 'Claude Code', target: { kind: 'prompt', prefix: '/explain', description: 'Explain code or a concept step by step' } },
+  { cmd: '/refactor', category: 'Claude Code', target: { kind: 'prompt', prefix: '/refactor', description: 'Refactor code without changing behavior' } },
+  { cmd: '/debug', category: 'Claude Code', target: { kind: 'prompt', prefix: '/debug', description: 'Investigate root cause systematically' } },
+  { cmd: '/bugs', category: 'Claude Code', target: { kind: 'prompt', prefix: '/bugs', description: 'Audit changes for bugs & regressions' } },
+  { cmd: '/security-review', category: 'Claude Code', target: { kind: 'prompt', prefix: '/security-review', description: 'Security audit of diff or code' } },
+  // ChatGPT/Codex — chat-style prompts & aliases
+  { cmd: '/web', category: 'ChatGPT/Codex', target: { kind: 'prompt', prefix: '/web', description: 'Search the web with citations' } },
+  { cmd: '/think', category: 'ChatGPT/Codex', target: { kind: 'prompt', prefix: '/think', description: 'Reason carefully step by step' } },
+  { cmd: '/reason', category: 'ChatGPT/Codex', target: { kind: 'prompt', prefix: '/reason', description: 'Deep tradeoff & edge-case analysis' } },
+  { cmd: '/research', category: 'ChatGPT/Codex', target: { kind: 'prompt', prefix: '/research', description: 'Multi-source research & synthesis' } },
+  { cmd: '/deep-research', category: 'ChatGPT/Codex', target: { kind: 'prompt', prefix: '/deep-research', description: 'Comprehensive cited research report' } },
+  { cmd: '/code', category: 'ChatGPT/Codex', target: { kind: 'prompt', prefix: '/code', description: 'Write clean production-ready code' } },
+  { cmd: '/summarize', category: 'ChatGPT/Codex', target: { kind: 'prompt', prefix: '/summarize', description: 'Concise bulleted summary' } },
+  { cmd: '/canvas', category: 'ChatGPT/Codex', target: { kind: 'workbench', tab: 'kits', description: 'Open Canvas / Kits artifact panel' } },
+  { cmd: '/fork', category: 'ChatGPT/Codex', target: { kind: 'action', id: 'new', description: 'Start a fresh branched session' } },
+  // Navigation — app screens & palette
+  { cmd: '/search', category: 'Navigation', target: { kind: 'action', id: 'search', description: 'Open command palette (Ctrl K)' } },
+  { cmd: '/recent', category: 'Navigation', target: { kind: 'nav', page: 'Recent', description: 'Open Recent DM & Relay chats' } },
+  { cmd: '/connected', category: 'Navigation', target: { kind: 'nav', page: 'Connected', description: 'Open Connected directory' } },
+  { cmd: '/groups', category: 'Navigation', target: { kind: 'nav', page: 'Groups', description: 'Open Groups conversations' } },
+  { cmd: '/meetings', category: 'Navigation', target: { kind: 'nav', page: 'Meetings', description: 'Open Meeting Room' } },
+  { cmd: '/tasks', category: 'Navigation', target: { kind: 'nav', page: 'Tasks', description: 'Open Tasks board' } },
+  { cmd: '/aiteam', category: 'Navigation', target: { kind: 'nav', page: 'AI Team', description: 'Open AI Team roster' } },
+  { cmd: '/report', category: 'Navigation', target: { kind: 'nav', page: 'Report', description: 'Open Workspace report' } },
+  { cmd: '/operations', category: 'Navigation', target: { kind: 'nav', page: 'Operations', description: 'Open Operations hub' } },
+  { cmd: '/livedashboard', category: 'Navigation', target: { kind: 'nav', page: 'Live dashboard', description: 'Open Live dashboard' } },
+  { cmd: '/governor', category: 'Navigation', target: { kind: 'nav', page: 'Governor', description: 'Breakers & budgets' } },
+  { cmd: '/evals', category: 'Navigation', target: { kind: 'nav', page: 'Evals', description: 'Evals & benchmarks' } },
+  { cmd: '/checkpoints', category: 'Navigation', target: { kind: 'nav', page: 'Checkpoints', description: 'Git checkpoints & diffs' } },
+  { cmd: '/audit', category: 'Navigation', target: { kind: 'nav', page: 'Audit log', description: 'Security & action audit log' } },
+  { cmd: '/diagnostics', category: 'Navigation', target: { kind: 'nav', page: 'Diagnostics', description: 'System & runtime diagnostics' } },
+  { cmd: '/webhooks', category: 'Navigation', target: { kind: 'nav', page: 'Webhook server', description: 'Local webhook server' } },
+  { cmd: '/vault', category: 'Navigation', target: { kind: 'nav', page: 'Vault', description: 'Write-only secret vault' } },
+  { cmd: '/harness', category: 'Navigation', target: { kind: 'nav', page: 'Harness tools', description: 'Trusted repos & worktrees' } },
+  { cmd: '/context', category: 'Navigation', target: { kind: 'nav', page: 'Context explorer', description: 'Repo context explorer' } },
+  { cmd: '/terminal', category: 'Navigation', target: { kind: 'nav', page: 'Terminal', description: 'Open full Terminal screen' } },
+  { cmd: '/jobs', category: 'Navigation', target: { kind: 'nav', page: 'Jobs', description: 'Background job queue' } },
+  { cmd: '/settings', category: 'Navigation', target: { kind: 'nav', page: 'Workspace settings', description: 'Open Workspace settings' } },
+  { cmd: '/mcp', category: 'Navigation', target: { kind: 'nav', page: 'MCP', description: 'Open MCP Servers page' } },
+  { cmd: '/plugins', category: 'Navigation', target: { kind: 'nav', page: 'Plugins', description: 'Open Plugins page' } },
+  { cmd: '/skills', category: 'Navigation', target: { kind: 'nav', page: 'Skills', description: 'Open Skills install page' } },
+  { cmd: '/connectors', category: 'Navigation', target: { kind: 'nav', page: 'Connectors', description: 'Open Connectors page' } },
 ];
 
 const SLASH_MAP = new Map(SLASH_COMMANDS.map(item => [item.cmd, item.target]));
@@ -229,6 +228,7 @@ const promptCommands: PromptBarCommand[] = SLASH_COMMANDS.map(item => ({
   key: item.cmd.slice(1),
   name: item.cmd,
   description: item.target.description,
+  category: item.category,
 }));
 
 type PermissionOptionId = 'plan' | 'manual' | 'ask' | 'accept_edits' | 'bypass';
@@ -550,22 +550,32 @@ export default function HomeComposer({
       return;
     }
     let alive = true;
-    void invoke<string[]>('engine_workspace_files', { repoCwd: clean, limit: 200 })
-      .then(files => {
-        if (!alive || !Array.isArray(files)) return;
-        setWorkspaceFileSources(
-          files.map(rel => ({
-            key: `file:${rel}`,
-            name: rel,
-            description: 'Workspace file',
-            attach: true,
-          })),
-        );
-      })
-      .catch(() => {
-        if (alive) setWorkspaceFileSources([]);
-      });
-    return () => { alive = false; };
+    const refreshFiles = () => {
+      void invoke<string[]>('engine_workspace_files', { repoCwd: clean, limit: 400 })
+        .then(files => {
+          if (!alive || !Array.isArray(files)) return;
+          setWorkspaceFileSources(
+            files.map(rel => ({
+              key: `file:${rel}`,
+              name: rel,
+              repoPath: rel,
+              description: 'Workspace file',
+              icon: File02Icon,
+            })),
+          );
+        })
+        .catch(() => {
+          if (alive) setWorkspaceFileSources([]);
+        });
+    };
+    refreshFiles();
+    window.addEventListener('focus', refreshFiles);
+    window.addEventListener(TRUSTED_REPOS_CHANGED_EVENT, refreshFiles);
+    return () => {
+      alive = false;
+      window.removeEventListener('focus', refreshFiles);
+      window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, refreshFiles);
+    };
   }, [available, activeFolder]);
 
   useEffect(() => {
