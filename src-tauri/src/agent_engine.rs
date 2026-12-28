@@ -3920,6 +3920,15 @@ fn shell_cwd_map() -> &'static Mutex<std::collections::HashMap<String, PathBuf>>
     SHELL_CWD.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
+fn shell_cwd_is_contained(repo_root: &Path, saved: &Path) -> bool {
+    match (fs::canonicalize(repo_root), fs::canonicalize(saved)) {
+        (Ok(canon_root), Ok(canon_saved)) => {
+            canon_saved.is_dir() && canon_saved.starts_with(&canon_root)
+        }
+        _ => saved.is_dir() && saved.starts_with(repo_root),
+    }
+}
+
 fn detect_cd_target(cmd_str: &str) -> Option<String> {
     let trimmed = cmd_str.trim();
     let rest = trimmed.strip_prefix("cd ")?;
@@ -5188,7 +5197,7 @@ pub(crate) fn execute_tool_with_runtime(
                 active_cwd = effective_cwd;
             } else if let Ok(map) = shell_cwd_map().lock() {
                 if let Some(saved) = map.get(workspace_id) {
-                    if saved.is_dir() && saved.starts_with(repo_root) {
+                    if shell_cwd_is_contained(repo_root, saved) {
                         cmd.current_dir(saved);
                         active_cwd = saved.clone();
                     }
