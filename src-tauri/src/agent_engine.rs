@@ -882,6 +882,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
                 "task": { "type": "string", "description": "Focused subtask description" },
                 "taskId": { "type": "string", "description": "Optional short identifier for the worktree branch" },
                 "worktree": { "type": "boolean", "description": "Create an isolated git worktree for this subtask" },
+                "execute": { "type": "boolean", "description": "Execute a child agent loop on this subtask and return its result" },
                 "files": { "type": "array", "items": { "type": "string" }, "description": "Optional repo paths to outline into the packet (up to 6)" }
             }}
         }}),
@@ -1383,7 +1384,6 @@ fn load_workspace_todos(base_dir: &Path, workspace_id: &str) -> Result<Vec<TodoI
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct HookRule {
@@ -1397,14 +1397,12 @@ pub(crate) struct HookRule {
     pub timeout_secs: Option<u64>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
 struct HooksConfig {
     #[serde(default)]
     hooks: Vec<HookRule>,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn load_lifecycle_hooks(repo_root: &Path, global_dir: Option<&Path>) -> Vec<HookRule> {
     let mut out = Vec::new();
     for path in [
@@ -1423,7 +1421,6 @@ pub(crate) fn load_lifecycle_hooks(repo_root: &Path, global_dir: Option<&Path>) 
     out
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn run_lifecycle_hooks(
     hooks: &[HookRule],
     event: &str,
@@ -1480,10 +1477,9 @@ pub(crate) fn run_lifecycle_hooks(
     Ok(())
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct ImageAttachment {
+pub struct ImageAttachment {
     pub media_type: String,
     pub data_base64: String,
 }
@@ -8061,9 +8057,27 @@ fn execute_gated_tool(
     tc: &ToolCall,
     contract: &IntentContract,
     writes_so_far: usize,
+    hooks: &[HookRule],
     on_tool_chunk: Option<&ToolChunkCallback>,
     approve: &mut impl FnMut(&ToolCall, PermissionMode) -> ApprovalDecision,
 ) -> (ToolOutcome, bool) {
+    if !hooks.is_empty() {
+        if let Err(msg) = run_lifecycle_hooks(hooks, "PreToolUse", Some(&tc.name), repo_root) {
+            return (
+                ToolOutcome {
+                    call_id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    summary: activity_summary(tc),
+                    ok: false,
+                    output: msg,
+                    running: false,
+                    change: None,
+                    duration_ms: None,
+                },
+                false,
+            );
+        }
+    }
     if *mode == PermissionMode::Plan && !is_read_only_tool(&tc.name) {
         return (
             ToolOutcome {
@@ -8513,6 +8527,23 @@ where
     let mut file_hash_history: HashMap<String, Vec<String>> = HashMap::new();
     let mut read_file_hashes: HashMap<PathBuf, String> = HashMap::new();
     let mut saw_untrusted_data = false;
+    let lifecycle_hooks = if repo_root.as_os_str().is_empty() {
+        Vec::new()
+    } else {
+        load_lifecycle_hooks(repo_root, dirs::home_dir().map(|h| h.join(".kova")).as_deref())
+    };
+    if !lifecycle_hooks.is_empty() {
+        let _ = run_lifecycle_hooks(&lifecycle_hooks, "SessionStart", None, repo_root);
+    }
+    struct StopHookGuard<'a>(&'a [HookRule], &'a Path);
+    impl Drop for StopHookGuard<'_> {
+        fn drop(&mut self) {
+            if !self.0.is_empty() {
+                let _ = run_lifecycle_hooks(self.0, "Stop", None, self.1);
+            }
+        }
+    }
+    let _stop_hook_guard = StopHookGuard(&lifecycle_hooks, repo_root);
     let mut last_event_seq: Option<i64> = opts
         .last_event_seq
         .map(|a| a.load(Ordering::Relaxed))
@@ -9158,7 +9189,7 @@ where
                 }
                 (outcome, true)
             } else {
-                execute_gated_tool(
+                let (outcome, executed) = execute_gated_tool(
                     repo_root,
                     workspace_id,
                     session_id,
@@ -9172,9 +9203,14 @@ where
                     tc,
                     &intent_contract,
                     file_writes_count,
+                    &lifecycle_hooks,
                     opts.on_tool_chunk.as_ref(),
                     &mut approve,
-                )
+                );
+                if executed && !lifecycle_hooks.is_empty() {
+                    let _ = run_lifecycle_hooks(&lifecycle_hooks, "PostToolUse", Some(&tc.name), repo_root);
+                }
+                (outcome, executed)
             };
             if executed
                 && outcome.ok
@@ -9498,9 +9534,11 @@ pub(crate) fn start_engine_run_inner(
     harness_lock: Option<&HarnessLock>,
     capabilities: Option<EngineCapabilities>,
     effort: Option<String>,
+    images: Option<Vec<ImageAttachment>>,
 ) -> Result<EngineRunHandle, String> {
     let effort = effort.map(|e| e.to_ascii_lowercase());
-    if prompt.trim().is_empty() {
+    let _has_images = images.as_ref().is_some_and(|v| !v.is_empty());
+    if prompt.trim().is_empty() && !_has_images {
         return Err("Prompt cannot be empty".into());
     }
     let greeting = is_simple_greeting(&prompt);
@@ -10434,6 +10472,7 @@ pub async fn engine_run_start(
     tool_access: Option<String>,
     capabilities: Option<EngineCapabilities>,
     effort: Option<String>,
+    images: Option<Vec<ImageAttachment>>,
 ) -> Result<EngineRunHandle, String> {
     use tauri::Manager;
     crate::util::run_blocking(move || {
@@ -10459,6 +10498,7 @@ pub async fn engine_run_start(
             Some(&harness_lock),
             capabilities,
             effort,
+            images,
         )
     })
     .await
@@ -11007,6 +11047,7 @@ pub async fn engine_subagent_worktree_start(
         Some("full".into()),
         None,
         effort,
+        None,
     )
     .await?;
     Ok(json!({
