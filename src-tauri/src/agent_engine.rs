@@ -373,6 +373,24 @@ fn summarize_tool_call(call: &ToolCall) -> String {
     }
 }
 
+fn tool_call_todos(call: &ToolCall) -> Option<Vec<TodoItem>> {
+    if call.name != "todo_write" {
+        return None;
+    }
+    let raw = call.args.get("todos")?.as_array()?;
+    let mut items = Vec::with_capacity(raw.len());
+    for entry in raw {
+        let id = entry.get("id")?.as_str()?.to_string();
+        let content = entry.get("content")?.as_str()?.to_string();
+        let status = entry.get("status")?.as_str()?.to_string();
+        if !matches!(status.as_str(), "pending" | "in_progress" | "completed") {
+            continue;
+        }
+        items.push(TodoItem { id, content, status });
+    }
+    Some(items)
+}
+
 fn file_change_text(root: &Path, rel: &str) -> Option<String> {
     let path = resolve_contained_path(root, rel, true).ok()?;
     let name = path.file_name()?.to_str()?.to_ascii_lowercase();
@@ -459,6 +477,8 @@ pub struct ToolOutcome {
     pub change: Option<FileChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todos: Option<Vec<TodoItem>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -5753,6 +5773,7 @@ pub(crate) fn execute_tool_with_runtime(
             running: false,
             change: None,
             duration_ms: Some(tool_started.elapsed().as_millis() as u64),
+            todos: tool_call_todos(call),
             ok: true,
             output: if untrusted {
                 wrap_untrusted_external_data(&call.name, &output)
@@ -5767,6 +5788,7 @@ pub(crate) fn execute_tool_with_runtime(
             running: false,
             change: None,
             duration_ms: Some(tool_started.elapsed().as_millis() as u64),
+            todos: tool_call_todos(call),
             ok: false,
             output: if untrusted {
                 wrap_untrusted_external_data(&call.name, &err)
@@ -8134,6 +8156,7 @@ fn execute_gated_tool(
                     running: false,
                     change: None,
                     duration_ms: None,
+                    todos: None,
                 },
                 false,
             );
@@ -8150,6 +8173,7 @@ fn execute_gated_tool(
                 running: false,
                 change: None,
                 duration_ms: None,
+                todos: None,
             },
             false,
         );
@@ -8164,6 +8188,7 @@ fn execute_gated_tool(
                 running: false,
                 change: None,
                 duration_ms: None,
+                todos: None,
                 ok: false,
                 output: format!("Blocked by Intent Contract: {reason}"),
             };
@@ -8233,6 +8258,7 @@ fn execute_gated_tool(
                 running: false,
                 change: None,
                 duration_ms: None,
+                todos: None,
                 ok: false,
                 output: "Tool call denied by user.".into(),
             },
@@ -9034,8 +9060,9 @@ where
                     name: tc.name.clone(),
                     summary: activity_summary(tc),
                     running: false,
-            change: None,
-            duration_ms: None,
+                    change: None,
+                    duration_ms: None,
+                    todos: None,
                     ok: false,
                     output: format!(
                         "Invalid JSON arguments for tool '{}': {parse_err}. If the output was truncated mid-file, write a smaller scaffold first and append sections with edit_file or run_command.",
@@ -9112,6 +9139,7 @@ where
                 running: true,
                 change: None,
                 duration_ms: None,
+                todos: None,
                 ok: true,
                 output: String::new(),
             });
@@ -9180,6 +9208,7 @@ where
                         running: false,
                         change: None,
                         duration_ms: Some(0),
+                        todos: None,
                     },
                     false,
                 )
@@ -9215,6 +9244,7 @@ where
                         running: false,
                         change: None,
                         duration_ms: None,
+                        todos: None,
                     }
                 } else {
                     let ans = if let Some(cb) = opts.ask_user {
@@ -9236,6 +9266,7 @@ where
                         running: false,
                         change: None,
                         duration_ms: None,
+                        todos: None,
                     }
                 };
                 if let Some(st) = store {
@@ -11757,7 +11788,7 @@ mod tests {
         };
         let mut outcome = ToolOutcome {
             call_id: "1".into(), name: "read_file".into(), ok: true, output: "a".into(),
-            summary: String::new(), running: false, change: None, duration_ms: None,
+            summary: String::new(), running: false, change: None, duration_ms: None, todos: None,
         };
         let original = tool_turn_signature(&response, &[outcome.clone()]);
         response.tool_calls[0].id = "2".into();
@@ -14488,6 +14519,7 @@ mod tests {
             running: false,
             change: None,
             duration_ms: None,
+            todos: None,
         };
         note_search_loop_brake("web_search", &mut outcome, &mut fails);
         assert_eq!(fails, 1);

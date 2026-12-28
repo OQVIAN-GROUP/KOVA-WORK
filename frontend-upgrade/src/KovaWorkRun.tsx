@@ -45,7 +45,8 @@ type PendingApproval = {
   argsPreview: string;
   allowAcceptEdits: boolean;
 };
-type EngineToolOutcome = { call_id: string; name: string; ok: boolean; output: string; summary?: string; running?: boolean; duration_ms?: number; change?: { path: string; added: number; removed: number; diff: string } };
+type EngineToolOutcome = { call_id: string; name: string; ok: boolean; output: string; summary?: string; running?: boolean; duration_ms?: number; change?: { path: string; added: number; removed: number; diff: string }; todos?: TodoItem[] };
+type TodoItem = { id: string; content: string; status: 'pending' | 'in_progress' | 'completed' };
 type EngineUsage = { inputTokens: number; outputTokens: number; totalTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number };
 type EngineHandle = { runId: string; sessionId: string };
 type EnginePoll = {
@@ -119,6 +120,20 @@ type MessageTurn = {
   tokensPerSec?: number;
   status: 'running' | 'done' | 'limited' | 'error';
 };
+
+function findLatestTodoList(turns: MessageTurn[]): TodoItem[] | null {
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const toolCalls = turns[i]?.toolCalls;
+    if (!toolCalls) continue;
+    for (let j = toolCalls.length - 1; j >= 0; j--) {
+      const tc = toolCalls[j];
+      if (tc && tc.name === 'todo_write' && Array.isArray(tc.todos) && tc.todos.length > 0) {
+        return tc.todos;
+      }
+    }
+  }
+  return null;
+}
 
 function settingsSectionForError(error: string): 'vault' | 'models' | 'repos' | null {
   if (error.includes('Missing Vault API key') || error.includes('Secret vault')) return 'vault';
@@ -374,6 +389,7 @@ function KovaWorkRun({
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
+  const [expandedTodoList, setExpandedTodoList] = useState(false);
   const [showJumpDown, setShowJumpDown] = useState(false);
   const sessionIdRef = useRef<string | null>(null);
   const onEngineSessionChangeRef = useRef(onEngineSessionChange);
@@ -1671,6 +1687,9 @@ function KovaWorkRun({
         </div>
   ) : null;
 
+  const todoList = findLatestTodoList(turns);
+  const todoDoneCount = todoList ? todoList.filter(item => item.status === 'completed').length : 0;
+
   return (
     <section ref={runScrollRef} onScroll={handleRunScroll} className="kova-run" aria-label="Live agent output">
       {compacting && (
@@ -1845,6 +1864,32 @@ function KovaWorkRun({
                         <img src={kovaLogo} alt="" width={20} height={20} />
                       </span>
                       <div className="kova-ai-body">
+                        {todoList && todoList.length > 0 && (
+                          <div className="kova-todo-card">
+                            <button
+                              type="button"
+                              className="kova-steps-toggle"
+                              aria-expanded={expandedTodoList}
+                              onClick={() => setExpandedTodoList(prev => !prev)}
+                            >
+                              <Icon name="chevron-down" size={13} />
+                              <span>Todo checklist ({todoDoneCount}/{todoList.length} done)</span>
+                            </button>
+                            {expandedTodoList && (
+                              <div className="kova-todo-list">
+                                {todoList.map(item => {
+                                  const icon = item.status === 'completed' ? 'check-circle' : item.status === 'in_progress' ? 'activity' : 'list';
+                                  return (
+                                    <div key={item.id} className={`kova-todo-item kova-todo-item--${item.status}`}>
+                                      <Icon name={icon} size={14} />
+                                      <span className={item.status === 'completed' ? 'kova-todo-item--done' : undefined}>{item.content}</span>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
                         {haveActivity && (
                           <div className="kova-steps">
                             <button

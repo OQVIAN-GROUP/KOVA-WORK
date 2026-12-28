@@ -18,7 +18,7 @@ export type SavedTurn = {
   fallbackFrom?: string;
   maxTokensBudget?: number;
   plan?: string;
-  toolCalls?: { call_id: string; name: string; ok: boolean; output: string; summary?: string; running?: boolean; change?: { path: string; added: number; removed: number; diff: string } }[];
+  toolCalls?: { call_id: string; name: string; ok: boolean; output: string; summary?: string; running?: boolean; change?: { path: string; added: number; removed: number; diff: string }; todos?: { id: string; content: string; status: 'pending' | 'in_progress' | 'completed' }[] }[];
   usage?: {
     inputTokens: number;
     outputTokens: number;
@@ -62,6 +62,11 @@ function sanitizeToolCalls(raw: unknown): SavedTurn['toolCalls'] {
   )).map(tc => {
     const t = tc as Record<string, unknown>;
     const change = t.change && typeof t.change === 'object' ? t.change as Record<string, unknown> : null;
+    const todos = t.todos && Array.isArray(t.todos) ? t.todos.slice(0, MAX_SAVED_TOOL_CALLS).map(item => ({
+      id: String(item.id).slice(0, 80),
+      content: String(item.content).slice(0, 500),
+      status: (item.status === 'in_progress' || item.status === 'completed' ? item.status : 'pending') as 'pending' | 'in_progress' | 'completed',
+    })) : undefined;
     return {
       call_id: String(t.call_id).slice(0, 120),
       name: String(t.name).slice(0, 80),
@@ -72,6 +77,7 @@ function sanitizeToolCalls(raw: unknown): SavedTurn['toolCalls'] {
         typeof change.added === 'number' && Number.isSafeInteger(change.added) && change.added >= 0 &&
         typeof change.removed === 'number' && Number.isSafeInteger(change.removed) && change.removed >= 0 && typeof change.diff === 'string'
         ? { change: { path: change.path.slice(0, 1024), added: change.added, removed: change.removed, diff: change.diff.slice(0, 16000) } } : {}),
+      ...(todos && typeof todos === 'object' && Array.isArray(todos) ? { todos } : {}),
     };
   });
 }
