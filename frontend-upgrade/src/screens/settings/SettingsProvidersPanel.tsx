@@ -57,7 +57,7 @@ export default function SettingsProvidersPanel() {
     }
   }, [available]);
 
-  async function loadLocalDiscovery() {
+  const loadLocalDiscovery = useCallback(async () => {
     if (!available) {
       setLocalDiscoveryLoading(false);
       setLocalModels([]);
@@ -72,11 +72,13 @@ export default function SettingsProvidersPanel() {
     } finally {
       setLocalDiscoveryLoading(false);
     }
-  }
+  }, [available]);
 
   useEffect(() => {
-    if (available) void loadLocalDiscovery();
-  }, [available, loadLocalDiscovery]);
+    if (!available) return;
+    void loadProviders();
+    void loadLocalDiscovery();
+  }, [available, loadProviders, loadLocalDiscovery]);
 
   function replaceProvider(updated: ProviderStatus) {
     setProviders((prev) => {
