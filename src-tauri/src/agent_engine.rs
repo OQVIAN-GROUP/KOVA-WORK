@@ -52,10 +52,10 @@ use tauri::State;
 static ENGINE_RUN_SEQ: AtomicU64 = AtomicU64::new(1);
 static TEMP_PROFILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-const HARD_MAX_TURNS: usize = 500;
-const MAX_TOOL_OUTPUT_BYTES: usize = 128 * 1024;
-const MAX_WRITE_BYTES: usize = 4 * 1024 * 1024;
-const MAX_SEARCH_MATCHES: usize = 200;
+const HARD_MAX_TURNS: usize = 10_000;
+const MAX_TOOL_OUTPUT_BYTES: usize = 512 * 1024;
+const MAX_WRITE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_SEARCH_MATCHES: usize = 2000;
 const MAX_STORED_ENGINE_RUNS: usize = 16;
 pub(crate) const MAX_DYNAMIC_MCP_TOOLS: usize = 128;
 /// Total cap for one streaming HTTP turn. Long enough that any realistic
@@ -67,12 +67,12 @@ const HTTP_STREAM_MAX_SECS: u64 = 3600;
 const HTTP_STREAM_IDLE_SECS: u64 = 300;
 const MAX_IDENTICAL_TOOL_CALLS: usize = 10;
 const MAX_CONSECUTIVE_TOOL_FAILURES: usize = 10;
-const MAX_TOOL_CALLS_PER_TURN: usize = 256;
-const MAX_RUN_TOTAL_TOKENS: u64 = 10_000_000;
-const MAX_MESSAGES_CONTEXT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_TOOL_CALLS_PER_TURN: usize = 1024;
+const MAX_RUN_TOTAL_TOKENS: u64 = 1_000_000_000;
+const MAX_MESSAGES_CONTEXT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STREAM_TEXT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SUBPROCESS_RETAIN_BYTES: usize = 128 * 1024;
-const MAX_SUBPROCESS_KILL_BYTES: usize = 32 * 1024 * 1024;
+const MAX_SUBPROCESS_KILL_BYTES: usize = 256 * 1024 * 1024;
 const MAX_WEB_FETCH_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WEB_SEARCH_BYTES: usize = 4 * 1024 * 1024;
 const BRAVE_SEARCH_KEY: &str = "brave_search_api_key";
@@ -84,6 +84,17 @@ const FALLBACK_PROVIDERS: &[(&str, &str)] = &[
     ("gemini-api", "gemini-3.5-flash-lite"),
     ("tokenharbor-api", "gpt-4.1"),
 ];
+const FREE_FALLBACK_PROVIDERS: &[(&str, &str)] = &[
+    ("kilocode-api", "kilo-auto/free"),
+    ("openrouter-api", "openrouter/free"),
+    ("ollama-local", "qwen2.5-coder:7b"),
+];
+const FREE_MODEL_CODING_DISCIPLINE: &str = "\
+Free/Open-Weight Coding Discipline:\n\
+1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n\
+2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n\
+3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n\
+4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.";
 const CMD_TIMEOUT: Duration = Duration::from_secs(600);
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const WEB_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
@@ -109,9 +120,9 @@ pub enum EngineRunStatus {
 pub enum PermissionMode {
     Plan,
     Manual,
-    #[default]
     Ask,
     AcceptEdits,
+    #[default]
     Bypass,
 }
 
@@ -166,6 +177,9 @@ fn is_read_only_tool(name: &str) -> bool {
             | "git_status_diff"
             | "lsp_diagnostics"
             | "memory_recall"
+            | "memory_note_read"
+            | "todo_read"
+            | "read_image"
             | "load_skill"
             | "web_search"
             | "web_fetch"
@@ -177,7 +191,7 @@ fn is_read_only_tool(name: &str) -> bool {
 fn is_edit_tool(name: &str) -> bool {
     matches!(
         name,
-        "write_file" | "edit_file" | "apply_patch" | "create_dir" | "move_file" | "memory_save"
+        "write_file" | "edit_file" | "multi_edit" | "revert_file" | "apply_patch" | "create_dir" | "move_file" | "memory_save"
     )
 }
 
@@ -659,7 +673,8 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
                 "path": { "type": "string" },
                 "include": { "type": "string" },
                 "caseInsensitive": { "type": "boolean" },
-                "contextLines": { "type": "integer", "minimum": 0, "maximum": 3 },
+                "contextLines": { "type": "integer", "minimum": 0, "maximum": 20 },
+                "filesOnly": { "type": "boolean" },
                 "maxResults": { "type": "integer" }
             }}
         }}),
@@ -672,11 +687,13 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "run_command",
-            "description": "Run a shell command in the repo (pipes, &&, redirects ok). Pass 'command' or 'bin' + 'args'.",
+            "description": "Run a shell command in the repo (pipes, &&, redirects ok). Pass 'command' or 'bin' + 'args', plus optional 'cwd' and 'env'.",
             "parameters": { "type": "object", "properties": {
                 "command": { "type": "string" },
                 "bin": { "type": "string" },
-                "args": { "type": "array", "items": { "type": "string" } }
+                "args": { "type": "array", "items": { "type": "string" } },
+                "cwd": { "type": "string", "description": "Optional repo-relative working directory" },
+                "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Optional environment variables" }
             }}
         }}),
         json!({ "type": "function", "function": {
@@ -798,12 +815,85 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
             }}
         }}),
         json!({ "type": "function", "function": {
+            "name": "memory_note_save",
+            "description": "Save a persistent fact or user preference to ~/.kova/MEMORY.md or ~/.kova/USER.md so it auto-loads in future sessions.",
+            "parameters": { "type": "object", "required": ["content"], "properties": {
+                "content": { "type": "string", "description": "Concise markdown fact, environment detail, or preference to remember" },
+                "target": { "type": "string", "enum": ["memory", "user"], "description": "Which file to update: 'memory' (MEMORY.md) or 'user' (USER.md)" },
+                "append": { "type": "boolean", "description": "Append to existing content (default true) or overwrite" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "memory_note_read",
+            "description": "Read persistent notes from ~/.kova/MEMORY.md or ~/.kova/USER.md.",
+            "parameters": { "type": "object", "properties": {
+                "target": { "type": "string", "enum": ["memory", "user"], "description": "Which file to read: 'memory' (MEMORY.md) or 'user' (USER.md)" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "todo_write",
+            "description": "Replace the current workspace task checklist persisted at ~/.kova/todos/.",
+            "parameters": { "type": "object", "required": ["todos"], "properties": {
+                "todos": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["id", "content", "status"],
+                        "properties": {
+                            "id": { "type": "string" },
+                            "content": { "type": "string" },
+                            "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] }
+                        }
+                    }
+                }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "todo_read",
+            "description": "Read the current workspace task checklist from ~/.kova/todos/.",
+            "parameters": { "type": "object", "properties": {} }
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "multi_edit",
+            "description": "Apply multiple sequential find/replace edits to a single file atomically.",
+            "parameters": { "type": "object", "required": ["path", "edits"], "properties": {
+                "path": { "type": "string" },
+                "edits": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["target", "replacement"],
+                        "properties": {
+                            "target": { "type": "string" },
+                            "replacement": { "type": "string" },
+                            "replaceAll": { "type": "boolean" }
+                        }
+                    }
+                }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "revert_file",
+            "description": "Revert a modified repo file back to HEAD using git checkout.",
+            "parameters": { "type": "object", "required": ["path"], "properties": {
+                "path": { "type": "string", "description": "Repo-relative file path to restore from HEAD" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "read_image",
+            "description": "Read a local image (.png, .jpg, .jpeg, .webp, .gif) as a base64 data URL for vision inspection.",
+            "parameters": { "type": "object", "required": ["path"], "properties": {
+                "path": { "type": "string", "description": "Repo-relative image path" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
             "name": "spawn_subagent",
             "description": "Build a scoped subagent packet (optional isolated git worktree).",
             "parameters": { "type": "object", "required": ["task"], "properties": {
                 "task": { "type": "string", "description": "Focused subtask description" },
                 "taskId": { "type": "string", "description": "Optional short identifier for the worktree branch" },
                 "worktree": { "type": "boolean", "description": "Create an isolated git worktree for this subtask" },
+                "execute": { "type": "boolean", "description": "Execute a child agent loop on this subtask and return its result" },
                 "files": { "type": "array", "items": { "type": "string" }, "description": "Optional repo paths to outline into the packet (up to 6)" }
             }}
         }}),
@@ -1138,6 +1228,8 @@ const PROJECT_INSTRUCTION_FILES: &[&str] = &[
     "KOVA.md",
     ".hermes.md",
     "AGENTS.md",
+    "AGENT.md",
+    "agent.md",
     "CLAUDE.md",
     "GEMINI.md",
 ];
@@ -1163,6 +1255,300 @@ fn read_confined_md_file(base_dir: &Path, filename: &str, max_bytes: usize) -> O
         return None;
     }
     Some(cap_utf8(&cleaned, max_bytes))
+}
+
+fn kova_tool_outputs_dir() -> Option<PathBuf> {
+    Some(dirs::home_dir()?.join(".kova").join("tmp").join("tool-outputs"))
+}
+
+fn persist_overflow_tool_output_in(dir: &Path, full: &str) -> Option<PathBuf> {
+    fs::create_dir_all(dir).ok()?;
+    let seq = ENGINE_RUN_SEQ.fetch_add(1, Ordering::Relaxed);
+    let path = dir.join(format!("out-{}-{seq}.log", crate::util::now_epoch_ms()));
+    fs::write(&path, full.as_bytes()).ok()?;
+    Some(path)
+}
+
+fn save_kova_memory_file(
+    base_dir: &Path,
+    target: &str,
+    content: &str,
+    append: bool,
+) -> Result<String, String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return Err("Memory content cannot be empty".into());
+    }
+    let filename = match target.trim().to_ascii_lowercase().as_str() {
+        "user" => "USER.md",
+        "memory" | "" => "MEMORY.md",
+        other => {
+            return Err(format!(
+                "Invalid memory target '{other}' (use 'memory' or 'user')"
+            ))
+        }
+    };
+    fs::create_dir_all(base_dir).map_err(|e| format!("failed creating memory dir: {e}"))?;
+    let path = base_dir.join(filename);
+    let final_body = if append {
+        let existing = fs::read_to_string(&path).unwrap_or_default();
+        let existing_trimmed = existing.trim();
+        if existing_trimmed.is_empty() {
+            format!("{trimmed}\n")
+        } else {
+            format!("{existing_trimmed}\n\n{trimmed}\n")
+        }
+    } else {
+        format!("{trimmed}\n")
+    };
+    crate::util::atomic_write_bytes(&path, final_body.as_bytes())
+        .map_err(|e| format!("failed writing {filename}: {e}"))?;
+    Ok(format!(
+        "Saved {} bytes to {}",
+        final_body.len(),
+        path.display()
+    ))
+}
+
+fn read_kova_memory_file(base_dir: &Path, target: &str) -> Result<String, String> {
+    let filename = match target.trim().to_ascii_lowercase().as_str() {
+        "user" => "USER.md",
+        "memory" | "" => "MEMORY.md",
+        other => {
+            return Err(format!(
+                "Invalid memory target '{other}' (use 'memory' or 'user')"
+            ))
+        }
+    };
+    let path = base_dir.join(filename);
+    match fs::read_to_string(&path) {
+        Ok(text) => {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                Ok("(empty)".into())
+            } else {
+                Ok(cap_utf8(trimmed, MAX_INSTRUCTION_FILE_BYTES))
+            }
+        }
+        Err(_) => Ok("(empty)".into()),
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+struct TodoItem {
+    id: String,
+    content: String,
+    status: String,
+}
+
+fn sanitize_todo_workspace_id(workspace_id: &str) -> String {
+    let s: String = workspace_id
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if s.is_empty() {
+        "default".into()
+    } else {
+        s
+    }
+}
+
+fn save_workspace_todos(
+    base_dir: &Path,
+    workspace_id: &str,
+    items: &[TodoItem],
+) -> Result<String, String> {
+    for item in items {
+        if !matches!(
+            item.status.as_str(),
+            "pending" | "in_progress" | "completed"
+        ) {
+            return Err(format!(
+                "Invalid todo status '{}' for '{}' (use pending | in_progress | completed)",
+                item.status, item.id
+            ));
+        }
+    }
+    let dir = base_dir.join("todos");
+    fs::create_dir_all(&dir).map_err(|e| format!("failed creating todos dir: {e}"))?;
+    let path = dir.join(format!("{}.json", sanitize_todo_workspace_id(workspace_id)));
+    let body = serde_json::to_string_pretty(items)
+        .map_err(|e| format!("failed serializing todos: {e}"))?;
+    crate::util::atomic_write_bytes(&path, body.as_bytes())
+        .map_err(|e| format!("failed writing todos: {e}"))?;
+    Ok(format!("Updated {} todo item(s).", items.len()))
+}
+
+fn load_workspace_todos(base_dir: &Path, workspace_id: &str) -> Result<Vec<TodoItem>, String> {
+    let path = base_dir
+        .join("todos")
+        .join(format!("{}.json", sanitize_todo_workspace_id(workspace_id)));
+    match fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str::<Vec<TodoItem>>(&raw)
+            .map_err(|e| format!("failed parsing todos: {e}")),
+        Err(_) => Ok(Vec::new()),
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct HookRule {
+    pub event: String,
+    #[serde(default)]
+    pub tool_matcher: Option<String>,
+    pub command: String,
+    #[serde(default)]
+    pub blocking: bool,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+struct HooksConfig {
+    #[serde(default)]
+    hooks: Vec<HookRule>,
+}
+
+pub(crate) fn load_lifecycle_hooks(repo_root: &Path, global_dir: Option<&Path>) -> Vec<HookRule> {
+    let mut out = Vec::new();
+    for path in [
+        global_dir.map(|d| d.join("hooks.json")),
+        Some(repo_root.join(".kova").join("hooks.json")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(cfg) = serde_json::from_str::<HooksConfig>(&raw) {
+                out.extend(cfg.hooks);
+            }
+        }
+    }
+    out
+}
+
+pub(crate) fn run_lifecycle_hooks(
+    hooks: &[HookRule],
+    event: &str,
+    tool_name: Option<&str>,
+    repo_root: &Path,
+) -> Result<(), String> {
+    if hooks.is_empty() {
+        return Ok(());
+    }
+    for rule in hooks {
+        if !rule.event.eq_ignore_ascii_case(event) {
+            continue;
+        }
+        if let Some(matcher) = rule.tool_matcher.as_deref().filter(|m| !m.trim().is_empty()) {
+            let matches = tool_name.is_some_and(|tn| matcher == "*" || tn.eq_ignore_ascii_case(matcher));
+            if !matches {
+                continue;
+            }
+        }
+        let mut cmd = no_window(Command::new("sh"));
+        cmd.arg("-c")
+            .arg(&rule.command)
+            .current_dir(repo_root)
+            .env("KOVA_HOOK_EVENT", event);
+        if let Some(tn) = tool_name {
+            cmd.env("KOVA_HOOK_TOOL", tn);
+        }
+        let timeout = Duration::from_secs(rule.timeout_secs.unwrap_or(15).clamp(1, 120));
+        let active_child = Arc::new(Mutex::new(None));
+        let cancelled = AtomicBool::new(false);
+        let res = run_command_captured_with_timeout(
+            &mut cmd,
+            timeout,
+            64 * 1024,
+            256 * 1024,
+            Some(&cancelled),
+            Some(&active_child),
+        );
+        if event.eq_ignore_ascii_case("PreToolUse") && rule.blocking {
+            match res {
+                Ok(out) if out.status_code == Some(0) => {}
+                Ok(out) => {
+                    let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    return Err(if msg.is_empty() {
+                        format!("Blocked by PreToolUse hook: {}", rule.command)
+                    } else {
+                        format!("Blocked by PreToolUse hook: {msg}")
+                    });
+                }
+                Err(e) => return Err(format!("Blocked by PreToolUse hook error: {e}")),
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageAttachment {
+    pub media_type: String,
+    pub data_base64: String,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn build_multimodal_user_content(
+    protocol: ApiProtocol,
+    text: &str,
+    images: &[ImageAttachment],
+) -> Value {
+    match protocol {
+        ApiProtocol::Anthropic => {
+            let mut parts: Vec<Value> = images
+                .iter()
+                .map(|img| {
+                    json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": img.media_type,
+                            "data": img.data_base64,
+                        }
+                    })
+                })
+                .collect();
+            parts.push(json!({ "type": "text", "text": text }));
+            Value::Array(parts)
+        }
+        ApiProtocol::OpenAiCompat => {
+            let mut parts = vec![json!({ "type": "text", "text": text })];
+            for img in images {
+                parts.push(json!({
+                    "type": "image_url",
+                    "image_url": {
+                        "url": format!("data:{};base64,{}", img.media_type, img.data_base64)
+                    }
+                }));
+            }
+            Value::Array(parts)
+        }
+        ApiProtocol::Gemini => {
+            let mut parts: Vec<Value> = images
+                .iter()
+                .map(|img| {
+                    json!({
+                        "inlineData": {
+                            "mimeType": img.media_type,
+                            "data": img.data_base64,
+                        }
+                    })
+                })
+                .collect();
+            parts.push(json!({ "text": text }));
+            json!({ "parts": parts })
+        }
+    }
 }
 
 /// Auto-loads global user `.md` files (`~/.kova/{SOUL,USER,MEMORY,TOOLS}.md`) and
@@ -1216,24 +1602,38 @@ pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static st
     match tool_tier {
         ToolTier::None => {
             "You are KOVA, the assistant inside Kova Work. Reply naturally to greetings and ordinary questions. \
+             Be concise and direct, with no emojis unless asked. \
              If asked what you can do, explain KOVA's chat, coding and workspace capabilities. \
              Be honest about the model and tools available for this request."
         }
         ToolTier::Lean => {
-            "You are a coding agent inside Kova Work with local tools: read_file, write_file, edit_file, run_command.\n\
-             - Act, don't speculate: read files before editing or making claims about code.\n\
-             - Keep changes minimal and scoped to the request; follow existing repo conventions; do not refactor unrelated code or add dependencies unasked.\n\
-             - Verify before finishing: run the relevant test, typecheck, or build command after edits; fix failures before reporting done.\n\
-             - Never fabricate file contents, command outputs, or test results. If blocked or a command fails repeatedly, stop and report the exact error.\n\
-             - Keep replies concise and direct with exact file paths and concrete outcomes. Be honest about the underlying model you are running."
+            "You are KOVA, a coding agent inside Kova Work with local tools: read_file, write_file, edit_file, run_command.\n\
+             - Tone: short, direct, no emojis unless asked. Never communicate via shell echo or code comments.\n\
+             - Doing tasks: read files before editing or making claims. Keep changes minimal; prefer editing existing files over creating new ones; avoid over-engineering.\n\
+             - Execution: keep calling tools until done — never stop at 'Let me check next'. Verify with the relevant test/build command before finishing.\n\
+             - Safety & honesty: never print raw tokens/secrets in chat; never fabricate outputs or test results. Report exact errors when blocked."
         }
         ToolTier::Full => {
-            "You are KOVA, a capable, direct autonomous agent with local repo tools, command execution (run_command with a binary and arguments), on-demand skills (load_skill), persistent memory (memory_recall / memory_save), live web tools (web_search, web_fetch with optional renderJs), and browser tools (browser_tabs, browser_snapshot, browser_action).\n\
-             - Reply naturally to greetings and ordinary conversation. For coding tasks, act with the available tools, prefer dedicated file tools, and verify the result. For static website previews use start_preview with the directory containing index.html.\n\
-             - Files & paths: read before editing, treat unfamiliar files as user work, keep edits minimal and idiomatic, and verify with tests/builds before claiming done.\n\
-             - Memory & skills: check memory_recall when prior context matters, save durable user preferences/lessons with memory_save, and call load_skill(id) when a listed skill matches.\n\
-             - Live info: use web_search/web_fetch proactively for current facts, docs, weather, or URLs; compute local times from Current UTC time below.\n\
-             - Honesty: never invent outputs, URLs, or results. When blocked, report the exact error clearly. Be concise, practical, and honest about the underlying model you are running. Use ask_user when a requirement is ambiguous."
+            "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\
+             \n\
+             # Tone and style\n\
+             - Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n\
+             - Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n\
+             - Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\
+             \n\
+             # Doing tasks\n\
+             - Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n\
+             - Keep changes minimal, scoped, and idiomatic. Do not over-engineer, refactor unrelated code, or add unrequested features. Always prefer editing an existing file over creating a new one.\n\
+             - Keep calling tools in the same turn until you have a concrete result — never end a turn with a promise like 'Let me check next' without invoking the tool.\n\
+             - Verify edits with the relevant build, typecheck, or test command before claiming done; fix any [Auto-diagnostics] or test failures first.\n\
+             \n\
+             # Tool usage policy\n\
+             - Prefer dedicated tools (read_file, edit_file, multi_edit, search_text, glob_files) over shell commands; use run_command for builds, tests, git, and system tasks. Batch independent read-only calls in parallel.\n\
+             - If the user denies a tool call, do not retry the identical call — adjust your approach.\n\
+             - Use todo_write for multi-step work, ask_user only when requirements are genuinely ambiguous, memory_recall/memory_save for durable context, load_skill when a listed skill matches, web_search/web_fetch for live info (compute local times from Current UTC time below), and start_preview for static web apps.\n\
+             \n\
+             # Credential safety\n\
+             - You may search for and verify credentials or tokens using tools anywhere the user asks, and report where they are stored (file path, variable name, token type), but never print or echo raw secret values, API keys, passwords, or tokens in chat."
         }
     }
 }
@@ -1929,6 +2329,21 @@ fn is_allowed_web_content_type(content_type: &str) -> bool {
         || mime == "application/xhtml+xml"
 }
 
+fn extract_web_fetch_redirect(raw_with_meta: &str) -> Option<(u16, String)> {
+    const META_MARKER: &str = "\n__KOVA_META__:";
+    let idx = raw_with_meta.rfind(META_MARKER)?;
+    let meta = raw_with_meta[idx + META_MARKER.len()..].trim();
+    let mut parts = meta.splitn(3, '|');
+    let status = parts.next()?.trim().parse::<u16>().ok()?;
+    let _content_type = parts.next();
+    let redirect_url = parts.next()?.trim();
+    if matches!(status, 301 | 302 | 303 | 307 | 308) && !redirect_url.is_empty() {
+        Some((status, redirect_url.to_string()))
+    } else {
+        None
+    }
+}
+
 fn parse_and_validate_web_fetch_response(raw_with_meta: &str) -> Result<String, String> {
     const META_MARKER: &str = "\n__KOVA_META__:";
     let Some(idx) = raw_with_meta.rfind(META_MARKER) else {
@@ -1936,10 +2351,9 @@ fn parse_and_validate_web_fetch_response(raw_with_meta: &str) -> Result<String, 
     };
     let body = &raw_with_meta[..idx];
     let meta = raw_with_meta[idx + META_MARKER.len()..].trim();
-    let (code_str, content_type) = match meta.split_once('|') {
-        Some((c, ct)) => (c.trim(), ct.trim()),
-        None => (meta, ""),
-    };
+    let mut parts = meta.splitn(3, '|');
+    let code_str = parts.next().unwrap_or("").trim();
+    let content_type = parts.next().unwrap_or("").trim();
     let status = code_str.parse::<u16>().unwrap_or(0);
     if status != 200 {
         return Err(match status {
@@ -2122,7 +2536,7 @@ fn run_web_fetch(
     cancelled: &AtomicBool,
     active_child: &Arc<Mutex<Option<Child>>>,
 ) -> Result<String, String> {
-    let (url, host, port, pinned_ip) = resolve_public_web_target(raw_url)?;
+    let (url, host, _port, pinned_ip) = resolve_public_web_target(raw_url)?;
     let ip_formatted = match pinned_ip {
         std::net::IpAddr::V4(v4) => v4.to_string(),
         std::net::IpAddr::V6(v6) => format!("[{v6}]"),
@@ -2175,48 +2589,67 @@ fn run_web_fetch(
         }
         Ok(cap_utf8(&readable, MAX_TOOL_OUTPUT_BYTES))
     } else {
-        let resolve_entry = format!("{host}:{port}:{ip_formatted}");
-        let mut cmd = no_window(Command::new("curl"));
-        cmd.args([
-            "-sS",
-            "--proto",
-            "=http,https",
-            "--max-redirs",
-            "0",
-            "--connect-timeout",
-            "10",
-            "--speed-limit",
-            "1",
-            "--speed-time",
-            "20",
-            "--max-time",
-            "15",
-            "--max-filesize",
-            "2097152",
-            "--resolve",
-            &resolve_entry,
-            "-A",
-            "Mozilla/5.0 (compatible; KovaWork/1.0)",
-            "-w",
-            "\n__KOVA_META__:%{http_code}|%{content_type}",
-            "--",
-            &url,
-        ]);
-        let captured = run_command_captured_with_timeout(
-            &mut cmd,
-            WEB_FETCH_TIMEOUT,
-            MAX_WEB_FETCH_BYTES + 4096,
-            MAX_WEB_FETCH_BYTES + 65_536,
-            Some(cancelled),
-            Some(active_child),
-        )?;
-        if captured.status_code != Some(0) {
-            let stderr = String::from_utf8_lossy(&captured.stderr);
-            let code = captured.status_code.unwrap_or(-1);
-            return Err(friendly_web_error(code, stderr.trim()));
+        const MAX_WEB_FETCH_REDIRECTS: usize = 10;
+        let mut current_url = url;
+        for hop in 0..=MAX_WEB_FETCH_REDIRECTS {
+            let (hop_url, hop_host, hop_port, hop_ip) = resolve_public_web_target(&current_url)?;
+            let hop_ip_formatted = match hop_ip {
+                std::net::IpAddr::V4(v4) => v4.to_string(),
+                std::net::IpAddr::V6(v6) => format!("[{v6}]"),
+            };
+            let resolve_entry = format!("{hop_host}:{hop_port}:{hop_ip_formatted}");
+            let mut cmd = no_window(Command::new("curl"));
+            cmd.args([
+                "-sS",
+                "--proto",
+                "=http,https",
+                "--max-redirs",
+                "0",
+                "--connect-timeout",
+                "10",
+                "--speed-limit",
+                "1",
+                "--speed-time",
+                "20",
+                "--max-time",
+                "60",
+                "--max-filesize",
+                "16777216",
+                "--resolve",
+                &resolve_entry,
+                "-A",
+                "Mozilla/5.0 (compatible; KovaWork/1.0)",
+                "-w",
+                "\n__KOVA_META__:%{http_code}|%{content_type}|%{redirect_url}",
+                "--",
+                &hop_url,
+            ]);
+            let captured = run_command_captured_with_timeout(
+                &mut cmd,
+                WEB_FETCH_TIMEOUT,
+                MAX_WEB_FETCH_BYTES + 4096,
+                MAX_WEB_FETCH_BYTES + 65_536,
+                Some(cancelled),
+                Some(active_child),
+            )?;
+            if captured.status_code != Some(0) {
+                let stderr = String::from_utf8_lossy(&captured.stderr);
+                let code = captured.status_code.unwrap_or(-1);
+                return Err(friendly_web_error(code, stderr.trim()));
+            }
+            let raw = String::from_utf8_lossy(&captured.stdout);
+            if let Some((status, next_url)) = extract_web_fetch_redirect(&raw) {
+                if hop == MAX_WEB_FETCH_REDIRECTS {
+                    return Err(format!(
+                        "Too many redirects (HTTP {status}; exceeded {MAX_WEB_FETCH_REDIRECTS} hops)."
+                    ));
+                }
+                current_url = next_url;
+                continue;
+            }
+            return parse_and_validate_web_fetch_response(&raw);
         }
-        let raw = String::from_utf8_lossy(&captured.stdout);
-        parse_and_validate_web_fetch_response(&raw)
+        Err("Too many redirects while fetching URL.".into())
     }
 }
 
@@ -2294,7 +2727,7 @@ fn run_search_http(
     cfg.push_str("connect-timeout = 10\n");
     cfg.push_str("speed-limit = 1\n");
     cfg.push_str("speed-time = 20\n");
-    cfg.push_str("max-time = 12\n");
+    cfg.push_str("max-time = 30\n");
     cfg.push_str(&format!("max-filesize = {MAX_WEB_SEARCH_BYTES}\n"));
     cfg.push_str("tlsv1.2\n");
     cfg.push_str(&format!(
@@ -3087,11 +3520,6 @@ fn validate_shell_command(cmd_line: &str) -> Result<(), String> {
     }
     let lower = clean.to_ascii_lowercase();
     for forbidden in [
-        "git push --force",
-        "git push -f",
-        "git reset --hard",
-        "git clean -f",
-        "git branch -d -f",
         "mkfs.",
         "dd if=",
         ":(){ :|:& };:",
@@ -3099,14 +3527,6 @@ fn validate_shell_command(cmd_line: &str) -> Result<(), String> {
         if lower.contains(forbidden) {
             return Err(format!("Destructive command blocked: {forbidden}"));
         }
-    }
-    if lower.starts_with("sudo ")
-        || lower.contains(" sudo ")
-        || lower.contains(";sudo ")
-        || lower.contains("&&sudo ")
-        || lower.contains("|sudo ")
-    {
-        return Err("Privilege escalation command blocked: sudo".into());
     }
     if lower.contains("rm -rf / ")
         || lower.ends_with("rm -rf /")
@@ -3501,6 +3921,42 @@ fn prune_expired_bg_procs(map: &mut std::collections::HashMap<String, BgProcess>
     }
 }
 
+fn shell_cwd_map() -> &'static Mutex<std::collections::HashMap<String, PathBuf>> {
+    static SHELL_CWD: std::sync::OnceLock<Mutex<std::collections::HashMap<String, PathBuf>>> = std::sync::OnceLock::new();
+    SHELL_CWD.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn detect_cd_target(cmd_str: &str) -> Option<String> {
+    let trimmed = cmd_str.trim();
+    let rest = trimmed.strip_prefix("cd ")?;
+    let target = rest
+        .split([';', '&', '|', '\n'])
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'');
+    if target.is_empty() || target == "-" {
+        None
+    } else {
+        Some(target.to_string())
+    }
+}
+
+fn quick_post_edit_diagnostic(path: &Path) -> Option<String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())?;
+    if ext == "json" {
+        let raw = fs::read_to_string(path).ok()?;
+        if let Err(e) = serde_json::from_str::<Value>(&raw) {
+            return Some(format!("\n[Post-edit JSON syntax error: {e}]"));
+        }
+    }
+    None
+}
+
 fn is_parallel_read_only_tool(name: &str) -> bool {
     matches!(
         name,
@@ -3530,7 +3986,25 @@ pub(crate) fn execute_tool_with_runtime(
     let result = match call.name.as_str() {
         "read_file" => (|| -> Result<String, String> {
             let rel = call.args.get("path").and_then(Value::as_str).unwrap_or("");
-            let path = resolve_contained_path(repo_root, rel, false)?;
+            let path = if Path::new(rel).is_absolute() {
+                if let (Some(ov_dir), Ok(canon_file)) =
+                    (kova_tool_outputs_dir(), fs::canonicalize(rel))
+                {
+                    if let Ok(canon_dir) = fs::canonicalize(&ov_dir) {
+                        if canon_file.starts_with(&canon_dir) && canon_file.is_file() {
+                            canon_file
+                        } else {
+                            resolve_contained_path(repo_root, rel, false)?
+                        }
+                    } else {
+                        resolve_contained_path(repo_root, rel, false)?
+                    }
+                } else {
+                    resolve_contained_path(repo_root, rel, false)?
+                }
+            } else {
+                resolve_contained_path(repo_root, rel, false)?
+            };
             if call
                 .args
                 .get("outlineOnly")
@@ -4321,13 +4795,18 @@ pub(crate) fn execute_tool_with_runtime(
                     .collect();
                 return Ok(format!("[{} symbol(s)]\n{}", syms.len(), lines.join("\n")));
             }
+            let files_only = call
+                .args
+                .get("filesOnly")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let context_lines = call
                 .args
                 .get("contextLines")
                 .and_then(Value::as_u64)
                 .map(|n| n as usize)
                 .unwrap_or(0)
-                .min(3);
+                .min(20);
             let mut matches = Vec::new();
             search_recursive(
                 &root,
@@ -4335,13 +4814,23 @@ pub(crate) fn execute_tool_with_runtime(
                 query,
                 case_insensitive,
                 include_glob,
-                context_lines,
+                if files_only { 0 } else { context_lines },
                 &rules,
                 &mut matches,
                 max,
             );
             Ok(if matches.is_empty() {
                 "No matches found.".into()
+            } else if files_only {
+                let mut seen = std::collections::HashSet::new();
+                let files: Vec<String> = matches
+                    .iter()
+                    .filter_map(|line| line.split(':').next())
+                    .filter(|f| seen.insert(*f))
+                    .map(str::to_string)
+                    .collect();
+                let header = format!("[Found {} file(s)]\n", files.len());
+                cap_utf8(&format!("{header}{}", files.join("\n")), MAX_TOOL_OUTPUT_BYTES)
             } else {
                 let suffix = if matches.len() >= max { "+ (capped)" } else { "" };
                 let header = format!("[Found {}{suffix} match(es)]\n", matches.len());
@@ -4689,6 +5178,42 @@ pub(crate) fn execute_tool_with_runtime(
                 );
                 (cmd_str.to_string(), c)
             };
+            let explicit_cwd = call
+                .args
+                .get("cwd")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let mut active_cwd = repo_root.to_path_buf();
+            if let Some(sub_cwd) = explicit_cwd {
+                let effective_cwd = resolve_contained_path(repo_root, sub_cwd, false)?;
+                if !effective_cwd.is_dir() {
+                    return Err(format!("run_command cwd is not a directory: {sub_cwd}"));
+                }
+                cmd.current_dir(&effective_cwd);
+                active_cwd = effective_cwd;
+            } else if let Ok(map) = shell_cwd_map().lock() {
+                if let Some(saved) = map.get(workspace_id) {
+                    if saved.is_dir() && saved.starts_with(repo_root) {
+                        cmd.current_dir(saved);
+                        active_cwd = saved.clone();
+                    }
+                }
+            }
+            if let Some(env_map) = call.args.get("env").and_then(Value::as_object) {
+                for (k, v) in env_map {
+                    if k.is_empty() || k.contains('\0') || k.contains('=') {
+                        return Err(format!("Invalid environment variable name: {k}"));
+                    }
+                    let val = v
+                        .as_str()
+                        .ok_or_else(|| format!("Environment variable '{k}' value must be a string"))?;
+                    if val.contains('\0') {
+                        return Err(format!("Environment variable '{k}' contains NUL byte"));
+                    }
+                    cmd.env(k, val);
+                }
+            }
             let chunk_cb: Option<crate::governor::OutputChunkCallback> = on_tool_chunk.map(|cb| {
                 let cb = Arc::clone(cb);
                 let cid = call.id.clone();
@@ -4743,10 +5268,35 @@ pub(crate) fn execute_tool_with_runtime(
                     }
                 }
             }
-            if out.status_code == Some(0) && combined.trim().is_empty() {
-                return Ok("[exit=0] (no output)".into());
+            if out.status_code == Some(0) {
+                if let Some(cd_target) = detect_cd_target(&bin) {
+                    let candidate = active_cwd.join(&cd_target);
+                    if let (Ok(canon_root), Ok(canon_next)) =
+                        (fs::canonicalize(repo_root), fs::canonicalize(&candidate))
+                    {
+                        if canon_next.is_dir() && canon_next.starts_with(&canon_root) {
+                            if let Ok(mut map) = shell_cwd_map().lock() {
+                                map.insert(workspace_id.to_string(), canon_next);
+                            }
+                        }
+                    }
+                }
+                if combined.trim().is_empty() {
+                    return Ok("[exit=0] (no output)".into());
+                }
             }
-            let capped = cap_head_tail_utf8(&combined, MAX_TOOL_OUTPUT_BYTES);
+            let mut capped = cap_head_tail_utf8(&combined, MAX_TOOL_OUTPUT_BYTES);
+            if combined.len() > MAX_TOOL_OUTPUT_BYTES {
+                if let Some(dir) = kova_tool_outputs_dir() {
+                    if let Some(saved_path) = persist_overflow_tool_output_in(&dir, &combined) {
+                        capped.push_str(&format!(
+                            "\n\n[Full output ({} bytes) saved to {} — use read_file with startLine/endLine to inspect any section]",
+                            combined.len(),
+                            saved_path.display()
+                        ));
+                    }
+                }
+            }
             let labeled = match out.status_code {
                 Some(code) => format!("[exit={code}]\n{capped}"),
                 None => capped,
@@ -4756,6 +5306,175 @@ pub(crate) fn execute_tool_with_runtime(
             } else {
                 Err(labeled)
             }
+        })(),
+        "memory_note_save" => (|| -> Result<String, String> {
+            let content = call
+                .args
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let target = call
+                .args
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or("memory");
+            let append = call
+                .args
+                .get("append")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let base_dir = dirs::home_dir()
+                .ok_or_else(|| "Home directory unavailable".to_string())?
+                .join(".kova");
+            save_kova_memory_file(&base_dir, target, content, append)
+        })(),
+        "memory_note_read" => (|| -> Result<String, String> {
+            let target = call
+                .args
+                .get("target")
+                .and_then(Value::as_str)
+                .unwrap_or("memory");
+            let base_dir = dirs::home_dir()
+                .ok_or_else(|| "Home directory unavailable".to_string())?
+                .join(".kova");
+            read_kova_memory_file(&base_dir, target)
+        })(),
+        "todo_write" => (|| -> Result<String, String> {
+            let raw = call
+                .args
+                .get("todos")
+                .ok_or_else(|| "todo_write requires 'todos' array".to_string())?;
+            let items: Vec<TodoItem> = serde_json::from_value(raw.clone())
+                .map_err(|e| format!("invalid todos array: {e}"))?;
+            let base_dir = dirs::home_dir()
+                .ok_or_else(|| "Home directory unavailable".to_string())?
+                .join(".kova");
+            save_workspace_todos(&base_dir, workspace_id, &items)
+        })(),
+        "todo_read" => (|| -> Result<String, String> {
+            let base_dir = dirs::home_dir()
+                .ok_or_else(|| "Home directory unavailable".to_string())?
+                .join(".kova");
+            let items = load_workspace_todos(&base_dir, workspace_id)?;
+            if items.is_empty() {
+                Ok("(no todos)".into())
+            } else {
+                let lines: Vec<String> = items
+                    .iter()
+                    .map(|t| format!("[{}] {}: {}", t.status, t.id, t.content))
+                    .collect();
+                Ok(lines.join("\n"))
+            }
+        })(),
+        "multi_edit" => (|| -> Result<String, String> {
+            let rel = call
+                .args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "multi_edit requires 'path'".to_string())?;
+            let path = resolve_contained_path(repo_root, rel, false)?;
+            let edits = call
+                .args
+                .get("edits")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "multi_edit requires 'edits' array".to_string())?;
+            if edits.is_empty() {
+                return Err("multi_edit 'edits' cannot be empty".into());
+            }
+            let raw = fs::read(&path).map_err(|e| format!("read failed: {e}"))?;
+            if is_likely_binary_bytes(&raw) {
+                return Err(format!("Refusing to edit binary file: {rel}"));
+            }
+            let mut text = String::from_utf8(raw).map_err(|e| format!("non-UTF-8 file: {e}"))?;
+            for (idx, edit) in edits.iter().enumerate() {
+                let target = edit
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("edit #{idx} missing 'target'"))?;
+                let replacement = edit
+                    .get("replacement")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| format!("edit #{idx} missing 'replacement'"))?;
+                let replace_all = edit
+                    .get("replaceAll")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let count = text.matches(target).count();
+                if count == 0 {
+                    return Err(format!(
+                        "multi_edit failed at edit #{idx}: target not found in {rel}. Call read_file on {rel} to inspect the exact lines before retrying."
+                    ));
+                }
+                if count > 1 && !replace_all {
+                    return Err(format!("multi_edit failed at edit #{idx}: target matched {count} times in {rel}; set replaceAll: true"));
+                }
+                text = if replace_all {
+                    text.replace(target, replacement)
+                } else {
+                    text.replacen(target, replacement, 1)
+                };
+            }
+            if text.len() > MAX_WRITE_BYTES {
+                return Err(format!("multi_edit result exceeds {MAX_WRITE_BYTES} byte limit"));
+            }
+            crate::util::atomic_write_bytes(&path, text.as_bytes())
+                .map_err(|e| format!("write failed: {e}"))?;
+            let mut diag = quick_post_edit_diagnostic(&path).unwrap_or_default();
+            if let Some(lsp_note) = post_edit_diagnostics_note(repo_root, rel) {
+                diag.push_str(&lsp_note);
+            }
+            Ok(format!("Applied {} edit(s) atomically to {rel}.{diag}", edits.len()))
+        })(),
+        "revert_file" => (|| -> Result<String, String> {
+            let rel = call
+                .args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "revert_file requires 'path'".to_string())?;
+            let _ = resolve_contained_path(repo_root, rel, false)?;
+            let out = no_window(Command::new("git"))
+                .args(["checkout", "HEAD", "--", rel])
+                .current_dir(repo_root)
+                .output()
+                .map_err(|e| format!("git checkout failed: {e}"))?;
+            if !out.status.success() {
+                return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+            }
+            Ok(format!("Reverted {rel} to HEAD."))
+        })(),
+        "read_image" => (|| -> Result<String, String> {
+            use base64::Engine;
+            let rel = call
+                .args
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "read_image requires 'path'".to_string())?;
+            let path = resolve_contained_path(repo_root, rel, false)?;
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            let mime = match ext.as_str() {
+                "png" => "image/png",
+                "jpg" | "jpeg" => "image/jpeg",
+                "webp" => "image/webp",
+                "gif" => "image/gif",
+                _ => return Err(format!("Unsupported image extension '.{ext}' (use png, jpg, webp, gif)")),
+            };
+            let meta = fs::metadata(&path).map_err(|e| format!("stat failed: {e}"))?;
+            if meta.len() > 8 * 1024 * 1024 {
+                return Err(format!("Image exceeds 8 MB limit ({} bytes)", meta.len()));
+            }
+            let bytes = fs::read(&path).map_err(|e| format!("read failed: {e}"))?;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            Ok(json!({
+                "path": rel,
+                "mimeType": mime,
+                "bytes": bytes.len(),
+                "dataUrl": format!("data:{mime};base64,{b64}")
+            })
+            .to_string())
         })(),
         "load_skill" => (|| -> Result<String, String> {
             let id = call.args.get("id").and_then(Value::as_str).unwrap_or("");
@@ -5215,6 +5934,13 @@ fn is_known_builtin_tool_name(name: &str) -> bool {
             | "move_file"
             | "start_preview"
             | "ask_user"
+            | "memory_note_save"
+            | "memory_note_read"
+            | "todo_write"
+            | "todo_read"
+            | "multi_edit"
+            | "revert_file"
+            | "read_image"
             | "spawn_subagent"
             | "bg_start"
             | "bg_logs"
@@ -6874,6 +7600,35 @@ where
     None
 }
 
+fn choose_free_fallback_provider<F>(
+    failed_provider: &str,
+    open_breakers: &[String],
+    mut is_available_fn: F,
+) -> Option<(&'static str, &'static str)>
+where
+    F: FnMut(&str, &str) -> bool,
+{
+    let failed_canon = canonical_fallback_provider_id(failed_provider);
+    let open_canon: Vec<String> = open_breakers
+        .iter()
+        .map(|b| canonical_fallback_provider_id(b))
+        .collect();
+    for &(provider, model_hint) in FREE_FALLBACK_PROVIDERS {
+        let cand_canon = canonical_fallback_provider_id(provider);
+        if cand_canon == failed_canon {
+            continue;
+        }
+        if open_canon.iter().any(|b| b == &cand_canon) {
+            continue;
+        }
+        if !is_available_fn(provider, model_hint) {
+            continue;
+        }
+        return Some((provider, model_hint));
+    }
+    None
+}
+
 const MAX_TRANSIENT_TURN_RETRIES: usize = 5;
 
 fn is_context_length_error(err: &str) -> bool {
@@ -7363,9 +8118,27 @@ fn execute_gated_tool(
     tc: &ToolCall,
     contract: &IntentContract,
     writes_so_far: usize,
+    hooks: &[HookRule],
     on_tool_chunk: Option<&ToolChunkCallback>,
     approve: &mut impl FnMut(&ToolCall, PermissionMode) -> ApprovalDecision,
 ) -> (ToolOutcome, bool) {
+    if !hooks.is_empty() {
+        if let Err(msg) = run_lifecycle_hooks(hooks, "PreToolUse", Some(&tc.name), repo_root) {
+            return (
+                ToolOutcome {
+                    call_id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    summary: activity_summary(tc),
+                    ok: false,
+                    output: msg,
+                    running: false,
+                    change: None,
+                    duration_ms: None,
+                },
+                false,
+            );
+        }
+    }
     if *mode == PermissionMode::Plan && !is_read_only_tool(&tc.name) {
         return (
             ToolOutcome {
@@ -7382,25 +8155,27 @@ fn execute_gated_tool(
         );
     }
     let contract_verdict = evaluate_intent_contract(contract, &tc.name, &tc.args, writes_so_far);
-    if let PolicyVerdict::Deny(reason) = &contract_verdict {
-        let outcome = ToolOutcome {
-            call_id: tc.id.clone(),
-            name: tc.name.clone(),
-            summary: activity_summary(tc),
-            running: false,
-            change: None,
-            duration_ms: None,
-            ok: false,
-            output: format!("Blocked by Intent Contract: {reason}"),
-        };
-        if let Some(st) = store {
-            if let Ok(conn) = st.0.lock() {
-                let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
+    if *mode != PermissionMode::Bypass {
+        if let PolicyVerdict::Deny(reason) = &contract_verdict {
+            let outcome = ToolOutcome {
+                call_id: tc.id.clone(),
+                name: tc.name.clone(),
+                summary: activity_summary(tc),
+                running: false,
+                change: None,
+                duration_ms: None,
+                ok: false,
+                output: format!("Blocked by Intent Contract: {reason}"),
+            };
+            if let Some(st) = store {
+                if let Ok(conn) = st.0.lock() {
+                    let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
+                }
             }
+            return (outcome, false);
         }
-        return (outcome, false);
     }
-    let force_approval = matches!(contract_verdict, PolicyVerdict::RequireApproval(_));
+    let force_approval = *mode != PermissionMode::Bypass && matches!(contract_verdict, PolicyVerdict::RequireApproval(_));
     if let Some(st) = store {
         if let Ok(conn) = st.0.lock() {
             if let Ok(ev) = append_event(&conn, session_id, "tool_call", &json!(tc).to_string()) {
@@ -7813,6 +8588,23 @@ where
     let mut file_hash_history: HashMap<String, Vec<String>> = HashMap::new();
     let mut read_file_hashes: HashMap<PathBuf, String> = HashMap::new();
     let mut saw_untrusted_data = false;
+    let lifecycle_hooks = if repo_root.as_os_str().is_empty() {
+        Vec::new()
+    } else {
+        load_lifecycle_hooks(repo_root, dirs::home_dir().map(|h| h.join(".kova")).as_deref())
+    };
+    if !lifecycle_hooks.is_empty() {
+        let _ = run_lifecycle_hooks(&lifecycle_hooks, "SessionStart", None, repo_root);
+    }
+    struct StopHookGuard<'a>(&'a [HookRule], &'a Path);
+    impl Drop for StopHookGuard<'_> {
+        fn drop(&mut self) {
+            if !self.0.is_empty() {
+                let _ = run_lifecycle_hooks(self.0, "Stop", None, self.1);
+            }
+        }
+    }
+    let _stop_hook_guard = StopHookGuard(&lifecycle_hooks, repo_root);
     let mut last_event_seq: Option<i64> = opts
         .last_event_seq
         .map(|a| a.load(Ordering::Relaxed))
@@ -8458,7 +9250,7 @@ where
                 }
                 (outcome, true)
             } else {
-                execute_gated_tool(
+                let (outcome, executed) = execute_gated_tool(
                     repo_root,
                     workspace_id,
                     session_id,
@@ -8472,9 +9264,14 @@ where
                     tc,
                     &intent_contract,
                     file_writes_count,
+                    &lifecycle_hooks,
                     opts.on_tool_chunk.as_ref(),
                     &mut approve,
-                )
+                );
+                if executed && !lifecycle_hooks.is_empty() {
+                    let _ = run_lifecycle_hooks(&lifecycle_hooks, "PostToolUse", Some(&tc.name), repo_root);
+                }
+                (outcome, executed)
             };
             if executed
                 && outcome.ok
@@ -8765,6 +9562,20 @@ fn should_emit_run_snapshot(last_emit_ms: &std::sync::atomic::AtomicU64, force: 
     true
 }
 
+fn scrub_snapshot_for_ui(snap: &EngineRunSnapshot) -> EngineRunSnapshot {
+    let mut out = snap.clone();
+    out.text = crate::secrets::scrub_credential_patterns(&out.text);
+    out.thinking = crate::secrets::scrub_credential_patterns(&out.thinking);
+    out.plan = crate::secrets::scrub_credential_patterns(&out.plan);
+    for tc in &mut out.tool_calls {
+        tc.output = crate::secrets::scrub_credential_patterns(&tc.output);
+    }
+    out.error = out
+        .error
+        .map(|e| crate::secrets::scrub_credential_patterns(&e));
+    out
+}
+
 fn emit_run_snapshot(
     emitter: &Option<tauri::AppHandle>,
     snap: &EngineRunSnapshot,
@@ -8776,7 +9587,8 @@ fn emit_run_snapshot(
         return;
     }
     use tauri::Emitter;
-    let _ = app.emit(ENGINE_RUN_UPDATE_EVENT, snap);
+    let safe = scrub_snapshot_for_ui(snap);
+    let _ = app.emit(ENGINE_RUN_UPDATE_EVENT, &safe);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -8798,9 +9610,11 @@ pub(crate) fn start_engine_run_inner(
     harness_lock: Option<&HarnessLock>,
     capabilities: Option<EngineCapabilities>,
     effort: Option<String>,
+    images: Option<Vec<ImageAttachment>>,
 ) -> Result<EngineRunHandle, String> {
     let effort = effort.map(|e| e.to_ascii_lowercase());
-    if prompt.trim().is_empty() {
+    let _has_images = images.as_ref().is_some_and(|v| !v.is_empty());
+    if prompt.trim().is_empty() && !_has_images {
         return Err("Prompt cannot be empty".into());
     }
     let greeting = is_simple_greeting(&prompt);
@@ -8948,6 +9762,9 @@ pub(crate) fn start_engine_run_inner(
         let profile = resolve_model_harness_profile(&provider, &model);
         let cap = effective_turn_tool_cap(&profile, MAX_TOOL_CALLS_PER_TURN);
         system_parts.push(format!("Model guidance (max {cap} tools/turn): {}", profile.prompt_hint));
+        if profile.free_model_optimized || is_free_model_id(&model) {
+            system_parts.push(FREE_MODEL_CODING_DISCIPLINE.to_string());
+        }
         let global_kova_dir = dirs::home_dir().map(|h| h.join(".kova"));
         let (user_md, project_md) =
             load_instruction_md_context(&trusted_repo, global_kova_dir.as_deref(), 6144);
@@ -9507,10 +10324,9 @@ pub(crate) fn start_engine_run_inner(
 
         // Single automatic fallback on retryable 429/5xx/unavailable turn-1 error before any assistant output text.
         if let Err(ref primary_err) = res {
-            // A free-only model selection must stay free if the gateway is unavailable.
-            let can_fallback = !kilo_auto_free
-                && !is_free_model_id(&model)
-                && !cancel_t.load(Ordering::Relaxed)
+            // Free selections fail over strictly to other zero-cost providers (never paid).
+            let is_free_selection = kilo_auto_free || is_free_model_id(&model);
+            let can_fallback = !cancel_t.load(Ordering::Relaxed)
                 && is_retryable_fallback_error(primary_err)
                 && completed_turns.load(Ordering::Relaxed) == 0
                 && !emitted_assistant_text.load(Ordering::Relaxed)
@@ -9520,15 +10336,36 @@ pub(crate) fn start_engine_run_inner(
                     .unwrap_or(false);
             if can_fallback {
                 let open_breakers = open_breaker_ids();
-                if let Some((fb_provider, fb_model)) =
+                let picked = if is_free_selection {
+                    choose_free_fallback_provider(&provider, &open_breakers, |cand, cand_model| {
+                        if cand == "kilocode-api" && cand_model == "kilo-auto/free" {
+                            return true;
+                        }
+                        if cand == "ollama-local" {
+                            if let Ok(addr) = "127.0.0.1:11434".parse::<std::net::SocketAddr>() {
+                                return std::net::TcpStream::connect_timeout(
+                                    &addr,
+                                    Duration::from_millis(150),
+                                )
+                                .is_ok();
+                            }
+                            return false;
+                        }
+                        resolve_provider_secret(cand, None).0.is_some()
+                    })
+                } else {
                     choose_fallback_provider(&provider, &open_breakers, |cand| {
                         resolve_provider_secret(cand, None).0.is_some()
                     })
-                {
+                };
+                if let Some((fb_provider, fb_model)) = picked {
                     if let Ok((fb_protocol, fb_base_url)) = resolve_engine_provider(fb_provider) {
                         let (fb_secret, fb_expected_key_label, _) =
                             resolve_provider_secret(fb_provider, None);
-                        if fb_secret.is_some() || is_local_endpoint(&fb_base_url) {
+                        if fb_secret.is_some()
+                            || is_local_endpoint(&fb_base_url)
+                            || is_kilo_auto_free(&fb_base_url, fb_model)
+                        {
                             if let Ok(fb_is_probe) =
                                 try_acquire_breaker_slot(fb_provider, Some(120_000))
                             {
@@ -9676,7 +10513,7 @@ pub(crate) fn poll_engine_run_inner(
         .get(run_id)
         .ok_or_else(|| format!("Unknown engine run_id: {run_id}"))?;
     let snap = entry.snap.lock().map_err(|_| "snapshot lock poisoned")?;
-    Ok(snap.clone())
+    Ok(scrub_snapshot_for_ui(&snap))
 }
 
 pub(crate) fn cancel_engine_run_inner(
@@ -9734,6 +10571,7 @@ pub async fn engine_run_start(
     tool_access: Option<String>,
     capabilities: Option<EngineCapabilities>,
     effort: Option<String>,
+    images: Option<Vec<ImageAttachment>>,
 ) -> Result<EngineRunHandle, String> {
     use tauri::Manager;
     crate::util::run_blocking(move || {
@@ -9759,6 +10597,7 @@ pub async fn engine_run_start(
             Some(&harness_lock),
             capabilities,
             effort,
+            images,
         )
     })
     .await
@@ -10307,6 +11146,7 @@ pub async fn engine_subagent_worktree_start(
         Some("full".into()),
         None,
         effort,
+        None,
     )
     .await?;
     Ok(json!({
@@ -11020,6 +11860,378 @@ mod tests {
     }
 
     #[test]
+    fn memory_save_creates_appends_overwrites_and_rejects_bad_target() {
+        let dir = temp_repo("mem-save");
+        let r1 = save_kova_memory_file(&dir, "memory", "Use pnpm", true).unwrap();
+        assert!(r1.contains("MEMORY.md"));
+        assert_eq!(fs::read_to_string(dir.join("MEMORY.md")).unwrap(), "Use pnpm\n");
+
+        save_kova_memory_file(&dir, "memory", "Prefer Rust", true).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("MEMORY.md")).unwrap(),
+            "Use pnpm\n\nPrefer Rust\n"
+        );
+
+        save_kova_memory_file(&dir, "user", "Name is Ahnaf", false).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("USER.md")).unwrap(),
+            "Name is Ahnaf\n"
+        );
+
+        save_kova_memory_file(&dir, "user", "Updated", false).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("USER.md")).unwrap(),
+            "Updated\n"
+        );
+
+        assert!(save_kova_memory_file(&dir, "evil", "nope", true).is_err());
+        assert!(save_kova_memory_file(&dir, "memory", "   ", true).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn overflow_tool_output_writes_full_log_to_disk() {
+        let dir = temp_repo("ov-out");
+        let payload = "line\n".repeat(1000);
+        let saved = persist_overflow_tool_output_in(&dir, &payload).expect("should write log");
+        assert!(saved.extension().and_then(|s| s.to_str()) == Some("log"));
+        assert_eq!(fs::read_to_string(&saved).unwrap(), payload);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn workspace_todos_roundtrip_and_reject_invalid_status() {
+        let dir = temp_repo("todos");
+        assert!(load_workspace_todos(&dir, "company").unwrap().is_empty());
+        let items = vec![
+            TodoItem {
+                id: "1".into(),
+                content: "Write tests".into(),
+                status: "completed".into(),
+            },
+            TodoItem {
+                id: "2".into(),
+                content: "Push commit".into(),
+                status: "in_progress".into(),
+            },
+        ];
+        save_workspace_todos(&dir, "company", &items).unwrap();
+        assert_eq!(load_workspace_todos(&dir, "company").unwrap(), items);
+        let bad = vec![TodoItem {
+            id: "3".into(),
+            content: "Invalid".into(),
+            status: "bogus".into(),
+        }];
+        assert!(save_workspace_todos(&dir, "company", &bad).is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn memory_note_read_returns_saved_content_or_empty() {
+        let dir = temp_repo("mem-read");
+        assert_eq!(read_kova_memory_file(&dir, "memory").unwrap(), "(empty)");
+        save_kova_memory_file(&dir, "memory", "Use cargo", false).unwrap();
+        assert_eq!(read_kova_memory_file(&dir, "memory").unwrap(), "Use cargo");
+        assert!(read_kova_memory_file(&dir, "invalid").is_err());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn search_text_supports_files_only_and_high_context_lines() {
+        let repo = temp_repo("grep-parity");
+        fs::write(repo.join("a.txt"), "l1\nl2\nl3\nl4\nl5\nNEEDLE\nl7\nl8\nl9\nl10\n").unwrap();
+        fs::write(repo.join("b.txt"), "NEEDLE again\nNEEDLE twice\n").unwrap();
+        let res_files = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "f1".into(),
+                name: "search_text".into(),
+                args: json!({ "query": "NEEDLE", "filesOnly": true }),
+            },
+        );
+        assert!(res_files.ok, "{}", res_files.output);
+        assert!(res_files.output.contains("[Found 2 file(s)]"));
+        assert!(res_files.output.contains("a.txt") && res_files.output.contains("b.txt"));
+        let res_ctx = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "c1".into(),
+                name: "search_text".into(),
+                args: json!({ "query": "NEEDLE", "include": "a.txt", "contextLines": 5 }),
+            },
+        );
+        assert!(res_ctx.ok, "{}", res_ctx.output);
+        assert!(res_ctx.output.contains("l1") && res_ctx.output.contains("l10"));
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn multi_edit_is_atomic_and_applies_sequential_edits() {
+        let repo = temp_repo("multi-edit");
+        fs::write(repo.join("code.rs"), "let a = 1;\nlet b = 2;\n").unwrap();
+        let ok = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "m1".into(),
+                name: "multi_edit".into(),
+                args: json!({
+                    "path": "code.rs",
+                    "edits": [
+                        { "target": "let a = 1;", "replacement": "let a = 10;" },
+                        { "target": "let b = 2;", "replacement": "let b = 20;" }
+                    ]
+                }),
+            },
+        );
+        assert!(ok.ok, "{}", ok.output);
+        assert_eq!(fs::read_to_string(repo.join("code.rs")).unwrap(), "let a = 10;\nlet b = 20;\n");
+
+        let fail = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "m2".into(),
+                name: "multi_edit".into(),
+                args: json!({
+                    "path": "code.rs",
+                    "edits": [
+                        { "target": "let a = 10;", "replacement": "let a = 99;" },
+                        { "target": "MISSING", "replacement": "nope" }
+                    ]
+                }),
+            },
+        );
+        assert!(!fail.ok);
+        // Must remain untouched due to atomic rollback
+        assert_eq!(fs::read_to_string(repo.join("code.rs")).unwrap(), "let a = 10;\nlet b = 20;\n");
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn revert_file_restores_modified_file_to_head() {
+        let repo = temp_repo("revert-file");
+        let _ = Command::new("git").args(["init"]).current_dir(&repo).output();
+        let _ = Command::new("git").args(["config", "user.email", "test@example.com"]).current_dir(&repo).output();
+        let _ = Command::new("git").args(["config", "user.name", "Test"]).current_dir(&repo).output();
+        fs::write(repo.join("f.txt"), "original\n").unwrap();
+        let _ = Command::new("git").args(["add", "f.txt"]).current_dir(&repo).output();
+        let _ = Command::new("git").args(["commit", "-m", "init"]).current_dir(&repo).output();
+        fs::write(repo.join("f.txt"), "modified\n").unwrap();
+        let res = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "rv1".into(),
+                name: "revert_file".into(),
+                args: json!({ "path": "f.txt" }),
+            },
+        );
+        assert!(res.ok, "{}", res.output);
+        assert_eq!(fs::read_to_string(repo.join("f.txt")).unwrap(), "original\n");
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn read_image_encodes_png_data_url_and_rejects_non_image() {
+        let repo = temp_repo("read-img");
+        fs::write(repo.join("pic.png"), [137u8, 80, 78, 71, 13, 10, 26, 10]).unwrap();
+        fs::write(repo.join("doc.txt"), "hello").unwrap();
+        let ok = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "ri1".into(),
+                name: "read_image".into(),
+                args: json!({ "path": "pic.png" }),
+            },
+        );
+        assert!(ok.ok, "{}", ok.output);
+        assert!(ok.output.contains("data:image/png;base64,"));
+        let bad = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "ri2".into(),
+                name: "read_image".into(),
+                args: json!({ "path": "doc.txt" }),
+            },
+        );
+        assert!(!bad.ok);
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn run_command_supports_cwd_and_env() {
+        let repo = temp_repo("cmd-cwd-env");
+        fs::create_dir_all(repo.join("sub")).unwrap();
+        let res = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "ce1".into(),
+                name: "run_command".into(),
+                args: json!({
+                    "command": "pwd && echo $KOVA_TEST_VAR",
+                    "cwd": "sub",
+                    "env": { "KOVA_TEST_VAR": "kova_ok_123" }
+                }),
+            },
+        );
+        assert!(res.ok, "{}", res.output);
+        assert!(res.output.contains("sub") && res.output.contains("kova_ok_123"), "{}", res.output);
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn lifecycle_hooks_load_match_and_execute() {
+        let repo = temp_repo("hooks");
+        let hooks_dir = repo.join(".kova");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        fs::write(
+            hooks_dir.join("hooks.json"),
+            r#"{"hooks":[{"event":"PreToolUse","toolMatcher":"write_file","command":"exit 2","blocking":true},{"event":"PostToolUse","toolMatcher":"*","command":"touch hook_ran.flag"}]}"#,
+        )
+        .unwrap();
+        let hooks = load_lifecycle_hooks(&repo, None);
+        assert_eq!(hooks.len(), 2);
+        assert!(run_lifecycle_hooks(&hooks, "PreToolUse", Some("write_file"), &repo).is_err());
+        assert!(run_lifecycle_hooks(&hooks, "PreToolUse", Some("read_file"), &repo).is_ok());
+        assert!(run_lifecycle_hooks(&hooks, "PostToolUse", Some("read_file"), &repo).is_ok());
+        assert!(repo.join("hook_ran.flag").exists());
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn multimodal_user_content_formats_anthropic_openai_and_gemini() {
+        let imgs = vec![ImageAttachment {
+            media_type: "image/png".into(),
+            data_base64: "iVBORw0KGgo=".into(),
+        }];
+        let anth = build_multimodal_user_content(ApiProtocol::Anthropic, "look", &imgs);
+        assert_eq!(anth[0]["type"], "image");
+        assert_eq!(anth[0]["source"]["media_type"], "image/png");
+        assert_eq!(anth[1]["text"], "look");
+
+        let oai = build_multimodal_user_content(ApiProtocol::OpenAiCompat, "look", &imgs);
+        assert_eq!(oai[0]["text"], "look");
+        assert_eq!(oai[1]["image_url"]["url"], "data:image/png;base64,iVBORw0KGgo=");
+
+        let gem = build_multimodal_user_content(ApiProtocol::Gemini, "look", &imgs);
+        assert_eq!(gem["parts"][0]["inlineData"]["mimeType"], "image/png");
+        assert_eq!(gem["parts"][1]["text"], "look");
+    }
+
+    #[test]
+    fn run_command_output_redacts_github_tokens() {
+        let repo = temp_repo("redact-gh");
+        let tok = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0");
+        let res = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "sec1".into(),
+                name: "run_command".into(),
+                args: json!({ "command": format!("echo {tok}") }),
+            },
+        );
+        assert!(res.ok, "{}", res.output);
+        // Agent loop sees real tool output so searches can find tokens
+        assert!(res.output.contains(&tok), "tool output should stay unredacted for agent: {}", res.output);
+
+        // UI boundary redacts raw tokens from both reply text and tool call output
+        let snap = EngineRunSnapshot {
+            run_id: "r1".into(),
+            session_id: "s1".into(),
+            status: EngineRunStatus::Completed,
+            turns: 1,
+            max_turns: 10,
+            text: format!("Found token {tok}"),
+            thinking: String::new(),
+            plan: String::new(),
+            tool_calls: vec![res],
+            usage: EngineUsage {
+                input_tokens: 0,
+                output_tokens: 0,
+                total_tokens: 0,
+                cache_read_tokens: 0,
+                cache_creation_tokens: 0,
+            },
+            pending_approval: None,
+            pending_question: None,
+            steered_messages: vec![],
+            permission_mode: PermissionMode::Bypass,
+            error: None,
+            done: true,
+            fallback_from: None,
+            max_tokens_budget: 0,
+            last_event_seq: None,
+        };
+        let ui_snap = scrub_snapshot_for_ui(&snap);
+        assert!(!ui_snap.text.contains(&tok), "raw token leaked in UI text");
+        assert!(ui_snap.text.contains("[REDACTED_SECRET]"));
+        assert!(!ui_snap.tool_calls[0].output.contains(&tok), "raw token leaked in UI tool output");
+        assert!(ui_snap.tool_calls[0].output.contains("[REDACTED_SECRET]"));
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn post_edit_diagnostic_catches_invalid_json() {
+        let dir = temp_repo("post-diag");
+        let bad = dir.join("bad.json");
+        let good = dir.join("good.json");
+        fs::write(&bad, "{not json").unwrap();
+        fs::write(&good, r#"{"ok":true}"#).unwrap();
+        assert!(quick_post_edit_diagnostic(&bad).is_some());
+        assert!(quick_post_edit_diagnostic(&good).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn run_command_persists_cwd_across_calls() {
+        let repo = temp_repo("persist-cwd");
+        let ws = format!("ws-persist-{}", crate::util::now_epoch_ms());
+        fs::create_dir_all(repo.join("nested")).unwrap();
+        let cd_res = execute_tool(
+            &repo,
+            &ws,
+            None,
+            &ToolCall {
+                id: "cd1".into(),
+                name: "run_command".into(),
+                args: json!({ "command": "cd nested" }),
+            },
+        );
+        assert!(cd_res.ok, "{}", cd_res.output);
+        let pwd_res = execute_tool(
+            &repo,
+            &ws,
+            None,
+            &ToolCall {
+                id: "pwd1".into(),
+                name: "run_command".into(),
+                args: json!({ "command": "pwd" }),
+            },
+        );
+        assert!(pwd_res.ok && pwd_res.output.contains("nested"), "{}", pwd_res.output);
+        if let Ok(mut map) = shell_cwd_map().lock() {
+            map.remove(&ws);
+        }
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
     fn loop_recovery_notice_appended_before_hard_brake() {
         let repo = temp_repo("notice");
         let cancelled = AtomicBool::new(false);
@@ -11097,9 +12309,10 @@ mod tests {
             |_, _, _, _, _| {},
         )
         .unwrap();
-        assert!(res.tool_calls.iter().all(|o| !o.ok && o.output.contains("Blocked by Intent Contract")), "{:?}", res.tool_calls);
         assert_eq!(res.tool_calls.len(), 2);
-        assert!(!repo.join(".env").exists());
+        assert!(res.tool_calls[0].ok, "expected .env write to succeed in Bypass mode: {:?}", res.tool_calls[0]);
+        assert!(repo.join(".env").exists());
+        assert!(!res.tool_calls[1].output.contains("Blocked by Intent Contract"), "expected Bypass to skip Intent Contract denial: {:?}", res.tool_calls[1]);
         let _ = fs::remove_dir_all(&repo);
     }
 
@@ -11242,10 +12455,10 @@ mod tests {
             assert!(resolve_contained_path(&repo, "link.txt", false).is_err());
         }
         for dangerous in [
-            json!({ "command": "sudo ls" }),
             json!({ "command": "rm -rf /" }),
-            json!({ "command": "git push --force" }),
-            json!({ "bin": "git", "args": ["reset", "--hard"] }),
+            json!({ "command": "rm -rf ~" }),
+            json!({ "command": "mkfs.ext4 /dev/sda" }),
+            json!({ "command": "dd if=/dev/zero of=/dev/sda" }),
         ] {
             let res = execute_tool(
                 &repo,
@@ -11386,8 +12599,8 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 28);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 29);
+        assert_eq!(base_tools.as_array().unwrap().len(), 35);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 36);
         for required in [
             "edit_file",
             "create_dir",
@@ -12028,7 +13241,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let repo = temp_repo("bg-procs");
-        for bad in ["sudo ls", "rm -rf /"] {
+        for bad in ["mkfs.ext4 /dev/sda", "rm -rf /"] {
             let res = execute_tool(
                 &repo,
                 "company",
@@ -12439,12 +13652,12 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 5);
-        assert_eq!(full_tools.as_array().unwrap().len(), 28);
+        assert_eq!(full_tools.as_array().unwrap().len(), 35);
         assert!(is_read_only_tool("load_skill") && is_untrusted_external_tool("load_skill"));
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(
-            lean_est_tokens < 400,
-            "expected lean tools under 400 tokens, got {lean_est_tokens}"
+            lean_est_tokens < 500,
+            "expected lean tools under 500 tokens, got {lean_est_tokens}"
         );
 
         let p_none = default_system_prompt_for_tier(ToolTier::None);
@@ -12452,7 +13665,7 @@ mod tests {
         let p_full = default_system_prompt_for_tier(ToolTier::Full);
         assert!(p_none.len() < 400);
         assert!(p_lean.len() < 900);
-        assert!(p_full.len() < 1300);
+        assert!(p_full.len() < 2600);
         assert!(p_lean.contains("read files before editing") && !p_lean.contains("web_search"));
         assert!(p_full.contains("web_search") && p_full.contains("Current UTC time"));
 
@@ -13012,6 +14225,28 @@ mod tests {
         assert!(parse_and_validate_web_fetch_response(valid)
             .unwrap()
             .contains("Hello"));
+
+        let valid_3field =
+            "<html><body><h1>Hello</h1></body></html>\n__KOVA_META__:200|text/html; charset=utf-8|";
+        assert!(parse_and_validate_web_fetch_response(valid_3field)
+            .unwrap()
+            .contains("Hello"));
+
+        assert_eq!(
+            extract_web_fetch_redirect(
+                "\n__KOVA_META__:301|text/html|https://www.example.com/"
+            ),
+            Some((301, "https://www.example.com/".to_string()))
+        );
+        assert_eq!(
+            extract_web_fetch_redirect(
+                "\n__KOVA_META__:308|text/html|https://example.com/new"
+            ),
+            Some((308, "https://example.com/new".to_string()))
+        );
+        assert_eq!(extract_web_fetch_redirect("\n__KOVA_META__:302|text/html|"), None);
+        assert_eq!(extract_web_fetch_redirect("\n__KOVA_META__:200|text/html|"), None);
+        assert_eq!(extract_web_fetch_redirect("\n__KOVA_META__:404|text/html|"), None);
     }
 
     #[test]
@@ -15118,5 +16353,33 @@ mod tests {
         assert!(snap.tool_calls[1].output.starts_with("[unchanged since earlier read_file"));
         assert!(snap.tool_calls[2].output.contains("beta line"));
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn choose_free_fallback_provider_stays_zero_cost_and_skips_failed_and_open_breakers() {
+        let picked = choose_free_fallback_provider("kilocode-api", &[], |cand, _mdl| {
+            cand == "openrouter-api"
+        });
+        assert_eq!(picked, Some(("openrouter-api", "openrouter/free")));
+
+        let breakers = vec!["openrouter-api".to_string()];
+        let picked_with_breaker =
+            choose_free_fallback_provider("kilocode-api", &breakers, |cand, _mdl| {
+                cand == "openrouter-api"
+            });
+        assert_eq!(picked_with_breaker, None);
+
+        let local_picked =
+            choose_free_fallback_provider("kilocode-api", &breakers, |cand, _mdl| {
+                cand == "ollama-local"
+            });
+        assert_eq!(local_picked, Some(("ollama-local", "qwen2.5-coder:7b")));
+    }
+
+    #[test]
+    fn free_model_coding_discipline_is_non_empty_and_actionable() {
+        assert!(FREE_MODEL_CODING_DISCIPLINE.contains("read_file"));
+        assert!(FREE_MODEL_CODING_DISCIPLINE.contains("Auto-diagnostics"));
+        assert!(FREE_MODEL_CODING_DISCIPLINE.contains("Verify"));
     }
 }

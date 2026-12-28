@@ -333,6 +333,7 @@ pub fn run() {
             checkpoint::checkpoint_search,
             fs_ops::fs_stat_many,
             providers::providers_capabilities,
+            providers::providers_discover_local,
             audit::audit_append,
             audit::audit_list,
             audit::audit_stats,

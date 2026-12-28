@@ -1,4 +1,4 @@
-const INSTRUCTION_FILES = new Set(['AGENTS.md', 'CLAUDE.md', 'GEMINI.md', '.hermes.md', '.cursorrules', 'SOUL.md', 'OPENCODE_HANDOFF.md']);
+const INSTRUCTION_FILES = new Set(['AGENTS.md', 'AGENT.md', 'agent.md', 'CLAUDE.md', 'GEMINI.md', '.hermes.md', '.cursorrules', 'SOUL.md', 'OPENCODE_HANDOFF.md']);
 export const MAX_REF_TEXT = 16_384;
 
 export type DiscoveredFile = { path: string; bytes: number; truncated: boolean };

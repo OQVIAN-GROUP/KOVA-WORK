@@ -334,3 +334,62 @@ Full automated suite executed on Linux (`feat/close-open-issues-verification`) c
 | #319 | **PASS** — SQLite session CRUD/export/reopen, stale-read guard, and `bg_stop_all_cleans_up_running_process` pass. | Full desktop restart and interactive background list/stop-all UI click-through (`@hsaif2208-a11y`). |
 | #331 | **PASS** — `model_harness_profile_covers_all_four_families_and_error_hints`, `effective_turn_tool_cap`, and `parse_tool_args_json` repair tests pass. | Live tool-calling tuning across Claude/Codex/Gemini/OpenRouter subscriptions (`@TRahman2414`). |
 | #332 | **PASS** — Doctor report, OS sandbox (`bwrap` + Seatbelt + Windows Job Object policy), worktree batch/diff/merge/list, BM25/symbol search, dry-run edit/patch, and checkpoint restore preview tests pass. | Native desktop clicks on macOS/Windows hosts (`@hsaif2208-a11y`). |
+
+## v0.9.6 installer & coding-run smoke (`#358`, 2026-12-28, @hsaif2208-a11y)
+
+Fresh-install and coding-run smoke of the `v0.9.6` GitHub release (tag `2f7ed4626e39`, published
+2026-12-27T14:50:43Z). Evidence: `automations/evidence/issue358-v0.9.6-installer-smoke.json`,
+screenshot `automations/evidence/issue358-windows-launch.png`.
+
+Windows host: Windows 11 Home 10.0.26300 x64, non-elevated user session. Existing app data was
+backed up and removed before install (clean first run); the release was uninstalled afterwards and
+the backed-up app data restored. Linux host: **none** on this QA box (WSL not installed, no Docker,
+no Linux runner), so the AppImage has static checks only.
+
+| Area | Check | Windows `.exe` | Linux `.AppImage` | Notes |
+| --- | --- | --- | --- | --- |
+| Release assets | Download, size, SHA-256 vs GitHub digest, version metadata | **PASS** | **PASS (static)** | `.exe` 6,419,317 bytes, SHA-256 `CC272660...F5A4` (matches release digest), `NotSigned`, FileVersion/ProductVersion **0.9.6**. AppImage 87,120,376 bytes, SHA-256 `A11F0697...6E9F` (matches release digest). Tag files (`tauri.conf.json`, `Cargo.toml`, `package.json`) are 0.9.6 - the v0.9.2 version-label defect (#305) is not present. |
+| Install | Silent fresh install, files, shortcuts, registry | **PASS** | **BLOCKED** | NSIS `/S` exit 0 -> `%LOCALAPPDATA%\KOVA AGENT` (`kova-agent.exe` 21,847,552 B, `ox-ctx.exe`, `uninstall.exe`), Start-menu + desktop shortcuts, uninstall entry DisplayVersion **0.9.6**, PE subsystem 2 (GUI). AppImage live install not run - no Linux host. |
+| Clean first launch | Fresh app data, packaged URL, window, app_info | **PASS** | **BLOCKED** | Window `Tauri Window` "KOVA WORK" observed in **0.36 s** cold; URL `http://tauri.localhost/` (packaged assets, not dev server); `app_info` = `KOVA AGENT 0.9.6 / rust-tauri-v2 / windows / x86_64`; fresh SQLite DBs and WebView2 data created. 0 console-class windows during launch; 0 Application-log crash events. |
+| Vault round trip | `secrets_set` -> `secrets_list` -> `secrets_delete` | **PASS** | **NOT RUN** | `storage: file-vault`; list shows name only, no value leak; secret absent after delete. Test secret removed. |
+| Basic coding run | Engine loop + `write_file` tool + file on disk | **PASS** (loopback mock) | **BLOCKED** | No cloud provider credentials exist on this clean host, so a live cloud model turn is **BLOCKED**. Instead the packaged app ran its real engine against a loopback OpenAI-compatible mock (`qa358-mock`, 127.0.0.1:48058): turn 1 streamed a `write_file` call for `smoke-hello.txt`, the engine wrote 36 bytes (no approval prompt, bypass mode), turn 2 returned the final answer. Run `completed`, 2 turns, 189 ms; file content `Hello from KOVA v0.9.6 coding smoke` verified on disk. Custom provider, test key and trusted repo removed afterwards. |
+| Missing-credential path | `engine_run_start` with `openrouter-api`, empty vault | **PASS** (error path) | **NOT RUN** | Rejected with `Missing Vault API key 'openrouter_api_key' for 'openrouter-api'. Add it in Settings -> Secret vault or switch models.` No crash; live cloud model turn remains BLOCKED (no credentials, nothing fabricated). |
+| Clean shutdown | `WM_CLOSE` -> exit, orphan WebView2, crash log | **PASS** | **NOT RUN** | Exit code **0** in **0.31 s** after close; 0 KOVA-tied `msedgewebview2` leftovers; 0 crash events. |
+| Uninstall | Silent uninstall `/S` | **PASS** | **NOT RUN** | Exit 0; install dir, Start-menu + desktop shortcuts and registry entry removed; app data preserved (fresh-run data then removed, original backup restored). |
+
+**Result: Windows `.exe` PASS** (fresh install, clean launch, Vault, loopback-mock coding run,
+missing-credential error path, clean shutdown, uninstall); live cloud model turn **BLOCKED** (no
+provider credentials on host). **Linux `.AppImage` BLOCKED** - static download/checksum/format
+verification only (ELF64 x86-64 AppImage type 2, squashfs 4.0/zstd, 531 inodes); live
+install/launch/coding-run rows need a Linux host and are **not** marked PASS.
+
+### Command log (Windows, v0.9.6 release, 2026-12-28)
+
+```text
+$ gh release download v0.9.6 --pattern "KOVA.AGENT_0.9.6_x64-setup.exe" --pattern "KOVA.AGENT_0.9.6_amd64.AppImage"
+KOVA.AGENT_0.9.6_x64-setup.exe    6419317 bytes   sha256 CC272660...F5A4   NotSigned   FileVersion 0.9.6
+KOVA.AGENT_0.9.6_amd64.AppImage  87120376 bytes   sha256 A11F0697...6E9F
+
+$ KOVA.AGENT_0.9.6_x64-setup.exe /S        -> exit 0
+  installed: %LOCALAPPDATA%\KOVA AGENT\{kova-agent.exe (21847552 B), ox-ctx.exe (1291264 B), uninstall.exe (81020 B)}
+  DisplayVersion 0.9.6 | PE subsystem 2 (GUI) | Start-menu + desktop shortcuts created
+
+$ kova-agent.exe  (fresh app data; CDP :9358, loopback mock :48058)
+  window Tauri Window "KOVA WORK" in 0.36 s | url http://tauri.localhost/
+  app_info = {"name":"KOVA AGENT","version":"0.9.6","runtime":"rust-tauri-v2","os":"windows","arch":"x86_64"}
+  consoleFlash = [] | crash events = 0
+  secrets_set/list/delete -> PASS (file-vault, no value leak)
+  engine_run_start openrouter-api (empty vault) -> Missing Vault API key 'openrouter_api_key' for 'openrouter-api'. ...
+  loopback mock provider + trusted scratch repo:
+    POST /v1/chat/completions (turn 1) -> streamed write_file smoke-hello.txt
+    tool result "Wrote 36 bytes (1 lines) to smoke-hello.txt"
+    POST /v1/chat/completions (turn 2, tool result present) -> final text
+    run status completed | turns 2 | 189 ms | file content verified on disk
+  cleanup: custom provider, test key, trusted repo removed (vault empty)
+
+$ WM_CLOSE -> exit code 0 in 0.31 s | orphaned KOVA WebView2 = 0 | crash events = 0
+$ uninstall.exe /S -> exit 0, install dir/shortcuts/registry removed; original app data restored
+
+# Linux AppImage (static inspection only; not executed on this Windows host)
+ELF64 x86-64 ET_DYN | AppImage magic AI\x02 (type 2) | squashfs 4.0 (zstd) at offset 944632, 531 inodes, 86174699 bytes
+```

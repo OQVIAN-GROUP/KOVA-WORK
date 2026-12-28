@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { Icon } from './screens/work-icons';
 import { useVisibilityPoll } from './hooks/useVisibilityPoll';
+import { modelContextWindow } from './engineRouting';
 import { MiniPipIcon, PanelRightIcon } from './KovaWorkbench';
 import { type WorkbenchWidthMode } from './workbenchLogic';
 import { TRUSTED_REPOS_CHANGED_EVENT } from './pickFolder';
@@ -114,9 +115,8 @@ export default function KovaStatusPanel({
   onOpenSettings,
   onOpenExtensions,
   sessionId,
+  sessionUsage,
   onOpenMemory,
-  contextUsedTokens,
-  contextMaxTokens,
 }: {
   workspace: 'company' | 'personal';
   engineProvider: string;
@@ -135,9 +135,8 @@ export default function KovaStatusPanel({
   onOpenSettings: () => void;
   onOpenExtensions?: () => void;
   sessionId?: string | null;
+  sessionUsage?: { used: number; max: number };
   onOpenMemory?: () => void;
-  contextUsedTokens?: number;
-  contextMaxTokens?: number;
 }) {
   const available = isTauri();
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -272,9 +271,13 @@ export default function KovaStatusPanel({
   }, [available, loadLiveStatus]);
 
   const draftBytes = useMemo(() => utf8Bytes(draft), [draft]);
+  const modelCtx = useMemo(
+    () => modelContextWindow(runMode === 'cli' ? modelName : (engineModel || modelName), runMode === 'cli' ? cliProviderId : engineProvider),
+    [runMode, modelName, engineModel, cliProviderId, engineProvider],
+  );
   const contextUsage = useMemo(
-    () => resolveContextUsage({ usedTokens: contextUsedTokens, maxTokens: contextMaxTokens, draftBytes }),
-    [contextUsedTokens, contextMaxTokens, draftBytes]
+    () => resolveContextUsage({ usedTokens: sessionUsage?.used ?? 0, maxTokens: modelCtx, draftBytes }),
+    [sessionUsage?.used, modelCtx, draftBytes],
   );
   const { used: contextUsed, max: contextMax, pct: contextPct, tone: contextTone, ringPct: contextRingPct } = contextUsage;
 
@@ -311,7 +314,7 @@ export default function KovaStatusPanel({
         onClick={() => setPopover(p => (p === 'context' ? 'none' : 'context'))}
       >
         <UsageRing pct={contextRingPct} tone={contextTone} />
-        <span>{formatCompactTokens(contextUsed)} · ${contextPct}%</span>
+        <span>{formatCompactTokens(contextUsed)} · {contextPct}%</span>
       </button>
       <button
         type="button"

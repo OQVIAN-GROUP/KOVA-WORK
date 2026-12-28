@@ -190,9 +190,26 @@ export function nextPermissionMode(current: CyclePermissionMode): CyclePermissio
 
 function fmtShortTok(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`;
   if (n < 1000) return `${Math.round(n)}`;
   if (n < 100_000) return `${(n / 1000).toFixed(1).replace(/\.0$/, '')}k`;
   return `${Math.round(n / 1000)}k`;
+}
+
+export function modelContextWindow(modelId?: string, _providerId?: string): number {
+  const m = (modelId ?? '').trim().toLowerCase();
+  if (!m) return 128_000;
+  if (m.includes('gemini') || m.includes('gpt-4.1') || m.includes('qwen3-coder-480b') || m.includes('1m')) return 1_000_000;
+  if (m.includes('512k')) return 512_000;
+  if (m.includes('gpt-5') || m.includes('gpt-6') || m.includes('codex') || m.includes('kimi') || m.includes('256k')) return 256_000;
+  if (m.includes('claude') || /\bo[134]\b/.test(m) || m.includes('200k')) return 200_000;
+  if (m.includes('gpt-4o') || m.includes('deepseek') || m.includes('llama-3.1') || m.includes('llama-3.2') || m.includes('llama-3.3') || m.includes('llama3') || m.includes('qwen') || m.includes('128k')) return 128_000;
+  if (m.includes('64k') || m.includes('mistral-large')) return 64_000;
+  if (m.includes('32k') || m.includes('mistral') || m.includes('mixtral') || m.includes('gemma')) return 32_000;
+  if (m.includes('16k') || m.includes('gpt-3.5')) return 16_000;
+  if (m.includes('8k') || /\bgpt-4\b/.test(m)) return 8_000;
+  if (m.includes('4k')) return 4_000;
+  return 128_000;
 }
 
 export function formatContextMeter(

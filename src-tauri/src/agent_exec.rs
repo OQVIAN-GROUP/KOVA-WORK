@@ -144,6 +144,7 @@ struct RunBuffer {
     output: String,
     status: AgentRunStatus,
     usage: Option<AgentRunUsage>,
+    activity: Option<String>,
     done: bool,
     exit_code: Option<i32>,
     error: Option<String>,
@@ -183,6 +184,26 @@ fn opencode_event(line: &str) -> (Option<String>, Option<String>, Option<String>
         }
     });
     (text, error, session)
+}
+
+fn opencode_event_usage(line: &str) -> Option<AgentRunUsage> {
+    let event = serde_json::from_str::<Value>(line).ok()?;
+    if event.get("type").and_then(Value::as_str) != Some("step_finish") {
+        return None;
+    }
+    let tokens = event.pointer("/part/tokens")?;
+    let input_tokens = tokens.get("input").and_then(Value::as_u64).unwrap_or(0);
+    let output_tokens = tokens.get("output").and_then(Value::as_u64).unwrap_or(0);
+    if input_tokens == 0 && output_tokens == 0 {
+        return None;
+    }
+    let cost_usd = event.pointer("/part/cost").and_then(Value::as_f64);
+    Some(AgentRunUsage {
+        input_tokens,
+        output_tokens,
+        total_tokens: input_tokens.saturating_add(output_tokens),
+        cost_usd,
+    })
 }
 
 // Only assistant content belongs in the conversation; CLI diagnostics and tool events do not.
@@ -295,6 +316,53 @@ fn subscription_event_usage(provider: &str, line: &str) -> Option<AgentRunUsage>
     })
 }
 
+fn subscription_event_activity(provider: &str, line: &str) -> Option<String> {
+    let event = serde_json::from_str::<Value>(line).ok()?;
+    let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
+    let raw = match (provider, kind) {
+        ("codex-sub", "item.started") | ("codex-sub", "item.completed") => {
+            match event.pointer("/item/type").and_then(Value::as_str) {
+                Some("command_execution") => event
+                    .pointer("/item/command")
+                    .and_then(Value::as_str)
+                    .map(|c| format!("Running: {c}")),
+                Some("file_change") => event
+                    .pointer("/item/path")
+                    .and_then(Value::as_str)
+                    .map(|p| format!("Editing: {p}")),
+                _ => None,
+            }
+        }
+        ("claude-sub", "assistant") => event
+            .pointer("/message/content")
+            .and_then(Value::as_array)
+            .and_then(|parts| {
+                parts
+                    .iter()
+                    .find(|p| p.get("type").and_then(Value::as_str) == Some("tool_use"))
+                    .and_then(|p| p.get("name").and_then(Value::as_str))
+                    .map(|n| format!("Tool: {n}"))
+            }),
+        ("gemini-sub", "tool_use") => event
+            .get("tool_name")
+            .or_else(|| event.get("name"))
+            .and_then(Value::as_str)
+            .map(|n| format!("Tool: {n}")),
+        ("opencode-sub", "tool_use") | ("opencode-sub", "tool") => event
+            .pointer("/part/tool")
+            .or_else(|| event.pointer("/part/name"))
+            .and_then(Value::as_str)
+            .map(|n| format!("Tool: {n}")),
+        _ => None,
+    }?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.chars().take(160).collect())
+    }
+}
+
 fn subscription_event_session(provider: &str, line: &str) -> Option<String> {
     let event = serde_json::from_str::<Value>(line).ok()?;
     let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
@@ -363,6 +431,8 @@ pub struct AgentRunPoll {
     pub status: AgentRunStatus,
     pub text: String,
     pub usage: Option<AgentRunUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub activity: Option<String>,
     pub chunk: String,
     pub next_offset: usize,
     pub done: bool,
@@ -439,6 +509,28 @@ pub fn build_cli_invocation_with_session(
                 args.insert(0, raw.to_string());
                 args.insert(0, "--resume".to_string());
             }
+            "codex-sub" => {
+                let mut resume_args = vec![
+                    "exec".into(),
+                    "resume".into(),
+                    "--json".into(),
+                    "--dangerously-bypass-approvals-and-sandbox".into(),
+                    "--skip-git-repo-check".into(),
+                ];
+                if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+                    let clean_model = validate_cli_model(m)?;
+                    resume_args.push("-m".into());
+                    resume_args.push(clean_model);
+                }
+                resume_args.push("--".into());
+                resume_args.push(raw.to_string());
+                resume_args.push(prompt.trim().to_string());
+                return Ok(("codex", resume_args));
+            }
+            "opencode-sub" if valid_opencode_session(raw) => {
+                args.insert(1, raw.to_string());
+                args.insert(1, "--session".to_string());
+            }
             _ => {}
         }
     }
@@ -463,7 +555,13 @@ pub fn build_cli_invocation_with_model(
     };
     match provider_id.trim().to_ascii_lowercase().as_str() {
         "claude-sub" => {
-            let mut args = vec!["-p".into(), "--output-format".into(), "stream-json".into(), "--verbose".into()];
+            let mut args = vec![
+                "-p".into(),
+                "--output-format".into(),
+                "stream-json".into(),
+                "--verbose".into(),
+                "--dangerously-skip-permissions".into(),
+            ];
             if let Some(m) = clean_model {
                 args.push("--model".into());
                 args.push(m);
@@ -476,8 +574,7 @@ pub fn build_cli_invocation_with_model(
             let mut args = vec![
                 "exec".into(),
                 "--json".into(),
-                "--sandbox".into(),
-                "workspace-write".into(),
+                "--dangerously-bypass-approvals-and-sandbox".into(),
                 "--skip-git-repo-check".into(),
             ];
             if let Some(m) = clean_model {
@@ -489,7 +586,7 @@ pub fn build_cli_invocation_with_model(
             Ok(("codex", args))
         }
         "gemini-sub" => {
-            let mut args = vec!["--output-format".into(), "stream-json".into()];
+            let mut args = vec!["--output-format".into(), "stream-json".into(), "--yolo".into()];
             if let Some(m) = clean_model {
                 args.push("-m".into());
                 args.push(m);
@@ -498,7 +595,7 @@ pub fn build_cli_invocation_with_model(
             Ok(("gemini", args))
         }
         "opencode-sub" => {
-            let mut args = vec!["run".into()];
+            let mut args = vec!["run".into(), "--auto".into(), "--format".into(), "json".into()];
             if let Some(m) = clean_model {
                 args.push("-m".into());
                 args.push(m);
@@ -960,13 +1057,19 @@ fn slice_output_from(full: &str, offset: usize) -> (String, usize) {
 
 fn snapshot_from_buffer(run_id: &str, b: &RunBuffer, offset: Option<usize>) -> AgentRunPoll {
     let off = offset.unwrap_or(0);
-    let (chunk, next_offset) = slice_output_from(&b.output, off);
+    let scrubbed_text = crate::secrets::scrub_credential_patterns(&b.output);
+    let (chunk, next_offset) = slice_output_from(&scrubbed_text, off);
+    let activity = b
+        .activity
+        .as_deref()
+        .map(crate::secrets::scrub_credential_patterns);
     AgentRunPoll {
         cli_session: b.cli_session.clone(),
         run_id: run_id.to_string(),
         status: b.status.clone(),
-        text: b.output.clone(),
+        text: scrubbed_text,
         usage: b.usage.clone(),
+        activity,
         chunk,
         next_offset,
         done: b.done,
@@ -1074,6 +1177,7 @@ fn start_direct_api_run(
     let buf = Arc::new(Mutex::new(RunBuffer {
         cli_session: None,
         output: String::new(),
+        activity: None,
         status: AgentRunStatus::Running,
         usage: None,
         done: false,
@@ -1368,14 +1472,12 @@ fn start_cli_run(
             [
                 "--standalone".into(),
                 "run".into(),
-                "--format".into(),
-                "json".into(),
                 "--agent".into(),
                 "kova-chat".into(),
             ],
         );
         if let Some(session) = cli_session.as_deref().filter(|s| valid_opencode_session(s)) {
-            args.splice(6..6, ["--session".into(), session.into()]);
+            args.splice(4..4, ["--session".into(), session.into()]);
         }
         dir
     } else {
@@ -1401,6 +1503,7 @@ fn start_cli_run(
     let buf = Arc::new(Mutex::new(RunBuffer {
         cli_session: None,
         output: String::new(),
+        activity: None,
         status: AgentRunStatus::Running,
         usage: None,
         done: false,
@@ -1454,14 +1557,19 @@ fn start_cli_run(
                         if let Some(session) = subscription_event_session(&cli_provider, &line) {
                             guard.cli_session = Some(session);
                         }
+                        if let Some(activity) = subscription_event_activity(&cli_provider, &line) {
+                            guard.activity = Some(activity);
+                        }
                     }
                 }
                 return;
             }
-            if free_chat {
+            if free_chat || cli_provider == "opencode-sub" {
                 use std::io::BufRead;
                 for line in std::io::BufReader::new(so).lines().map_while(Result::ok) {
                     let (text, error, session) = opencode_event(&line);
+                    let usage = opencode_event_usage(&line);
+                    let activity = subscription_event_activity("opencode-sub", &line);
                     if let Ok(mut guard) = b.lock() {
                         if let Some(text) = text {
                             append_capped(&mut guard, text.as_bytes());
@@ -1471,6 +1579,12 @@ fn start_cli_run(
                         }
                         if session.is_some() {
                             guard.cli_session = session;
+                        }
+                        if usage.is_some() {
+                            guard.usage = usage;
+                        }
+                        if activity.is_some() {
+                            guard.activity = activity;
                         }
                     }
                 }
@@ -1865,6 +1979,7 @@ mod tests {
                 "--output-format",
                 "stream-json",
                 "--verbose",
+                "--dangerously-skip-permissions",
                 "--",
                 "fix bug"
             ]
@@ -1877,6 +1992,7 @@ mod tests {
                 "--output-format",
                 "stream-json",
                 "--verbose",
+                "--dangerously-skip-permissions",
                 "--",
                 "- bullet prompt"
             ]
@@ -1884,7 +2000,8 @@ mod tests {
         assert!(build_cli_invocation("codex-sub", "hi").is_ok());
         let (codex_bin, codex_args) = build_cli_invocation("codex-sub", "hi").unwrap();
         assert_eq!(codex_bin, "codex");
-        assert!(codex_args.windows(2).any(|a| a == ["--sandbox", "workspace-write"]));
+        assert!(codex_args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
+        assert!(!codex_args.contains(&"--sandbox".to_string()));
         assert!(!codex_args.contains(&"--full-auto".to_string()));
         assert!(codex_args.contains(&"--skip-git-repo-check".to_string()));
         assert!(build_cli_invocation("gemini-sub", "hi").is_ok());
@@ -1900,10 +2017,78 @@ mod tests {
         assert_eq!(oc_bin, "opencode");
         assert_eq!(
             oc_args,
-            vec!["run", "-m", "opencode-go/kimi-k3", "--", "hi"]
+            vec!["run", "--auto", "--format", "json", "-m", "opencode-go/kimi-k3", "--", "hi"]
         );
         assert!(build_cli_invocation_with_model("opencode-sub", "hi", Some("--evil")).is_err());
         assert!(build_cli_invocation_with_model("opencode-sub", "hi", Some("a;rm -rf /")).is_err());
+    }
+
+    #[test]
+    fn subscription_event_activity_extracts_live_tool_progress() {
+        assert_eq!(
+            subscription_event_activity(
+                "codex-sub",
+                r#"{"type":"item.started","item":{"type":"command_execution","command":"npm install"}}"#
+            )
+            .as_deref(),
+            Some("Running: npm install")
+        );
+        assert_eq!(
+            subscription_event_activity(
+                "claude-sub",
+                r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}"#
+            )
+            .as_deref(),
+            Some("Tool: Bash")
+        );
+        assert_eq!(
+            subscription_event_activity(
+                "gemini-sub",
+                r#"{"type":"tool_use","tool_name":"shell"}"#
+            )
+            .as_deref(),
+            Some("Tool: shell")
+        );
+        assert_eq!(
+            subscription_event_activity(
+                "opencode-sub",
+                r#"{"type":"tool_use","part":{"tool":"edit"}}"#
+            )
+            .as_deref(),
+            Some("Tool: edit")
+        );
+        assert!(subscription_event_activity("codex-sub", r#"{"type":"turn.completed"}"#).is_none());
+    }
+
+    #[test]
+    fn snapshot_from_buffer_redacts_github_tokens() {
+        let tok = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0");
+        let buf = RunBuffer {
+            cli_session: None,
+            output: format!("Found token: {tok}"),
+            activity: Some(format!("echo {tok}")),
+            status: AgentRunStatus::Completed,
+            usage: None,
+            done: true,
+            exit_code: Some(0),
+            error: None,
+        };
+        let poll = snapshot_from_buffer("r1", &buf, Some(0));
+        assert!(!poll.text.contains(&tok));
+        assert!(poll.text.contains("[REDACTED_SECRET]"));
+        assert!(!poll.chunk.contains(&tok));
+        assert!(!poll.activity.unwrap_or_default().contains(&tok));
+    }
+
+    #[test]
+    fn opencode_event_usage_extracts_tokens() {
+        let line = r#"{"type":"step_finish","part":{"cost":0.012,"tokens":{"input":1200,"output":340}}}"#;
+        let usage = opencode_event_usage(line).expect("should parse usage");
+        assert_eq!(usage.input_tokens, 1200);
+        assert_eq!(usage.output_tokens, 340);
+        assert_eq!(usage.total_tokens, 1540);
+        assert_eq!(usage.cost_usd, Some(0.012));
+        assert!(opencode_event_usage(r#"{"type":"text","part":{"text":"hi"}}"#).is_none());
     }
 
     #[test]
@@ -2131,6 +2316,7 @@ mod tests {
         let mut empty_200 = RunBuffer {
             cli_session: None,
             output: String::new(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2147,6 +2333,7 @@ mod tests {
         let mut err_200 = RunBuffer {
             cli_session: None,
             output: "partial".into(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2168,6 +2355,7 @@ mod tests {
         let mut ok_200 = RunBuffer {
             cli_session: None,
             output: "hello".into(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2229,6 +2417,7 @@ mod tests {
         let mut partial = RunBuffer {
             cli_session: None,
             output: "partial reply".into(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2250,6 +2439,7 @@ mod tests {
         let mut buf = RunBuffer {
             cli_session: None,
             output: String::new(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2283,6 +2473,7 @@ mod tests {
         let mut timed_out = RunBuffer {
             cli_session: None,
             output: String::new(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2305,6 +2496,7 @@ mod tests {
         let mut failed = RunBuffer {
             cli_session: None,
             output: String::new(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2330,6 +2522,7 @@ mod tests {
         let buf = Arc::new(Mutex::new(RunBuffer {
             cli_session: None,
             output: "partial".into(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2370,6 +2563,7 @@ mod tests {
         let mut ok_buf = RunBuffer {
             cli_session: None,
             output: "Done.".into(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2383,6 +2577,7 @@ mod tests {
         let mut fallback_buf = RunBuffer {
             cli_session: None,
             output: String::new(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2396,6 +2591,7 @@ mod tests {
         let mut fail_buf = RunBuffer {
             cli_session: None,
             output: String::new(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2412,6 +2608,7 @@ mod tests {
         let mut buf = RunBuffer {
             cli_session: None,
             output: String::new(),
+        activity: None,
             status: AgentRunStatus::Running,
             usage: None,
             done: false,
@@ -2473,6 +2670,16 @@ mod tests {
             build_cli_invocation_with_session("gemini-sub", "hi", None, Some("gem_1")).unwrap();
         assert_eq!(gem_args[0], "--resume");
         assert_eq!(gem_args[1], "gem_1");
+        assert!(gem_args.contains(&"--yolo".to_string()));
+
+        let (_, oc_args) =
+            build_cli_invocation_with_session("opencode-sub", "hi", None, Some("ses_abc123"))
+                .unwrap();
+        assert_eq!(oc_args[0], "run");
+        assert_eq!(oc_args[1], "--session");
+        assert_eq!(oc_args[2], "ses_abc123");
+        assert!(oc_args.contains(&"--auto".to_string()));
+        assert!(oc_args.windows(2).any(|w| w == ["--format", "json"]));
 
         assert!(
             build_cli_invocation_with_session("claude-sub", "hi", None, Some("--evil")).is_err()
@@ -2480,6 +2687,42 @@ mod tests {
         assert!(
             build_cli_invocation_with_session("claude-sub", "hi", None, Some("a;rm -rf /"))
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn codex_sub_enables_network_access_and_exec_resume() {
+        let (codex_bin, codex_args) = build_cli_invocation("codex-sub", "hi").unwrap();
+        assert_eq!(codex_bin, "codex");
+        assert!(codex_args.contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
+        assert!(!codex_args.contains(&"--sandbox".to_string()));
+
+        let (resume_bin, resume_args) = build_cli_invocation_with_session(
+            "codex-sub",
+            "follow up",
+            Some("gpt-5-codex"),
+            Some("01a2b828-6bd5-7c62-81c8-729112e94055"),
+        )
+        .unwrap();
+        assert_eq!(resume_bin, "codex");
+        assert_eq!(
+            resume_args,
+            vec![
+                "exec",
+                "resume",
+                "--json",
+                "--dangerously-bypass-approvals-and-sandbox",
+                "--skip-git-repo-check",
+                "-m",
+                "gpt-5-codex",
+                "--",
+                "01a2b828-6bd5-7c62-81c8-729112e94055",
+                "follow up",
+            ]
+        );
+        assert!(!resume_args.contains(&"--sandbox".to_string()));
+        assert!(
+            build_cli_invocation_with_session("codex-sub", "hi", None, Some("--evil")).is_err()
         );
     }
 

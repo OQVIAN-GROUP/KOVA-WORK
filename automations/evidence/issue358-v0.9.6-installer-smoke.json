@@ -1,0 +1,287 @@
+{
+  "issue": 358,
+  "title": "[QA] Record v0.9.6 Linux AppImage & Windows installer launch smoke matrix in docs/QA-MATRIX.md",
+  "runDate": "2026-12-28",
+  "host": {
+    "windows": "Windows 11 Home 10.0.26300 x64 (non-elevated user session)",
+    "linuxHost": "none on the QA box: WSL not installed, no Docker, no Linux runner; GitHub token has no workflow scope to add an ubuntu job"
+  },
+  "release": {
+    "tag": "v0.9.6",
+    "tagCommit": "2f7ed4626e3956ac4185e5abd1516716f463e7cc",
+    "publishedAt": "2026-12-27T14:50:43Z",
+    "versionFilesAtTag": {
+      "src-tauri/tauri.conf.json": "0.9.6",
+      "src-tauri/Cargo.toml": "0.9.6",
+      "package.json": "0.9.6"
+    },
+    "assets": [
+      {
+        "name": "KOVA.AGENT_0.9.6_x64-setup.exe",
+        "size": 6419317,
+        "sha256": "CC2726607B9080F050B386482B6FE7EA8807056562A368AA3F25D956DED0F5A4",
+        "releaseDigest": "sha256:cc2726607b9080f050b386482b6fe7ea8807056562a368aa3f25d956ded0f5a4",
+        "releaseDigestMatches": true,
+        "authenticode": "NotSigned",
+        "fileVersion": "0.9.6",
+        "productVersion": "0.9.6",
+        "fileDescription": "KOVA AGENT",
+        "downloaded": true
+      },
+      {
+        "name": "KOVA.AGENT_0.9.6_amd64.AppImage",
+        "size": 87120376,
+        "sha256": "A11F069742C1A7915BFCB49E7BD798AC453A0B020A48B383580AEC5E116A6E9F",
+        "releaseDigest": "sha256:a11f069742c1a7915bfcb49e7bd798ac453a0b020a48b383580aec5e116a6e9f",
+        "releaseDigestMatches": true,
+        "downloaded": true
+      }
+    ]
+  },
+  "windows": {
+    "nsisInstall": {
+      "args": "/S",
+      "exitCode": 0,
+      "installDir": "%LOCALAPPDATA%\\KOVA AGENT",
+      "files": [
+        {
+          "name": "kova-agent.exe",
+          "bytes": 21847552,
+          "fileVersion": "0.9.6"
+        },
+        {
+          "name": "ox-ctx.exe",
+          "bytes": 1291264,
+          "fileVersion": "0.9.6"
+        },
+        {
+          "name": "uninstall.exe",
+          "bytes": 81020,
+          "fileVersion": "0.9.6"
+        }
+      ],
+      "peSubsystem": 2,
+      "peSubsystemLabel": "GUI (not console)",
+      "registry": {
+        "displayName": "KOVA AGENT",
+        "displayVersion": "0.9.6",
+        "publisher": "oqvian",
+        "installLocation": "C:\\Users\\User\\AppData\\Local\\KOVA AGENT"
+      },
+      "startMenuShortcut": "%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\KOVA AGENT.lnk",
+      "desktopShortcut": "%USERPROFILE%\\OneDrive\\Desktop\\KOVA AGENT.lnk",
+      "result": "PASS"
+    },
+    "freshFirstRun": {
+      "appDataBackedUpClearedBeforeLaunch": true,
+      "launchedExe": "%LOCALAPPDATA%\\KOVA AGENT\\kova-agent.exe",
+      "windowClass": "Tauri Window",
+      "windowTitle": "KOVA WORK",
+      "coldWindowSeenSeconds": 0.36,
+      "url": "http://tauri.localhost/",
+      "cdpTargets": [
+        "page|http://tauri.localhost/|KOVA WORK"
+      ],
+      "tauriPresent": true,
+      "appInfo": {
+        "name": "KOVA AGENT",
+        "version": "0.9.6",
+        "runtime": "rust-tauri-v2",
+        "os": "windows",
+        "arch": "x86_64"
+      },
+      "freshDataFilesCreated": [
+        "agent_engine.sqlite",
+        "agent_engine.sqlite-shm",
+        "agent_engine.sqlite-wal",
+        "comms.db",
+        "comms.db-shm",
+        "comms.db-wal",
+        "jobs.db",
+        "jobs.db-shm",
+        "jobs.db-wal",
+        "relay.db",
+        "relay.db-shm",
+        "relay.db-wal",
+        ".vault.key",
+        "kova-agent.db",
+        "kova-agent.db-shm",
+        "kova-agent.db-wal",
+        "secrets.vault.json",
+        "trusted-repos.json",
+        "EBWebView\\CrashpadMetrics-active.pma",
+        "EBWebView\\Last Version",
+        "EBWebView\\Local State",
+        "EBWebView\\Variations",
+        "EBWebView\\VariationsRuntimeSeedV2",
+        "EBWebView\\VariationsSafeSeedV2",
+        "EBWebView\\VariationsSeedV2",
+        "EBWebView\\BrowserMetrics\\BrowserMetrics-6B328C0B-26A0.pma",
+        "EBWebView\\component_crx_cache\\metadata.json",
+        "EBWebView\\Crashpad\\metadata",
+        "EBWebView\\Crashpad\\settings.dat",
+        "EBWebView\\Crashpad\\throttle_store.dat"
+      ],
+      "consoleFlashWindows": [],
+      "baselineConsoleWindowCount": 0,
+      "crashEvents": 0,
+      "screenshot": "automations/evidence/issue358-windows-launch.png",
+      "result": "PASS"
+    },
+    "vault": {
+      "secretName": "qa_v0_9_6_smoke (test secret, deleted afterwards)",
+      "setOk": true,
+      "listOk": true,
+      "listShowsNameStorage": "[{\"name\":\"qa_v0_9_6_smoke\",\"present\":true,\"updatedAt\":1798474772732,\"storage\":\"file-vault\"}]",
+      "listLeaksValue": false,
+      "deleteOk": true,
+      "absentAfterDelete": true,
+      "result": "PASS"
+    },
+    "codingRun": {
+      "provider": "loopback OpenAI-compatible mock (qa358-mock, http://127.0.0.1:48058/v1); no cloud credentials exist on this clean host, so the packaged app's real engine loop was driven by a local mock",
+      "prompt": "Create a file named smoke-hello.txt in the workspace containing the greeting 'Hello from KOVA v0.9.6 coding smoke'.",
+      "permissionMode": "bypass",
+      "trustedRepoAddOk": true,
+      "customProviderUpsertOk": true,
+      "keySetOk": true,
+      "startOk": true,
+      "runId": "erun-1",
+      "elapsedMs": 189,
+      "sawPendingApproval": false,
+      "snapshot": {
+        "status": "completed",
+        "done": true,
+        "turns": 2,
+        "error": null,
+        "text": "Created `smoke-hello.txt` in the workspace with the requested greeting.",
+        "toolCalls": [
+          {
+            "name": "write_file",
+            "ok": true,
+            "summary": "smoke-hello.txt",
+            "outputPreview": "Wrote 36 bytes (1 lines) to smoke-hello.txt",
+            "change": {
+              "path": "smoke-hello.txt",
+              "added": 1,
+              "removed": 0,
+              "diff": "+Hello from KOVA v0.9.6 coding smoke"
+            }
+          }
+        ],
+        "usage": {
+          "inputTokens": 300,
+          "outputTokens": 38,
+          "totalTokens": 338,
+          "cacheReadTokens": 0,
+          "cacheCreationTokens": 0
+        },
+        "sessionId": "esess-1798474772875-1"
+      },
+      "fileWritten": true,
+      "fileContent": "Hello from KOVA v0.9.6 coding smoke\n",
+      "mockRequests": [
+        {
+          "at": "2026-12-28T16:19:32.893Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "mock-coder",
+          "stream": true,
+          "hasAuthorization": true,
+          "messageRoles": [
+            "system",
+            "user"
+          ],
+          "toolDefinitionCount": 5,
+          "toolResultCount": 0,
+          "lastToolResultPreview": null
+        },
+        {
+          "at": "2026-12-28T16:19:32.920Z",
+          "method": "POST",
+          "path": "/v1/chat/completions",
+          "model": "mock-coder",
+          "stream": true,
+          "hasAuthorization": true,
+          "messageRoles": [
+            "system",
+            "user",
+            "assistant",
+            "tool"
+          ],
+          "toolDefinitionCount": 5,
+          "toolResultCount": 1,
+          "lastToolResultPreview": "Wrote 36 bytes (1 lines) to smoke-hello.txt"
+        }
+      ],
+      "cleanup": {
+        "removeCustomOk": true,
+        "deleteSecretOk": true,
+        "removeTrustedRepoOk": true,
+        "vaultAfter": []
+      },
+      "result": "PASS (mock-driven coding loop: write_file tool executed and verified on disk; live cloud model turn BLOCKED - no provider credentials on this host)"
+    },
+    "missingCredentialErrorPath": {
+      "provider": "openrouter-api",
+      "model": "openrouter/auto",
+      "vaultBefore": [],
+      "trustedRepoAddOk": true,
+      "startOk": false,
+      "startError": "Missing Vault API key 'openrouter_api_key' for 'openrouter-api'. Add it in Settings → Secret vault or switch models.",
+      "cleanupRemoveTrustedOk": true,
+      "result": "PASS (actionable rejection, no crash)"
+    },
+    "shutdown": {
+      "method": "WM_CLOSE to Tauri Window then process exit",
+      "exitedOnWmClose": true,
+      "secondsToExitAfterClose": 0.31,
+      "exitCode": 0,
+      "orphanedKovaWebView2Processes": 0,
+      "crashEvents": 0,
+      "result": "PASS"
+    },
+    "uninstall": {
+      "args": "/S",
+      "exitCode": 0,
+      "installDirRemoved": true,
+      "startMenuShortcutRemoved": true,
+      "desktopShortcutRemoved": true,
+      "registryEntriesRemaining": 0,
+      "appDataPreserved": true,
+      "note": "Fresh-run test data dirs were then removed and the pre-existing app data backup was restored to %LOCALAPPDATA%\\kova-agent, %LOCALAPPDATA%\\com.oqvian.kova-agent and %APPDATA%\\kova-agent."
+    }
+  },
+  "linuxAppImage": {
+    "download": {
+      "url": "https://github.com/OQVIAN-GROUP/KOVA-WORK/releases/download/v0.9.6/KOVA.AGENT_0.9.6_amd64.AppImage",
+      "size": 87120376,
+      "expectedSize": 87120376,
+      "sha256": "A11F069742C1A7915BFCB49E7BD798AC453A0B020A48B383580AEC5E116A6E9F",
+      "matchesReleaseDigest": true
+    },
+    "staticInspection": {
+      "elf": "ELF64 little-endian, e_machine 62 (x86-64), type 3 (ET_DYN)",
+      "appImageType": 2,
+      "appImageMagicAtOffset8": "AI\\x02",
+      "embeddedSquashfs": {
+        "offset": 944632,
+        "version": "4.0",
+        "compressionId": 6,
+        "compression": "zstd",
+        "blockSize": 131072,
+        "inodes": 531,
+        "fragments": 53,
+        "bytesUsed": 86174699,
+        "endOffset": 87119331
+      }
+    },
+    "liveInstallLaunchCodingRun": "BLOCKED",
+    "blockedReason": "No Linux host on this Windows-only QA box: WSL is not installed, Docker is unavailable, and the GitHub token has no workflow scope to add/run a Linux CI job. The AppImage can only be verified statically here; live fresh-install, launch and coding-run rows remain NOT RUN/BLOCKED and are not marked PASS.",
+    "remaining": "Run the v0.9.6 AppImage on a Linux desktop host (or Linux runner): verify fresh launch, window, a coding run, and clean exit, then update the Linux column in docs/QA-MATRIX.md."
+  },
+  "screenshots": [
+    "automations/evidence/issue358-windows-launch.png"
+  ],
+  "result": "Windows .exe: PASS (install, clean launch, vault, mock-driven coding run, missing-credential error path, shutdown, uninstall). Linux .AppImage: BLOCKED (no Linux host; static download/checksum/format verification only)."
+}

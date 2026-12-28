@@ -12,9 +12,9 @@ static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 const MAX_RELAY_SENDER_LEN: usize = 64;
 const MAX_WORKSPACE_ID_LEN: usize = 64;
-const MAX_TURNS_LIMIT: u32 = 500;
-const MAX_MINUTES_LIMIT: u32 = 1440;
-const MAX_COST_USD_LIMIT: f64 = 1000.0;
+const MAX_TURNS_LIMIT: u32 = 10_000;
+const MAX_MINUTES_LIMIT: u32 = 10_080;
+const MAX_COST_USD_LIMIT: f64 = 100_000.0;
 
 const FORBIDDEN_SECRET_KEY_SUBSTRINGS: &[&str] = &[
     "apikey",
@@ -907,8 +907,8 @@ mod tests {
         let path = temp_config_path("invalid");
         assert!(update_settings_at(&path, &json!({ "theme": "neon" })).is_err());
         assert!(update_settings_at(&path, &json!({ "harness": { "maxTurns": 0 } })).is_err());
-        assert!(update_settings_at(&path, &json!({ "harness": { "maxTurns": 501 } })).is_err());
-        assert!(update_settings_at(&path, &json!({ "harness": { "maxCostUsd": 9999 } })).is_err());
+        assert!(update_settings_at(&path, &json!({ "harness": { "maxTurns": MAX_TURNS_LIMIT + 1 } })).is_err());
+        assert!(update_settings_at(&path, &json!({ "harness": { "maxCostUsd": MAX_COST_USD_LIMIT + 1.0 } })).is_err());
         assert!(update_settings_at(&path, &json!({ "defaultWorkspaceId": "../escape" })).is_err());
         assert!(update_settings_at(&path, &json!({ "unknownField": true })).is_err());
         assert!(update_settings_at(&path, &json!({ "harness": { "bogus": 1 } })).is_err());
