@@ -17,7 +17,7 @@
 //!   or CLI argv, and scrubbed from error strings before returning to UI.
 
 use crate::extensions::build_session_extensions_context;
-use crate::governor::{harness_budget_check, open_breaker_ids, record_breaker_internal};
+use crate::governor::{harness_budget_check, record_breaker_internal};
 use crate::harness::{read_trusted_repos, resolve_trusted_repo_with_list, HarnessLock};
 use crate::providers::{
     default_providers, is_kilo_auto_free, is_opencode_inference, lookup_provider_base_url,
@@ -1119,18 +1119,6 @@ fn start_direct_api_run(
         .ok_or_else(|| format!("Unknown route: {route_id}"))?;
     if !route.enabled {
         return Err(format!("Route '{}' is disabled", route.id));
-    }
-
-    // Governor circuit-breaker guard.
-    let open = open_breaker_ids();
-    if open
-        .iter()
-        .any(|id| id == &route.id || id == &route.provider)
-    {
-        return Err(format!(
-            "Circuit breaker is open for '{}'; reset it in Governor before retrying.",
-            route.provider
-        ));
     }
 
     // Governor budget guard (conservative estimate matching requested effort).

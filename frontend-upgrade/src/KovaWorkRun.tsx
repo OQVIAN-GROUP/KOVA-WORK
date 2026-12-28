@@ -2103,7 +2103,6 @@ function KovaWorkRun({
                             label={turn.toolCalls && turn.toolCalls.length > 0
                               ? turn.toolCalls[turn.toolCalls.length - 1].name
                               : (turn.bin || undefined)}
-                            onStop={() => void cancelRun()}
                           />
                         )}
                         {parsed.body && (
@@ -2145,7 +2144,6 @@ function KovaWorkRun({
                             label={turn.toolCalls && turn.toolCalls.length > 0
                               ? turn.toolCalls[turn.toolCalls.length - 1].name
                               : undefined}
-                            onStop={() => void cancelRun()}
                           />
                         )}
                         {(() => {

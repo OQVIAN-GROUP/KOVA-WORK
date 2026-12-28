@@ -9885,14 +9885,7 @@ pub(crate) fn start_engine_run_inner(
     }
     let saved_limit = (budget.remaining_turns as usize).min(HARD_MAX_TURNS);
     let turns = max_turns.map_or(saved_limit, |requested| requested.clamp(1, saved_limit));
-    let held_half_open_probe = match try_acquire_breaker_slot(&provider, Some(120_000)) {
-        Ok(is_probe) => is_probe,
-        Err(secs) => {
-            return Err(format!(
-                "Circuit breaker is open for '{provider}' ({secs}s cooldown remaining). Reset breaker or switch models."
-            ));
-        }
-    };
+    let held_half_open_probe = try_acquire_breaker_slot(&provider, Some(0)).unwrap_or(false);
     struct ProbeReleaseGuard {
         provider: String,
         active: bool,

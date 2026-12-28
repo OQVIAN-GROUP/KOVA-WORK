@@ -144,13 +144,13 @@ export default function KovaStatusPanel({
   const open = popover === 'context';
   const mcpOpen = popover === 'mcp';
   const [sectionsOpen, setSectionsOpen] = useState({
-    session: true,
     context: true,
-    extensions: true,
-    progress: true,
-    runtime: true,
-    memories: false,
     folder: true,
+    session: false,
+    extensions: false,
+    progress: false,
+    memories: false,
+    runtime: false,
   });
   const [cache, setCache] = useState<CacheStats | null>(null);
   const [relay, setRelay] = useState<RelayStatus | null>(null);
@@ -839,8 +839,17 @@ export default function KovaStatusPanel({
           </div>
 
           <div className="ksp-group">
-            <button type="button" className="ksp-group-head" disabled={!available || !trustedRoot}
-              onClick={() => setToolsOpen(true)}>Repository tools</button>
+            <button
+              type="button"
+              className="ksp-group-head"
+              disabled={!available || !trustedRoot}
+              onClick={() => setToolsOpen(true)}
+            >
+              <Icon name="code" size={12} strokeWidth={1.7} />
+              <span>Repository tools</span>
+              <span className="ksp-group-meta">{trustedRoot ? pathBasename(trustedRoot) : '—'}</span>
+              <Icon name="chevron-down" size={10} strokeWidth={2} className="ksp-chevron-static" />
+            </button>
           </div>
           {toolsOpen && <AgentCodeTools repoCwd={trustedRoot} workspaceId={workspaceId}
             provider={engineProvider} model={engineModel} onClose={() => setToolsOpen(false)} />}
@@ -873,16 +882,18 @@ export default function KovaStatusPanel({
             )}
           </div>
 
-          {onOpenMemory && (
-            <button type="button" className="ksp-toggle-side" onClick={() => { setPopover('none'); onOpenMemory(); }}>
-              <span>Memory browser</span>
-              <Icon name="database" size={11} strokeWidth={1.7} />
+          <div className="ksp-footer-actions">
+            {onOpenMemory && (
+              <button type="button" className="ksp-toggle-side" onClick={() => { setPopover('none'); onOpenMemory(); }}>
+                <span>Memory browser</span>
+                <Icon name="database" size={12} strokeWidth={1.7} />
+              </button>
+            )}
+            <button type="button" className="ksp-toggle-side" onClick={onToggleWorkbench}>
+              <span>{workbenchOpen ? 'Hide right panel' : 'Open right panel'}</span>
+              <PanelRightIcon size={12} filled={workbenchOpen} />
             </button>
-          )}
-          <button type="button" className="ksp-toggle-side" onClick={onToggleWorkbench}>
-            <span>{workbenchOpen ? 'Hide right panel' : 'Open right panel'}</span>
-            <PanelRightIcon size={12} filled={workbenchOpen} />
-          </button>
+          </div>
         </div>
         </aside>
       )}

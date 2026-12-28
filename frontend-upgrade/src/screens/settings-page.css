@@ -558,9 +558,10 @@
 .sp-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
-  gap: var(--space-4);
+  gap: 16px;
   align-items: center;
-  padding: var(--space-3) var(--space-4);
+  min-height: 48px;
+  padding: 12px 16px;
   border-bottom: 1px solid var(--sp-hairline);
 }
 
@@ -577,16 +578,17 @@
 
 .sp-row-title {
   margin: 0;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
+  line-height: 1.35;
   color: var(--sp-ink);
 }
 
 .sp-row-desc {
   margin: 0;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--sp-ink-muted);
-  line-height: 1.4;
+  line-height: 1.45;
 }
 
 .sp-provenance {

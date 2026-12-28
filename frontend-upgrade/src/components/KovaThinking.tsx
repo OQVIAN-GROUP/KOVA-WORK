@@ -8,13 +8,11 @@ export function KovaThinking({
   label,
   activity,
   compact = false,
-  onStop,
 }: {
   startedAt?: number;
   label?: string;
   activity?: string;
   compact?: boolean;
-  onStop?: () => void;
 }) {
   const [verbTick, setVerbTick] = useState(0);
   const [elapsedSec, setElapsedSec] = useState(0);
@@ -39,7 +37,6 @@ export function KovaThinking({
   if (activity) return (
     <div className="kova-thinking kova-thinking-activity" role="status">
       <span>{activity}</span>
-      {onStop && <button type="button" className="kova-thinking-stop" onClick={onStop}>Stop</button>}
     </div>
   );
 
@@ -57,11 +54,6 @@ export function KovaThinking({
       <span key={verb} className="kova-thinking-verb">{verb}</span>
       {label ? <span className="kova-thinking-meta">· {label}</span> : null}
       <span className="kova-thinking-time">{elapsedSec}s</span>
-      {onStop && (
-        <button type="button" className="kova-thinking-stop" onClick={onStop}>
-          Stop
-        </button>
-      )}
     </div>
   );
 }
