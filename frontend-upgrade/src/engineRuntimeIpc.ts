@@ -151,6 +151,16 @@ export interface RepoGitSummary {
   clean: boolean;
 }
 
+export interface WorktreeHealth {
+  branch: string;
+  ahead: number;
+  behind: number;
+  staged: number;
+  modified: number;
+  untracked: number;
+  clean: boolean;
+}
+
 export interface WorktreeSubagentHandle {
   runId: string;
   sessionId: string;
@@ -313,6 +323,12 @@ export function getRepoOverview(repoCwd: string): Promise<RepoOverviewSummary> {
 
 export function getRepoGitSummary(repoCwd: string): Promise<RepoGitSummary> {
   return invoke<RepoGitSummary>('engine_repo_git_summary', { repoCwd });
+}
+
+export function getWorktreeHealth(repoCwd?: string): Promise<WorktreeHealth> {
+  return invoke<WorktreeHealth>('harness_worktree_health', {
+    repoCwd: repoCwd?.trim() || null,
+  });
 }
 
 export function queryCodeSymbols(
