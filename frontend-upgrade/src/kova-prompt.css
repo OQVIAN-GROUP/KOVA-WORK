@@ -846,6 +846,31 @@
   font-weight: 600;
 }
 
+/* Todo checklist card */
+.kova-todo-card {
+  margin: 8px 0;
+}
+.kova-todo-card .kova-steps-toggle {
+  width: 100%;
+}
+.kova-todo-list {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--soft);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin-top: 4px;
+}
+.kova-todo-list .kova-todo-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 2px 0;
+}
 /* Inline edit user prompt */
 .kova-inline-edit {
   width: min(100%, 620px);
