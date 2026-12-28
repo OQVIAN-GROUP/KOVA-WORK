@@ -35,6 +35,7 @@ type RunPoll = {
   exitCode: number | null;
   error: string | null;
   cliSession?: string | null;
+  activity?: string | null;
 };
 
 type PermissionMode = 'plan' | 'manual' | 'ask' | 'accept_edits' | 'bypass';
@@ -117,6 +118,7 @@ type MessageTurn = {
   startedAt?: number;
   durationMs?: number;
   tokensPerSec?: number;
+  activity?: string;
   status: 'running' | 'done' | 'limited' | 'error';
 };
 
@@ -494,7 +496,7 @@ export default function KovaWorkRun({
     if (pendingTurn) {
       setTurns(prev => prev.map(t => (
         t.id === pendingTurn && t.status === 'running'
-          ? { ...t, status: 'error', error: t.error || 'Cancelled' }
+          ? { ...t, status: 'error', error: t.error || 'Cancelled', activity: undefined }
           : t
       )));
     }
@@ -660,7 +662,7 @@ export default function KovaWorkRun({
         startingTurnIdRef.current = null;
         setStartingTurnId(null);
         setTurns(previous => previous.map(turn => turn.id === id
-          ? { ...turn, status: 'error', error: 'Cancelled' }
+          ? { ...turn, status: 'error', error: 'Cancelled', activity: undefined }
           : turn));
       }
     }
@@ -826,11 +828,11 @@ export default function KovaWorkRun({
     const { mode, cliProvider, cliModel } = resolveRunTarget(prompt, runMode, providerId, engineProviderId, engineModel);
     const id = `turn-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
 
-    const markPrevSuperseded = (prev: MessageTurn[]) => (
-      prevTurnId
-        ? prev.map(t => (t.id === prevTurnId && t.status === 'running' ? { ...t, status: 'error' as const, error: t.error || 'Cancelled' } : t))
-        : prev
-    );
+  const markPrevSuperseded = (prev: MessageTurn[]) => (
+    prevTurnId
+      ? prev.map(t => (t.id === prevTurnId && t.status === 'running' ? { ...t, status: 'error' as const, error: t.error || 'Cancelled', activity: undefined } : t))
+      : prev
+  );
 
     if (mode === 'engine') {
       const model = engineModel.trim() || selectedEngineProvider?.modelHint || '';
@@ -1166,6 +1168,10 @@ export default function KovaWorkRun({
         if (res.cliSession) {
           setTurns(prev => prev.map(t => t.id === turnId && t.sessionId !== res.cliSession ? { ...t, sessionId: res.cliSession! } : t));
         }
+        const nextActivity = typeof res.activity === 'string' && res.activity.trim().length > 0 ? res.activity : null;
+        if (nextActivity) {
+          setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, activity: nextActivity } : t)));
+        }
         if (res.done) {
           const nextError = res.error
             ? res.error
@@ -1174,7 +1180,7 @@ export default function KovaWorkRun({
               : '';
           setTurns(prev => prev.map(t => (
             t.id === turnId
-              ? { ...t, status: nextError ? 'error' : 'done', error: nextError, durationMs: t.startedAt ? Math.max(1, Date.now() - t.startedAt) : undefined }
+              ? { ...t, status: nextError ? 'error' : 'done', error: nextError, durationMs: t.startedAt ? Math.max(1, Date.now() - t.startedAt) : undefined, activity: undefined }
               : t
           )));
           activeRunRef.current = null;
@@ -1184,7 +1190,7 @@ export default function KovaWorkRun({
         timer = window.setTimeout(poll, POLL_INTERVAL_MS);
       }, reason => {
         if (!isCurrent()) return;
-        setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, status: 'error', error: String(reason) } : t)));
+        setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, status: 'error', error: String(reason), activity: undefined } : t)));
         activeRunRef.current = null;
         setActiveRun(null);
       });
@@ -1925,6 +1931,9 @@ export default function KovaWorkRun({
                           <KovaThinking
                             startedAt={turn.startedAt}
                             activity={(() => {
+                              if (typeof turn.activity === 'string' && turn.activity.trim().length > 0) {
+                                return turn.activity;
+                              }
                               const current = turn.toolCalls?.find(tc => tc.running);
                               const query = current?.name === 'run_command' ? searchActivity(current.summary) : null;
                               if (query) return `Searching ${query}`;
