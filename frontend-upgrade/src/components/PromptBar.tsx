@@ -819,6 +819,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return;
+
+    // --- Open menus / pills navigation takes precedence when list is open ---
     if (open && list.length) {
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
@@ -836,22 +838,75 @@ const PromptBar: React.FC<PromptBarProps> = ({
         return;
       }
     }
-    if (e.key === 'ArrowUp' && !open && !(value ?? '').trim() && onRecallLastPrompt) {
+
+    // --- Ctrl/Cmd+Enter force-sends from anywhere in the prompt box ---
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === 'Enter') {
       e.preventDefault();
-      onRecallLastPrompt();
+      send();
       return;
     }
+
+    // --- Shift+Enter inserts a newline (textarea default; do not preventDefault) ---
+    if (e.key === 'Enter' && e.shiftKey) return;
+
+    // --- Enter sends (when not Shift+Enter) ---
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      send();
+      return;
+    }
+
+    // --- Multi-item prompt history / single-item recall (empty prompt) ---
+    if (!open && !(value ?? '').trim()) {
+      if (e.key === 'ArrowUp' && onRecallLastPrompt) {
+        e.preventDefault();
+        onRecallLastPrompt();
+        return;
+      }
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        return;
+      }
+    }
+
+    // --- Backspace on empty prompt (or at index 0) removes last attached file/context chip ---
+    if (e.key === 'Backspace') {
+      const input = inputRef.current;
+      if (input && (!draft?.trim() || input.selectionStart === 0)) {
+        if (attachments.length > 0) {
+          e.preventDefault();
+          setAttachments(prev => prev.slice(0, -1));
+        }
+      }
+    }
+
+    // --- Tab inserts 2 spaces when inside a fenced code block and menus are closed ---
+    if (e.key === 'Tab' && !e.shiftKey && !open) {
+      const codeBlockCount = (draft?.slice(0, inputRef.current?.selectionStart ?? 0)?.match(/```/g) ?? []).length;
+      if (codeBlockCount % 2 === 1) {
+        e.preventDefault();
+        const start = inputRef.current?.selectionStart ?? 0;
+        const end = inputRef.current?.selectionEnd ?? start;
+        const before = draft?.slice(0, start) ?? '';
+        const after = draft?.slice(end) ?? '';
+        setDraft(`${before}  ${after}`);
+        requestAnimationFrame(() => inputRef.current?.setSelectionRange(start + 2, start + 2));
+        return;
+      }
+    }
+
+    // --- Escape closes open popovers first, then stops active generation ---
     if (e.key === 'Escape') {
       if (open) {
         e.preventDefault();
         setDismissed(true);
         closeMenus();
+      } else if (busy && latest.current.onStop) {
+        // Nothing open: stop active generation
+        e.preventDefault();
+        latest.current.onStop();
       }
       return;
-    }
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      send();
     }
   };
 
