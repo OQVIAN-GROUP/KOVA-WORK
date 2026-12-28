@@ -66,7 +66,7 @@ export default function SettingsProvidersPanel() {
     }
   }, [available]);
 
-  async function loadLocalDiscovery() {
+  const loadLocalDiscovery = useCallback(async () => {
     if (!available) {
       setLocalDiscoveryLoading(false);
       setLocalModels([]);
@@ -81,15 +81,14 @@ export default function SettingsProvidersPanel() {
     } finally {
       setLocalDiscoveryLoading(false);
     }
-  }
+  }, [available]);
 
   useEffect(() => {
-    if (available) {
-      void loadProviders();
-      void loadLocalDiscovery();
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [available, loadProviders]);
+    if (!available) return;
+    void loadProviders();
+    void loadLocalDiscovery();
+  }, [available, loadProviders, loadLocalDiscovery]);
+
   useEffect(() => {
     void fetchProviderCapabilities().then(setCapabilities);
   }, []);
@@ -544,20 +543,20 @@ export default function SettingsProvidersPanel() {
             <>
               <div className="sp-inline-pad">
                 <div className="sp-cap-row">
-                  <span className="sp-cap-chip">Local discovery</span>
+                  <span className="sp-discovery-chip">Local discovery</span>
                   {localDiscoveryLoading ? (
-                    <span className="sp-cap-chip">Scanning…</span>
+                    <span className="sp-discovery-chip">Scanning…</span>
                   ) : localModels.length > 0 ? (
                     <>
-                      <span className="sp-cap-chip">{localModels.length} found</span>
+                      <span className="sp-discovery-chip">{localModels.length} found</span>
                       {localModels.map((m) => (
-                        <span className="sp-cap-chip" key={m.providerId + '::' + m.id}>
+                        <span className="sp-discovery-chip" key={m.providerId + '::' + m.id}>
                           {m.label}
                         </span>
                       ))}
                     </>
                   ) : (
-                    <span className="sp-cap-chip">Offline</span>
+                    <span className="sp-discovery-chip">Offline</span>
                   )}
                   <button
                     type="button"

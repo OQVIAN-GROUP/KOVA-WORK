@@ -1244,6 +1244,33 @@
   padding: var(--space-4) var(--space-5);
 }
 
+.sp-cap-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.sp-discovery-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--sp-hairline);
+  border-radius: var(--radius-pill);
+  background: var(--sp-recessed-bg);
+  color: var(--sp-ink-muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.sp-caption {
+  margin: var(--space-2) 0 0;
+  font-size: 11px;
+  color: var(--sp-ink-muted);
+}
+
 .sp-shell :is(button, input, select, a, summary):focus-visible {
   outline: 2px solid var(--sp-accent-fill);
   outline-offset: 2px;
