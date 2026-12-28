@@ -39,6 +39,7 @@ export type WorkIconName =
   | 'branch'
   | 'folder'
   | 'flag'
+  | 'download'
   | 'trash';
 
 type IconProps = {
@@ -330,6 +331,12 @@ export function Icon({ name, size = 20, strokeWidth = 1.8, className, style }: I
       return (
         <svg {...common}>
           <path d="M5.4 21V3.6M5.4 4.4h12.9l-2.8 4.4 2.8 4.4H5.4" />
+        </svg>
+      );
+    case 'download':
+      return (
+        <svg {...common}>
+          <path d="M12 3.8v11.4M7.6 11l4.4 4.4 4.4-4.4M4.5 19.8h15" />
         </svg>
       );
     case 'trash':

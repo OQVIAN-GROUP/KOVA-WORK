@@ -398,6 +398,114 @@
   color: var(--success);
 }
 
+.sp-banner--update {
+  align-items: flex-start;
+  border-color: color-mix(in srgb, var(--sp-accent-fill) 40%, var(--sp-hairline));
+  background: color-mix(in srgb, var(--sp-accent-fill) 9%, var(--sp-card-header-bg));
+  color: var(--sp-ink);
+}
+
+.sp-update-banner-copy {
+  display: flex;
+  flex: 1 1 260px;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sp-update-banner-copy strong {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--sp-ink);
+}
+
+.sp-update-banner-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.sp-update-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+}
+
+.sp-update-status {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.sp-update-status strong {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sp-ink);
+}
+
+.sp-update-status p {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--sp-ink-muted);
+}
+
+.sp-update-status--available strong {
+  color: var(--sp-accent-fill);
+}
+
+.sp-update-status--success strong {
+  color: var(--success);
+}
+
+.sp-update-status--warning strong {
+  color: var(--warning);
+}
+
+.sp-update-meta {
+  font-size: 10.5px;
+  color: var(--sp-ink-muted);
+}
+
+.sp-update-notes {
+  max-height: 180px;
+  margin: 0;
+  overflow: auto;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--sp-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--sp-recessed-bg);
+  color: var(--sp-ink-secondary);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.sp-update-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.sp-update-restart {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--success);
+}
+
+.sp-update-error {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--danger);
+}
+
 .sp-main {
   min-width: 0;
   display: flex;
