@@ -1,10 +1,12 @@
 import CheckpointRestoreDialog from './CheckpointRestoreDialog';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, formatConversationMarkdown, formatToolDuration, parseDiffLines, resolveRunTarget, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
 import { runPollDelay } from './agentRun';
+import { DEFAULT_TURN_GAP, THREAD_VIRTUAL_OVERSCAN, THREAD_VIRTUALIZE_THRESHOLD, computeVirtualWindow, estimateTurnHeight } from './threadVirtualization';
+import { createStreamBatcher } from './streamBatch';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
 import { TRUSTED_REPOS_CHANGED_EVENT, emitTrustedReposChanged, loadLastFolder, pickAndTrustFolder, pickFolderOnly } from './pickFolder';
 import { classifyKitKind, extractKitsFromOutput, kitKindLabel, type KitItem } from './kits';
@@ -80,6 +82,19 @@ type ActiveRun = { runId: string; turnId: string; mode: 'cli' | 'engine' };
 const STREAM_SAVE_THROTTLE_MS = 1000;
 const POLL_INTERVAL_MS = runPollDelay(0);
 const DEFAULT_MAX_TOKENS_BUDGET = 250_000;
+
+function captureScrollAnchor(scrollEl: HTMLElement, turnsEl: HTMLElement | null): { id: string; offset: number } | null {
+  if (!turnsEl) return null;
+  const scrollRect = scrollEl.getBoundingClientRect();
+  for (const node of Array.from(turnsEl.querySelectorAll<HTMLElement>('[data-turn-id]'))) {
+    const rect = node.getBoundingClientRect();
+    if (rect.bottom > scrollRect.top + 1 && rect.top < scrollRect.bottom) {
+      const id = node.dataset.turnId;
+      if (id) return { id, offset: rect.top - scrollRect.top };
+    }
+  }
+  return null;
+}
 
 type MessageTurn = {
   id: string;
@@ -345,6 +360,13 @@ export default function KovaWorkRun({
   });
   const runScrollRef = useRef<HTMLElement>(null);
   const nearBottomRef = useRef(true);
+  const turnsRef = useRef<HTMLDivElement>(null);
+  const turnHeightsRef = useRef(new Map<string, number>());
+  const scrollAnchorRef = useRef<{ id: string; offset: number } | null>(null);
+  const [, setVirtualHeightVersion] = useState(0);
+  const [virtualViewportHeight, setVirtualViewportHeight] = useState(0);
+  const [virtualScrollTop, setVirtualScrollTop] = useState(Number.MAX_SAFE_INTEGER);
+  const [virtualGap, setVirtualGap] = useState(DEFAULT_TURN_GAP);
   const [editingIdx, setEditingIdx] = useState<number | null>(null);
   const [editDraft, setEditDraft] = useState('');
   const [expandedThinking, setExpandedThinking] = useState<Record<string, boolean>>({});
@@ -356,6 +378,58 @@ export default function KovaWorkRun({
     if (sessionIdRef.current === next) return;
     sessionIdRef.current = next;
     onEngineSessionChangeRef.current?.(next);
+  }, []);
+  const measureVirtualLayout = useCallback(() => {
+    const scrollEl = runScrollRef.current;
+    const turnsEl = turnsRef.current;
+    if (!scrollEl || !turnsEl) return;
+
+    const viewport = scrollEl.clientHeight;
+    if (viewport > 0) {
+      setVirtualViewportHeight(prev => (Math.abs(prev - viewport) > 0.5 ? viewport : prev));
+    }
+    const rowGap = Number.parseFloat(window.getComputedStyle(turnsEl).rowGap);
+    const gap = Number.isFinite(rowGap) ? rowGap : DEFAULT_TURN_GAP;
+    setVirtualGap(prev => (Math.abs(prev - gap) > 0.5 ? gap : prev));
+
+    let heightChanged = false;
+    for (const node of Array.from(turnsEl.querySelectorAll<HTMLElement>('[data-turn-id]'))) {
+      const id = node.dataset.turnId;
+      if (!id) continue;
+      const height = node.getBoundingClientRect().height;
+      if (!Number.isFinite(height) || height <= 0) continue;
+      const previous = turnHeightsRef.current.get(id);
+      if (previous === undefined || Math.abs(previous - height) > 0.5) {
+        turnHeightsRef.current.set(id, height);
+        heightChanged = true;
+      }
+    }
+    if (heightChanged) {
+      setVirtualHeightVersion(version => version + 1);
+      if (nearBottomRef.current && scrollEl.scrollHeight > scrollEl.scrollTop + scrollEl.clientHeight) {
+        scrollEl.scrollTop = scrollEl.scrollHeight;
+        setVirtualScrollTop(scrollEl.scrollTop);
+      }
+    }
+
+    const anchor = scrollAnchorRef.current;
+    if (!nearBottomRef.current && anchor) {
+      let anchorNode: HTMLElement | null = null;
+      for (const node of Array.from(turnsEl.querySelectorAll<HTMLElement>('[data-turn-id]'))) {
+        if (node.dataset.turnId === anchor.id) {
+          anchorNode = node;
+          break;
+        }
+      }
+      if (anchorNode) {
+        const offset = anchorNode.getBoundingClientRect().top - scrollEl.getBoundingClientRect().top;
+        const diff = offset - anchor.offset;
+        if (Math.abs(diff) > 0.5) {
+          scrollEl.scrollTop += diff;
+          setVirtualScrollTop(scrollEl.scrollTop);
+        }
+      }
+    }
   }, []);
   const prevStopRef = useRef(stopSignal ?? 0);
   const prevCompactRef = useRef(compactSignal ?? 0);
@@ -992,11 +1066,21 @@ export default function KovaWorkRun({
       }
     };
 
+    // Coalesce rapid engine snapshots into one render per frame (~50ms) instead
+    // of re-rendering the transcript for every SSE delta.
+    const snapshotBatcher = createStreamBatcher<EnginePoll>(res => {
+      if (res.runId !== runId) return;
+      applyEngineSnapshot(res);
+    });
+    const queueEngineSnapshot = (res: EnginePoll) => {
+      if (!isCurrent() || res.runId !== runId) return;
+      if (res.done || res.pendingApproval || res.pendingQuestion) snapshotBatcher.pushImmediate(res);
+      else snapshotBatcher.push(res);
+    };
+
     if (mode === 'engine') {
       void listen<EnginePoll>('engine-run-update', ev => {
-        if (ev.payload?.runId === runId) {
-          applyEngineSnapshot(ev.payload);
-        }
+        queueEngineSnapshot(ev.payload);
       }).then(fn => {
         if (!alive) fn();
         else unlisten = fn;
@@ -1007,7 +1091,7 @@ export default function KovaWorkRun({
       if (!isCurrent()) return;
       if (mode === 'engine') {
         invoke<EnginePoll>('engine_run_poll', { runId }).then(res => {
-          applyEngineSnapshot(res);
+          queueEngineSnapshot(res);
           if (!isCurrent() || res.done) return;
           timer = window.setTimeout(poll, Math.max(1500, runPollDelay(unchangedPolls)));
         }, reason => {
@@ -1063,6 +1147,7 @@ export default function KovaWorkRun({
     else timer = window.setTimeout(poll, POLL_INTERVAL_MS);
     return () => {
       alive = false;
+      snapshotBatcher.cancel();
       if (timer !== undefined) window.clearTimeout(timer);
       if (rafScroll !== null) window.cancelAnimationFrame(rafScroll);
       if (unlisten) unlisten();
@@ -1253,6 +1338,10 @@ export default function KovaWorkRun({
     const near = dist <= 96;
     nearBottomRef.current = near;
     setShowJumpDown(!near && el.scrollHeight > el.clientHeight + 48);
+    if (turns.length >= THREAD_VIRTUALIZE_THRESHOLD) {
+      setVirtualScrollTop(el.scrollTop);
+      scrollAnchorRef.current = near ? null : captureScrollAnchor(el, turnsRef.current);
+    }
   }
 
   const sendPromptRef = useRef(sendInteractivePrompt);
@@ -1382,7 +1471,53 @@ export default function KovaWorkRun({
   useEffect(() => {
     if (!hasContent || !runScrollRef.current || !nearBottomRef.current) return;
     runScrollRef.current.scrollTop = runScrollRef.current.scrollHeight;
+    if (turns.length >= THREAD_VIRTUALIZE_THRESHOLD) {
+      setVirtualScrollTop(runScrollRef.current.scrollTop);
+      scrollAnchorRef.current = null;
+    }
   }, [hasContent, turns]);
+
+  const virtualizingThread = turns.length >= THREAD_VIRTUALIZE_THRESHOLD;
+  const virtualWindow = virtualizingThread
+    ? computeVirtualWindow({
+      heights: turns.map(turn => turnHeightsRef.current.get(turn.id) ?? estimateTurnHeight(turn)),
+      scrollTop: virtualScrollTop,
+      viewportHeight: virtualViewportHeight,
+      gap: virtualGap,
+      overscan: THREAD_VIRTUAL_OVERSCAN,
+    })
+    : null;
+  const renderedTurnStart = virtualWindow?.start ?? 0;
+  const visibleTurns = virtualWindow ? turns.slice(virtualWindow.start, virtualWindow.end) : turns;
+
+  useLayoutEffect(() => {
+    if (!virtualizingThread) return;
+    measureVirtualLayout();
+  });
+
+  useEffect(() => {
+    if (!virtualizingThread) return;
+    const scrollEl = runScrollRef.current;
+    const turnsEl = turnsRef.current;
+    if (!scrollEl) return;
+    let frame: number | null = null;
+    const scheduleMeasure = () => {
+      if (frame !== null) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        measureVirtualLayout();
+      });
+    };
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleMeasure) : null;
+    observer?.observe(scrollEl);
+    if (turnsEl) observer?.observe(turnsEl);
+    window.addEventListener('resize', scheduleMeasure);
+    return () => {
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      observer?.disconnect();
+      window.removeEventListener('resize', scheduleMeasure);
+    };
+  }, [virtualizingThread, measureVirtualLayout]);
 
   if (!hasContent) return null;
 
@@ -1532,8 +1667,12 @@ export default function KovaWorkRun({
       {approvalCard && (approvalTarget ? createPortal(approvalCard, approvalTarget) : approvalCard)}
       {questionCard && (approvalTarget ? createPortal(questionCard, approvalTarget) : questionCard)}
       {turns.length > 0 && (
-        <div className="kova-turns">
-          {turns.map((turn, idx) => {
+        <div ref={turnsRef} className="kova-turns" data-virtualized={virtualizingThread ? 'true' : undefined}>
+          {virtualWindow && virtualWindow.topSpacer > 0 && (
+            <div className="kova-turns-spacer" style={{ height: virtualWindow.topSpacer }} aria-hidden="true" />
+          )}
+          {visibleTurns.map((turn, offset) => {
+            const idx = renderedTurnStart + offset;
             const parsed = extractThinkingAndText(turn.output || '');
             const isLast = idx === turns.length - 1;
             const followUps = isLast && turn.status === 'done' && parsed.body
@@ -1547,7 +1686,7 @@ export default function KovaWorkRun({
             const changedFileCount = new Set(changes.map(change => change.path)).size;
 
             return (
-              <div key={turn.id} className="kova-turn">
+              <div key={turn.id} className="kova-turn" data-turn-id={turn.id}>
                 <div className="kova-msg kova-msg-user">
                   <RunTimestamp timestamp={turn.startedAt} />
                   {editingIdx === idx ? (
@@ -1963,6 +2102,9 @@ export default function KovaWorkRun({
               </div>
             );
           })}
+          {virtualWindow && virtualWindow.bottomSpacer > 0 && (
+            <div className="kova-turns-spacer" style={{ height: virtualWindow.bottomSpacer }} aria-hidden="true" />
+          )}
         </div>
       )}
       {queuedPrompts.length > 0 && (

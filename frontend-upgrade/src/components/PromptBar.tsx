@@ -35,6 +35,11 @@ import { modelAuthMode, modelLogo } from '../modelPresentation';
 import { groupPickerModels, type ModelAuthMode } from '../modelIdentity';
 import { RECENT_MODELS_STORAGE_KEY } from '../lastModel';
 import { parsePromptToken, type PromptToken } from '../promptTokens';
+import {
+  groupAutocompleteRows,
+  matchRepoFiles,
+  type AutocompleteGroup
+} from '../promptAutocomplete';
 import { safeGetItem, safeSetItem } from '../storage';
 import './PromptBar.css';
 
@@ -44,12 +49,18 @@ export interface PromptBarSource {
   description?: string;
   icon?: ReactNode | IconSvgElement;
   attach?: boolean;
+  /** Repo-relative path for workspace files surfaced by `@path/` autocomplete. */
+  repoPath?: string;
+  /** Optional group label shown in the `@` menu (e.g. "Repo files"). */
+  category?: string;
 }
 
 export interface PromptBarCommand {
   key: string;
   name: string;
   description?: string;
+  /** Category header used to group `/` commands (e.g. Claude Code, ChatGPT/Codex, Navigation). */
+  category?: string;
 }
 
 export interface PromptBarModel {
@@ -116,6 +127,8 @@ type Row = {
   description?: string;
   icon?: ReactNode | IconSvgElement;
   attach?: boolean;
+  repoPath?: string;
+  category?: string;
 };
 type Token = PromptToken;
 type Latest = Pick<PromptBarProps, 'onSend' | 'onCommandSelect' | 'onStop' | 'onAttach' | 'onDetach' | 'onDictate' | 'onModelChange' | 'onEffortChange'>;
@@ -416,11 +429,35 @@ const PromptBar: React.FC<PromptBarProps> = ({
   }, [open]);
 
   const query = plusOpen ? '' : (token?.query ?? '');
+  const atGrouped = useMemo<{ rows: Row[]; groups: AutocompleteGroup<Row>[] }>(() => {
+    if (open !== 'at') return { rows: [], groups: [] };
+    const q = query.trim().toLowerCase();
+    const general: Row[] = sources
+      .filter(s => !s.repoPath && s.name.toLowerCase().includes(q))
+      .map(s => ({ ...s, category: 'Sources' }));
+    const repoPool = sources.filter(s => s.repoPath);
+    if (!q || repoPool.length === 0) {
+      return groupAutocompleteRows(general, ['Sources'], 'Sources');
+    }
+    const byPath = new Map(repoPool.map(s => [s.repoPath as string, s]));
+    const repoRows: Row[] = matchRepoFiles([...byPath.keys()], q, 40).map(path => ({
+      ...(byPath.get(path) as PromptBarSource),
+      category: 'Repo files',
+    }));
+    return groupAutocompleteRows([...general, ...repoRows], ['Sources', 'Repo files'], 'Sources');
+  }, [open, query, sources]);
+  const slashGrouped = useMemo<{ rows: Row[]; groups: AutocompleteGroup<Row>[] }>(() => {
+    if (open !== 'slash') return { rows: [], groups: [] };
+    const filtered = commands.filter(c => c.name.replace(/^\//, '').toLowerCase().startsWith(query));
+    return groupAutocompleteRows<Row>(filtered);
+  }, [open, query, commands]);
   const list = useMemo<Row[]>(() => {
-    if (open === 'at') return sources.filter(s => s.name.toLowerCase().includes(query));
-    if (open === 'slash') return commands.filter(c => c.name.replace(/^\//, '').toLowerCase().startsWith(query));
+    if (open === 'at') return atGrouped.rows;
+    if (open === 'slash') return slashGrouped.rows;
     return [];
-  }, [open, query, sources, commands]);
+  }, [open, atGrouped, slashGrouped]);
+  const optionGroups: AutocompleteGroup<Row>[] =
+    open === 'slash' ? slashGrouped.groups : open === 'at' ? atGrouped.groups : [];
 
   const modelGroups = useMemo(() => {
     if (open !== 'model') return [];
@@ -481,9 +518,13 @@ const PromptBar: React.FC<PromptBarProps> = ({
     const fresh = lastOpen.current !== open;
     lastOpen.current = open;
     if (fresh) glow.style.transition = 'none';
-    const menu = row.parentElement;
+    const menu = menuRef.current;
     if (menu) {
-      if (row.offsetTop < menu.scrollTop) menu.scrollTop = row.offsetTop;
+      const group = row.parentElement;
+      const header = group?.querySelector<HTMLElement>('.prompt-bar__group-label');
+      const firstRow = group?.querySelector<HTMLElement>('.prompt-bar__row');
+      const top = header && row === firstRow ? header.offsetTop : row.offsetTop;
+      if (top < menu.scrollTop) menu.scrollTop = top;
       if (row.offsetTop + row.offsetHeight > menu.scrollTop + menu.clientHeight)
         menu.scrollTop = row.offsetTop + row.offsetHeight - menu.clientHeight;
     }
@@ -784,6 +825,11 @@ const PromptBar: React.FC<PromptBarProps> = ({
         setActive((cursor + (e.key === 'ArrowDown' ? 1 : list.length - 1)) % list.length);
         return;
       }
+      if (e.key === 'Home' || e.key === 'End') {
+        e.preventDefault();
+        setActive(e.key === 'Home' ? 0 : list.length - 1);
+        return;
+      }
       if ((e.key === 'Enter' && !e.shiftKey) || (e.key === 'Tab' && !e.shiftKey)) {
         e.preventDefault();
         pick(list[cursor], e.key === 'Tab');
@@ -1015,29 +1061,39 @@ const PromptBar: React.FC<PromptBarProps> = ({
           ) : (
             <>
               <span ref={glowRef} className="prompt-bar__glow" aria-hidden="true" />
-              {list.map((row, i) => (
-                <button
-                  key={row.key}
-                  ref={el => {
-                    rowRefs.current[i] = el;
-                  }}
-                  type="button"
-                  role="option"
-                  tabIndex={-1}
-                  id={`${menuId}-${i}`}
-                  aria-selected={i === cursor}
-                  className="prompt-bar__row"
-                  style={{ '--pb-i': Math.min(i, 8) } as CSSProperties}
-                  onMouseDown={e => e.preventDefault()}
-                  onPointerMove={e => {
-                    if (e.pointerType === 'mouse') setActive(i);
-                  }}
-                  onClick={() => pick(row)}
+              {optionGroups.map(group => (
+                <div
+                  key={group.key}
+                  className="prompt-bar__group"
+                  role="group"
+                  aria-label={group.label}
                 >
-                  {open === 'at' ? <span className="prompt-bar__row-icon">{renderIcon(row.icon, 15)}</span> : null}
-                  <span className="prompt-bar__row-name">{row.name}</span>
-                  {row.description ? <span className="prompt-bar__row-desc">{row.description}</span> : null}
-                </button>
+                  <div className="prompt-bar__group-label" aria-hidden="true">{group.label}</div>
+                  {group.rows.map(({ row, flatIndex: i }) => (
+                    <button
+                      key={row.key}
+                      ref={el => {
+                        rowRefs.current[i] = el;
+                      }}
+                      type="button"
+                      role="option"
+                      tabIndex={-1}
+                      id={`${menuId}-${i}`}
+                      aria-selected={i === cursor}
+                      className="prompt-bar__row"
+                      style={{ '--pb-i': Math.min(i, 8) } as CSSProperties}
+                      onMouseDown={e => e.preventDefault()}
+                      onPointerMove={e => {
+                        if (e.pointerType === 'mouse') setActive(i);
+                      }}
+                      onClick={() => pick(row)}
+                    >
+                      {open === 'at' ? <span className="prompt-bar__row-icon">{renderIcon(row.icon, 15)}</span> : null}
+                      <span className="prompt-bar__row-name">{row.name}</span>
+                      {row.description ? <span className="prompt-bar__row-desc">{row.description}</span> : null}
+                    </button>
+                  ))}
+                </div>
               ))}
               {list.length === 0 ? <div className="prompt-bar__empty">No matches for “{query}”</div> : null}
             </>
