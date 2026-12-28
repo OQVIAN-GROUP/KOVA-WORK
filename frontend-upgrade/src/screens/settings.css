@@ -87,6 +87,16 @@
 .kova-settings button:not(:disabled):active { border-color: var(--settings-focus); }
 
 
+/* Live models from provider fetch */
+.sp-model-block { margin: 16px 0; }
+.sp-model-block .sp-model-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.sp-model-block .sp-model-header strong { font-size: 14px; }
+.sp-model-block .sp-model-count { font-size: 12px; color: var(--muted); }
+.sp-model-list { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; }
+.sp-model-item { display: flex; align-items: center; gap: 8px; padding: 4px 8px; border-radius: 6px; font-size: 13px; }
+.sp-model-item .sp-model-name { flex: 1; }
+.sp-model-item .sp-model-free { font-size: 11px; color: var(--muted); }
+
 /* Stress-safety and responsive details for Diagnostics / Checkpoints */
 .kova-settings li { overflow-wrap: anywhere; }
 .kova-settings pre { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

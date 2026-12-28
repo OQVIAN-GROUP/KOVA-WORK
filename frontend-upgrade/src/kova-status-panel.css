@@ -147,6 +147,10 @@
   stroke: var(--danger);
 }
 
+.ksp-ring[data-tone="ok"] .ksp-ring-fill {
+  stroke: var(--success);
+}
+
 .ksp-head-title {
   font-size: 10.5px;
   font-weight: 600;
@@ -175,6 +179,10 @@
 
 .ksp-head-pct[data-tone="danger"] {
   color: var(--danger);
+}
+
+.ksp-head-pct[data-tone="ok"] {
+  color: var(--success);
 }
 
 .ksp-head-chip {
@@ -301,6 +309,10 @@
   color: var(--danger);
 }
 
+.ksp-group-meta[data-tone="ok"] {
+  color: var(--success);
+}
+
 .ksp-group-body {
   display: flex;
   flex-direction: column;
@@ -347,6 +359,11 @@
 
 .ksp-meter-fill[data-tone="danger"] {
   background: var(--danger);
+}
+
+.ksp-meter-fill[data-tone="ok"] {
+  background: var(--success);
+  box-shadow: none;
 }
 
 .ksp-row {
