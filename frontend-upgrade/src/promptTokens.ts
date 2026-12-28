@@ -17,9 +17,9 @@ export function parsePromptToken(draft: string, caret?: number | null): PromptTo
       ? Math.max(0, Math.min(draft.length, caret))
       : draft.length;
   const before = draft.slice(0, end);
-  const slashMatch = /(^|\s)(\/)([\w-]*)$/.exec(before);
+  const slashMatch = /^(\s*)(\/)([\w-]*)$/.exec(before);
   if (slashMatch) {
-    const start = slashMatch.index + slashMatch[1].length;
+    const start = slashMatch[1].length;
     return { kind: 'slash', query: slashMatch[3].toLowerCase(), start, end };
   }
   const atMatch = /(^|\s)(@)([\w:./-]*)$/.exec(before);
@@ -67,6 +67,10 @@ const MENTION_HINTS: ReadonlyArray<[RegExp, string]> = [
   [/(^|\s)@(workspace|repo)\b/i, 'Inspect the repository layout, manifests, and architecture before answering.'],
   [/(^|\s)@symbol\b/i, 'Locate and inspect the referenced symbol definition and references in the codebase.'],
   [/(^|\s)@url\b/i, 'Fetch and read the referenced URL using web_fetch before answering.'],
+  [/(^|\s)@aiteam\b/i, 'Consult the workspace AI Team roster and agent roles when relevant.'],
+  [/(^|\s)@meetings\b/i, 'Consult recent workspace meeting notes and decisions when relevant.'],
+  [/(^|\s)@metrics\b/i, 'Consult workspace usage, cost, and evaluation metrics when relevant.'],
+  [/(^|\s)@files\b/i, 'Inspect attached or referenced workspace files before answering.'],
 ];
 
 /** Prompt-driven Claude Code & ChatGPT/Codex slash commands. */
@@ -122,11 +126,11 @@ export function expandAtMentions(text: string): string {
     }
   }
   const filePathMatches = base.matchAll(
-    /(?:^|\s)@([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+|[A-Za-z0-9._-]+\.(?:ts|tsx|rs|py|js|jsx|json|md|css|go|java|cpp))/gi
+    /(?:^|\s)@([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+|[A-Za-z0-9._-]+\.(?:ts|tsx|rs|py|js|jsx|json|md|css|go|java|cpp|toml|yaml|yml|sh|bash|zsh|sql|html|xml|txt|mjs|cjs|mts|cts|svelte|vue|rb|php|swift|kt|c|h|hpp)|(?:Makefile|Dockerfile|Procfile|Justfile|Vagrantfile|Gemfile|Rakefile|Brewfile|README|LICENSE|CHANGELOG))(?=$|[\s.,;:!?)\]])/gi
   );
   for (const m of filePathMatches) {
-    const filePath = m[1];
-    if (!filePath.includes(':')) {
+    const filePath = m[1].replace(/[.,;:!?)]+$/, '');
+    if (filePath && !filePath.includes(':')) {
       hints.push(`Read the referenced file '${filePath}' before answering.`);
     }
   }

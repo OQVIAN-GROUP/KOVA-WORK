@@ -52,6 +52,8 @@ test('matchRepoFiles ranks path-prefix matches ahead of interior matches and cap
   assert.deepEqual(matchRepoFiles(files, 'tsx', 1), ['src/App.tsx']);
   assert.deepEqual(matchRepoFiles(files, ''), []);
   assert.deepEqual(matchRepoFiles(files, './src/App'), ['src/App.tsx']);
+  assert.deepEqual(matchRepoFiles(files, '/'), files);
+  assert.deepEqual(matchRepoFiles(files, './'), files);
 });
 
 test('HomeComposer categorizes slash commands and PromptBar renders grouped options with repo files', () => {
@@ -67,4 +69,6 @@ test('HomeComposer categorizes slash commands and PromptBar renders grouped opti
   assert.match(promptBar, /groupAutocompleteRows<Row>\(filtered\)/);
   assert.match(promptBar, /matchRepoFiles\(/);
   assert.match(promptBar, /className="prompt-bar__group-label"/);
+  assert.match(promptBar, /needsLeadingSpace/);
+  assert.match(composer, /\{ cmd: '\/memory', category: 'Claude Code', target: \{ kind: 'action', id: 'memory'/);
 });

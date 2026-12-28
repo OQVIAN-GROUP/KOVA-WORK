@@ -93,3 +93,22 @@ test('expandSlashPrompt expands Claude Code and ChatGPT/Codex prompt commands', 
   assert.match(expandSlashPrompt('/summarize', '') ?? '', /bulleted summary/);
   assert.equal(expandSlashPrompt('/nonexistent', 'x'), null);
 });
+
+test('parsePromptToken triggers slash menu only at start of draft (F1)', () => {
+  assert.equal(parsePromptToken('please run /b'), null);
+  assert.equal(parsePromptToken('check /browser'), null);
+  assert.deepEqual(parsePromptToken('  /br'), { kind: 'slash', query: 'br', start: 2, end: 5 });
+});
+
+test('expandAtMentions strips trailing sentence punctuation (F6) and covers Makefile + workspace sources (F7)', () => {
+  const punctuated = expandAtMentions('Check @src/App.tsx.');
+  assert.match(punctuated, /Read the referenced file 'src\/App\.tsx' before answering\./);
+  assert.doesNotMatch(punctuated, /'src\/App\.tsx\.'/);
+
+  const missingSources = expandAtMentions('Check @Makefile @aiteam @meetings @metrics @files');
+  assert.match(missingSources, /Read the referenced file 'Makefile' before answering\./);
+  assert.match(missingSources, /AI Team/);
+  assert.match(missingSources, /meeting notes/);
+  assert.match(missingSources, /metrics/);
+  assert.match(missingSources, /workspace files/);
+});

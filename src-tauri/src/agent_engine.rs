@@ -10824,7 +10824,7 @@ pub(crate) fn list_workspace_files_inner(
     let canon_root = fs::canonicalize(repo_root)
         .map_err(|e| format!("Could not resolve working directory: {e}"))?;
     let rules = load_gitignore_rules(&canon_root);
-    let max_files = limit.clamp(1, 400);
+    let max_files = limit.clamp(1, 2000);
     let mut files = Vec::new();
     let mut stack = vec![canon_root.clone()];
     while let Some(dir) = stack.pop() {
@@ -10844,7 +10844,18 @@ pub(crate) fn list_workspace_files_inner(
             if is_dir
                 && matches!(
                     name.as_str(),
-                    ".git" | "node_modules" | "target" | "dist" | ".next" | "__pycache__"
+                    ".git"
+                        | "node_modules"
+                        | "target"
+                        | "dist"
+                        | "out"
+                        | "build"
+                        | ".next"
+                        | ".turbo"
+                        | ".cache"
+                        | ".venv"
+                        | "venv"
+                        | "__pycache__"
                 )
             {
                 continue;
@@ -11927,7 +11938,7 @@ pub fn engine_workspace_files(
     if clean.is_empty() {
         return Ok(Vec::new());
     }
-    list_workspace_files_inner(Path::new(clean), limit.unwrap_or(200))
+    list_workspace_files_inner(Path::new(clean), limit.unwrap_or(1500))
 }
 
 #[tauri::command]

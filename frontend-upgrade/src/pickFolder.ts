@@ -9,6 +9,23 @@ export type TrustedReposChangedDetail = {
   repos?: string[];
 };
 
+export function normalizeFolderPath(path: string): string {
+  let clean = path.trim().replace(/^(?:\\\\\?\\|\/\/\?\/)/, '').replace(/\\/g, '/');
+  if (clean.length > 1 && !/^[a-zA-Z]:\/$/.test(clean)) {
+    clean = clean.replace(/\/+$/, '');
+  }
+  if (/^[a-zA-Z]:\//.test(clean)) {
+    clean = clean.toLowerCase();
+  }
+  return clean;
+}
+
+export function findMatchingFolder(list: readonly string[], candidate: string): string | undefined {
+  if (!candidate.trim()) return undefined;
+  const target = normalizeFolderPath(candidate);
+  return list.find(entry => normalizeFolderPath(entry) === target);
+}
+
 export function loadLastFolder(): string {
   return safeGetItem(LAST_FOLDER_STORAGE_KEY)?.trim() ?? '';
 }
@@ -45,7 +62,7 @@ export async function pickAndTrustFolder(initial?: string): Promise<string | nul
   if (!selected) return null;
   const updated = await invoke<string[]>('harness_trusted_repo_add', { path: selected });
   const list = Array.isArray(updated) ? updated : [];
-  const canonical = list.includes(selected) ? selected : (list[list.length - 1] ?? selected);
+  const canonical = findMatchingFolder(list, selected) ?? (list[list.length - 1] ?? selected);
   emitTrustedReposChanged({ selected: canonical, repos: list });
   return canonical;
 }

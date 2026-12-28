@@ -55,12 +55,11 @@ export function groupAutocompleteRows<T extends { key: string; category?: string
  * interior path-segment matches, then plain substring matches.
  */
 export function matchRepoFiles(paths: readonly string[], query: string, limit = 40): string[] {
-  const normalized = query
-    .trim()
-    .replace(/\\/g, '/')
-    .replace(/^(?:\.?\/)+/, '')
-    .toLowerCase();
-  if (!normalized || limit <= 0) return [];
+  if (limit <= 0) return [];
+  const raw = query.trim().replace(/\\/g, '/');
+  if (!raw) return [];
+  const normalized = raw.replace(/^(?:\.?\/)+/, '').toLowerCase();
+  if (!normalized) return paths.slice(0, limit);
 
   const scored: Array<{ path: string; score: number; index: number }> = [];
   for (let index = 0; index < paths.length; index += 1) {

@@ -754,7 +754,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
         triggerPulse();
       });
     } else if (open === 'at') {
-      const inserted = `@${row.name} `;
+      const needsLeadingSpace = head.length > 0 && !/\s$/.test(head);
+      const inserted = `${needsLeadingSpace ? ' ' : ''}@${row.name} `;
       setDraft(`${head}${inserted}${tail}`);
       setCaret(head.length + inserted.length);
       triggerPulse();

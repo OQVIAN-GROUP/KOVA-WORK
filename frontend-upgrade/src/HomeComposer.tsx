@@ -26,7 +26,7 @@ import { firstReadyModel } from './firstModel';
 import { fetchLocalDiscoveredModels, localProviderLabel } from './providersLocalDiscovery';
 import { PROVIDERS_CHANGED_EVENT } from './connectProviderLogic';
 import { DEFAULT_LAST_MODEL, UNCONFIGURED_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
-import { TRUSTED_REPOS_CHANGED_EVENT, loadLastFolder, pickAndTrustFolder } from './pickFolder';
+import { TRUSTED_REPOS_CHANGED_EVENT, findMatchingFolder, loadLastFolder, pickAndTrustFolder } from './pickFolder';
 import { getRepoOverview, getWorktreeHealth, type RepoOverviewSummary, type WorktreeHealth } from './engineRuntimeIpc';
 import { parseRepoOverview, repoOverviewChips } from './enginePanelLogic';
 import { formatBranchPill, parseWorktreeHealth } from './branchPill';
@@ -82,7 +82,7 @@ type SlashAction =
   | { kind: 'workbench'; tab: WorkbenchTab; description: string }
   | { kind: 'mode'; mode: PermissionOptionId; description: string }
   | { kind: 'prompt'; prefix: string; description: string }
-  | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'compact' | 'export' | 'pin' | 'undo' | 'help' | 'search' | 'connect'; description: string };
+  | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'compact' | 'export' | 'pin' | 'undo' | 'help' | 'search' | 'connect' | 'memory'; description: string };
 
 const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; category: SlashCommandCategory; target: SlashAction }> = [
   // Claude Code — workbench tools, session controls & coding prompts
@@ -115,7 +115,7 @@ const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; category: SlashCommandCategor
   { cmd: '/rewind', category: 'Claude Code', target: { kind: 'action', id: 'undo', description: 'Rewind to the latest git checkpoint' } },
   { cmd: '/agents', category: 'Claude Code', target: { kind: 'nav', page: 'AI Team', description: 'Open AI Team & subagents' } },
   { cmd: '/config', category: 'Claude Code', target: { kind: 'nav', page: 'Workspace settings', description: 'Open workspace configuration' } },
-  { cmd: '/memory', category: 'Claude Code', target: { kind: 'nav', page: 'AI Team', description: 'Open workspace memory & learnings' } },
+  { cmd: '/memory', category: 'Claude Code', target: { kind: 'action', id: 'memory', description: 'Open workspace memory & learnings' } },
   { cmd: '/init', category: 'Claude Code', target: { kind: 'prompt', prefix: '/init', description: 'Create/update AGENTS.md project guide' } },
   { cmd: '/commit', category: 'Claude Code', target: { kind: 'prompt', prefix: '/commit', description: 'Review diff and create a git commit' } },
   { cmd: '/pr', category: 'Claude Code', target: { kind: 'prompt', prefix: '/pr', description: 'Draft a pull request title & summary' } },
@@ -282,6 +282,7 @@ export default function HomeComposer({
   onOpenShortcuts,
   onOpenPalette,
   onOpenConnect,
+  onOpenMemory,
   placeholder = 'Ask KOVA anything…',
   folderAbove = false,
   compactContext = false,
@@ -317,6 +318,7 @@ export default function HomeComposer({
   onOpenShortcuts?: () => void;
   onOpenPalette?: () => void;
   onOpenConnect?: (initialQuery?: string) => void;
+  onOpenMemory?: () => void;
   placeholder?: string;
   folderAbove?: boolean;
   compactContext?: boolean;
@@ -409,8 +411,14 @@ export default function HomeComposer({
         if (Array.isArray(list) && list.length > 0) {
           const saved = loadLastFolder();
           setActiveFolder(prev => {
-            if (prev && list.includes(prev)) return prev;
-            if (saved && list.includes(saved)) return saved;
+            if (prev) {
+              const matched = findMatchingFolder(list, prev);
+              if (matched) return matched;
+            }
+            if (saved) {
+              const matched = findMatchingFolder(list, saved);
+              if (matched) return matched;
+            }
             return '';
           });
           setFolderTrusted(true);
@@ -567,7 +575,7 @@ export default function HomeComposer({
     }
     let alive = true;
     const refreshFiles = () => {
-      void invoke<string[]>('engine_workspace_files', { repoCwd: clean, limit: 400 })
+      void invoke<string[]>('engine_workspace_files', { repoCwd: clean, limit: 2000 })
         .then(files => {
           if (!alive || !Array.isArray(files)) return;
           setWorkspaceFileSources(
@@ -986,6 +994,9 @@ export default function HomeComposer({
       onOpenShortcuts?.();
     } else if (target.id === 'search') {
       onOpenPalette?.();
+    } else if (target.id === 'memory') {
+      if (onOpenMemory) onOpenMemory();
+      else onNavigate('AI Team');
     }
     return true;
   }

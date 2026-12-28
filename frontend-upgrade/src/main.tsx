@@ -1222,6 +1222,7 @@ function App() {
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
           onOpenConnect={q => { setConnectQuery(q ?? ''); setConnectOpen(true); }}
+          onOpenMemory={() => setMemoryOpen(true)}
         />}
         {layout === 'focus' && (
           <div className="astra-focus-tools" aria-label="Focus tools">
