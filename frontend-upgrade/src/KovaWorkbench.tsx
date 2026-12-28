@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { buildStatBatchPaths, formatFileBytes, parseStatManyResult } from './fsStatBatch';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ArrowLeft01Icon, ArrowRight01Icon, ReloadIcon } from '@hugeicons/core-free-icons';
@@ -638,8 +639,22 @@ export default function KovaWorkbench({
     setFilesErr('');
     try {
       const list = await invoke<DirEntryInfo[]>('fs_list_dir', { dir });
+      const items = Array.isArray(list) ? list : [];
       setBrowseDir(dir);
-      setEntries(Array.isArray(list) ? list : []);
+      setEntries(items);
+      const batchPaths = buildStatBatchPaths(items);
+      if (batchPaths.length > 0) {
+        void invoke<unknown>('fs_stat_many', { paths: batchPaths })
+          .then(raw => {
+            const stats = parseStatManyResult(raw);
+            if (stats.size === 0) return;
+            setEntries(prev => prev.map(entry => {
+              const info = stats.get(entry.path);
+              return info ? { ...entry, size: info.size } : entry;
+            }));
+          })
+          .catch(() => {});
+      }
     } catch (err) {
       setFilesErr(String(err));
     } finally {
@@ -1149,7 +1164,7 @@ export default function KovaWorkbench({
                     <button type="button" className="kwb-file-row" onClick={() => void openFile(en)}>
                       <Icon name={en.isDir ? 'folder' : 'file-text'} size={11.5} strokeWidth={1.7} />
                       <span className="kwb-file-name">{en.name}</span>
-                      {!en.isDir && <span className="kwb-file-size">{en.size < 1024 ? `${en.size} B` : `${(en.size / 1024).toFixed(1)}K`}</span>}
+                      {!en.isDir && <span className="kwb-file-size">{formatFileBytes(en.size)}</span>}
                     </button>
                   </li>
                 ))}

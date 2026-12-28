@@ -33,6 +33,26 @@ import './ops.css';
 import './ops-v1.css';
 import { Icon } from './work-icons';
 import OpsPreviewGrid from './OpsPreviewGrid';
+import {
+  buildBudgetPayload,
+  parseHarnessBudget,
+  parseLoopCheckResult,
+  type HarnessBudgetState,
+  type LoopCheckView,
+} from '../harnessBudgetLogic';
+import {
+  formatHiveBoard,
+  formatHiveMemory,
+  parseHiveAgents,
+  type HiveAgentView,
+} from '../hiveViewerLogic';
+import {
+  HOOK_EVENTS,
+  serializeHooksConfig,
+  validateHooksJson,
+  type HookEntry,
+  type HookEventName,
+} from '../hooksEditorLogic';
 
 type Worktree = { taskId: string; path: string; branch: string };
 type Check = { name: string; ok: boolean; summary: string };
@@ -433,6 +453,245 @@ function HandoffPanel() {
   </section>;
 }
 
+function BudgetLoopGuardPanel() {
+  const [budget, setBudget] = useState<HarnessBudgetState>({ maxTokens: 0, maxCostUsd: 0, maxTurns: 0, raw: {} });
+  const [loopHistory, setLoopHistory] = useState('');
+  const [loopResult, setLoopResult] = useState<LoopCheckView | null>(null);
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function refresh() {
+    setBusy(true);
+    try {
+      const raw = await invoke<unknown>('harness_budget_read');
+      setBudget(parseHarnessBudget(raw));
+      setStatus('Budget limits loaded.');
+    } catch (err) {
+      setStatus(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setBusy(true);
+    try {
+      const payload = buildBudgetPayload(budget);
+      await invoke('harness_budget_write', { payload });
+      setStatus('Budget limits saved.');
+    } catch (err) {
+      setStatus(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function checkLoop() {
+    setBusy(true);
+    try {
+      const history = loopHistory.split('\n').map(l => l.trim()).filter(Boolean);
+      const raw = await invoke<unknown>('harness_check_loop', { history });
+      setLoopResult(parseLoopCheckResult(raw));
+    } catch (err) {
+      setStatus(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="kova-ops-panel">
+      <h2>Budget &amp; loop guard</h2>
+      <form className="settings-form" onSubmit={save}>
+        <label>Max tokens <input type="number" min={0} value={budget.maxTokens} onChange={e => setBudget(b => ({ ...b, maxTokens: Number(e.target.value) }))} /></label>
+        <label>Max cost (USD) <input type="number" min={0} step="0.01" value={budget.maxCostUsd} onChange={e => setBudget(b => ({ ...b, maxCostUsd: Number(e.target.value) }))} /></label>
+        <label>Max turns <input type="number" min={0} value={budget.maxTurns} onChange={e => setBudget(b => ({ ...b, maxTurns: Number(e.target.value) }))} /></label>
+        <button type="button" disabled={busy} onClick={() => void refresh()}>Load limits</button>
+        <button type="submit" disabled={busy}>Save limits</button>
+      </form>
+      <div className="settings-form">
+        <label>Loop history (one action per line) <textarea rows={3} value={loopHistory} onChange={e => setLoopHistory(e.target.value)} /></label>
+        <button type="button" disabled={busy} onClick={() => void checkLoop()}>Check loop guard</button>
+      </div>
+      {loopResult && <p role="status">{loopResult.loopDetected ? 'Loop detected' : 'OK'} · {loopResult.reason}</p>}
+      {status && <p role="status">{status}</p>}
+    </section>
+  );
+}
+
+function HiveViewerPanel() {
+  const [agents, setAgents] = useState<HiveAgentView[]>([]);
+  const [board, setBoard] = useState('');
+  const [selectedAgent, setSelectedAgent] = useState('');
+  const [memory, setMemory] = useState('');
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function refresh() {
+    setBusy(true);
+    try {
+      const [rawAgents, rawBoard] = await Promise.all([
+        invoke<unknown>('hive_list_agents'),
+        invoke<unknown>('hive_board'),
+      ]);
+      setAgents(parseHiveAgents(rawAgents));
+      setBoard(formatHiveBoard(rawBoard));
+      setStatus('Hive state refreshed.');
+    } catch (err) {
+      setStatus(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadMemory(agentId: string) {
+    setSelectedAgent(agentId);
+    try {
+      const raw = await invoke<unknown>('hive_read_memory', { agentId });
+      setMemory(formatHiveMemory(raw));
+    } catch (err) {
+      setMemory(String(err));
+    }
+  }
+
+  return (
+    <section className="kova-ops-panel">
+      <h2>Hive roster &amp; shared board</h2>
+      <button type="button" disabled={busy} onClick={() => void refresh()}>Refresh Hive</button>
+      {status && <p role="status">{status}</p>}
+      {agents.length > 0 ? (
+        <ul>
+          {agents.map(agent => (
+            <li key={agent.id}>
+              <button type="button" onClick={() => void loadMemory(agent.id)}>
+                {agent.name} · {agent.role} · {agent.status}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : <p>No Hive agents loaded.</p>}
+      {board && <pre>{board}</pre>}
+      {selectedAgent && (
+        <div>
+          <h3>Shared memory: {selectedAgent}</h3>
+          <pre>{memory}</pre>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function HooksEditorPanel({ repo }: { repo: string }) {
+  const [scope, setScope] = useState<'global' | 'project'>('global');
+  const [rawJson, setRawJson] = useState('{\n  "hooks": []\n}');
+  const [hooks, setHooks] = useState<HookEntry[]>([]);
+  const [newEvent, setNewEvent] = useState<HookEventName>('PreToolUse');
+  const [newCommand, setNewCommand] = useState('');
+  const [validationError, setValidationError] = useState('');
+  const [status, setStatus] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function load(targetScope: 'global' | 'project' = scope) {
+    setBusy(true);
+    setValidationError('');
+    try {
+      const res = await invoke<{ rawJson: string }>('hooks_config_read', {
+        scope: targetScope,
+        repoCwd: targetScope === 'project' ? repo || null : null,
+      });
+      setRawJson(res.rawJson);
+      const parsed = validateHooksJson(res.rawJson);
+      if (parsed.ok) setHooks(parsed.hooks);
+      else setValidationError(parsed.error ?? 'Invalid hooks JSON');
+      setStatus(`Loaded ${targetScope} hooks.`);
+    } catch (err) {
+      setStatus(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function save() {
+    const parsed = validateHooksJson(rawJson);
+    if (!parsed.ok) {
+      setValidationError(parsed.error ?? 'Invalid hooks JSON');
+      return;
+    }
+    setValidationError('');
+    setBusy(true);
+    try {
+      const res = await invoke<{ count: number; rawJson: string }>('hooks_config_write', {
+        scope,
+        repoCwd: scope === 'project' ? repo || null : null,
+        rawJson,
+      });
+      setRawJson(res.rawJson);
+      setHooks(parsed.hooks);
+      setStatus(`Saved ${res.count} ${scope} hook(s).`);
+    } catch (err) {
+      setValidationError(String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function addHook() {
+    if (!newCommand.trim()) return;
+    const next = [...hooks, { event: newEvent, command: newCommand.trim(), enabled: true }];
+    setHooks(next);
+    setRawJson(serializeHooksConfig(next));
+    setNewCommand('');
+    setValidationError('');
+  }
+
+  function removeHook(index: number) {
+    const next = hooks.filter((_, i) => i !== index);
+    setHooks(next);
+    setRawJson(serializeHooksConfig(next));
+  }
+
+  return (
+    <section className="kova-ops-panel">
+      <h2>Lifecycle hooks</h2>
+      <div className="kova-ops-row">
+        <button type="button" aria-pressed={scope === 'global'} onClick={() => { setScope('global'); void load('global'); }}>Global (~/.kova/hooks.json)</button>
+        <button type="button" aria-pressed={scope === 'project'} disabled={!repo} onClick={() => { setScope('project'); void load('project'); }}>Project (.kova/hooks.json)</button>
+        <button type="button" disabled={busy} onClick={() => void load()}>Reload</button>
+      </div>
+      <div className="settings-form">
+        <label>Event <select value={newEvent} onChange={e => setNewEvent(e.target.value as HookEventName)}>{HOOK_EVENTS.map(ev => <option key={ev}>{ev}</option>)}</select></label>
+        <label>Command <input value={newCommand} onChange={e => setNewCommand(e.target.value)} placeholder="echo tool running" /></label>
+        <button type="button" disabled={!newCommand.trim()} onClick={addHook}>Add hook</button>
+      </div>
+      {hooks.length > 0 && (
+        <ul>
+          {hooks.map((h, i) => (
+            <li key={`${h.event}-${i}`}>
+              <strong>{h.event}</strong> · <code>{h.command}</code>{' '}
+              <button type="button" onClick={() => removeHook(i)}>Delete</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <textarea
+        aria-label="Hooks JSON"
+        rows={8}
+        value={rawJson}
+        onChange={e => {
+          setRawJson(e.target.value);
+          const check = validateHooksJson(e.target.value);
+          setValidationError(check.ok ? '' : (check.error ?? 'Invalid JSON'));
+          if (check.ok) setHooks(check.hooks);
+        }}
+      />
+      {validationError && <p role="alert">{validationError}</p>}
+      <button type="button" disabled={busy || Boolean(validationError)} onClick={() => void save()}>Save hooks</button>
+      {status && <p role="status">{status}</p>}
+    </section>
+  );
+}
+
 export default function HarnessTools() {
   const [repos, setRepos] = useState<string[]>([]);
   const [repo, setRepo] = useState('');
@@ -565,6 +824,9 @@ export default function HarnessTools() {
     <LeasePanel />
     <HandoffPanel />
     <RetryPlanPanel repo={repo} />
+    <BudgetLoopGuardPanel />
+    <HiveViewerPanel />
+    <HooksEditorPanel repo={repo} />
     <section className="kova-ops-panel"><h2>Desktop tool readiness</h2>
       <button disabled={busy} onClick={() => void run(async () => {
         setDesktopTools(await Promise.all(['deskdive', 'freefall'].map(id =>

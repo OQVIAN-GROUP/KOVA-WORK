@@ -1447,6 +1447,86 @@ pub(crate) fn load_lifecycle_hooks(repo_root: &Path, global_dir: Option<&Path>) 
     out
 }
 
+fn resolve_hooks_path(scope: &str, repo_cwd: Option<&str>) -> Result<PathBuf, String> {
+    match scope.trim().to_ascii_lowercase().as_str() {
+        "global" => {
+            let home = dirs::home_dir().ok_or_else(|| "Could not determine home directory".to_string())?;
+            Ok(home.join(".kova").join("hooks.json"))
+        }
+        "project" | "repo" => {
+            let clean = repo_cwd
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "repo_cwd is required for project hooks".to_string())?;
+            let root = fs::canonicalize(clean).map_err(|e| format!("Invalid repo_cwd: {e}"))?;
+            Ok(root.join(".kova").join("hooks.json"))
+        }
+        other => Err(format!("Invalid hooks scope '{other}' (expected 'global' or 'project')")),
+    }
+}
+
+fn validate_hooks_json_str(raw_json: &str) -> Result<HooksConfig, String> {
+    let cfg: HooksConfig =
+        serde_json::from_str(raw_json).map_err(|e| format!("Invalid hooks JSON: {e}"))?;
+    for (idx, rule) in cfg.hooks.iter().enumerate() {
+        let valid_event = matches!(
+            rule.event.as_str(),
+            "PreToolUse" | "PostToolUse" | "SessionStart" | "Stop"
+        );
+        if !valid_event {
+            return Err(format!(
+                "Hook #{} has invalid event '{}' (expected PreToolUse, PostToolUse, SessionStart, or Stop)",
+                idx + 1,
+                rule.event
+            ));
+        }
+        if rule.command.trim().is_empty() {
+            return Err(format!("Hook #{} must have a non-empty command", idx + 1));
+        }
+    }
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub fn hooks_config_read(scope: String, repo_cwd: Option<String>) -> Result<Value, String> {
+    let path = resolve_hooks_path(&scope, repo_cwd.as_deref())?;
+    let raw = if path.is_file() {
+        fs::read_to_string(&path).map_err(|e| format!("Failed to read hooks.json: {e}"))?
+    } else {
+        serde_json::to_string_pretty(&HooksConfig::default())
+            .map_err(|e| format!("Failed to serialize default hooks: {e}"))?
+    };
+    Ok(json!({
+        "scope": scope,
+        "path": path.to_string_lossy(),
+        "exists": path.is_file(),
+        "rawJson": raw,
+    }))
+}
+
+#[tauri::command]
+pub fn hooks_config_write(
+    scope: String,
+    repo_cwd: Option<String>,
+    raw_json: String,
+) -> Result<Value, String> {
+    let cfg = validate_hooks_json_str(&raw_json)?;
+    let path = resolve_hooks_path(&scope, repo_cwd.as_deref())?;
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create hooks dir: {e}"))?;
+    }
+    let pretty = serde_json::to_string_pretty(&cfg)
+        .map_err(|e| format!("Failed to serialize hooks config: {e}"))?;
+    fs::write(&path, format!("{pretty}\n"))
+        .map_err(|e| format!("Failed to write hooks.json: {e}"))?;
+    Ok(json!({
+        "scope": scope,
+        "path": path.to_string_lossy(),
+        "count": cfg.hooks.len(),
+        "rawJson": pretty,
+    }))
+}
+
 pub(crate) fn run_lifecycle_hooks(
     hooks: &[HookRule],
     event: &str,
