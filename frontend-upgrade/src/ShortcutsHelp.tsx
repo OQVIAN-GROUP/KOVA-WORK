@@ -5,10 +5,20 @@ const SHORTCUTS = [
   { keys: ['⌘/Ctrl', 'K'], label: 'Open the command palette' },
   { keys: ['?'], label: 'Show keyboard shortcuts (outside text fields)' },
   { keys: ['⌘/Ctrl', '/'], label: 'Show keyboard shortcuts (anywhere)' },
+  { keys: ['⌘/Ctrl', ','], label: 'Open workspace settings' },
   { keys: ['Esc'], label: 'Close dialogs, menus and this overlay' },
   { keys: ['Enter'], label: 'Send a message in Relay chat' },
   { keys: ['Shift', 'Enter'], label: 'Add a new line in Relay chat' },
-  { keys: ['Tab'], label: 'Move between controls' },
+  { keys: ['⌘/Ctrl', 'Enter'], label: 'Force-send from anywhere in the prompt box' },
+  { keys: ['ArrowUp'], label: 'Recall last prompt when prompt is empty' },
+  { keys: ['Backspace'], label: 'Remove the last attachment chip when the prompt is empty' },
+  { keys: ['Tab'], label: 'Insert 2 spaces inside a fenced code block; otherwise move between controls' },
+  { keys: ['Shift', 'Esc'], label: 'Focus the prompt box' },
+  { keys: ['⌘/Ctrl', 'Shift', 'O'], label: 'Start a new chat' },
+  { keys: ['⌘/Ctrl', 'N'], label: 'Start a new chat' },
+  { keys: ['⌘/Ctrl', 'B'], label: 'Toggle the left sidebar' },
+  { keys: ['⌘/Ctrl', 'Shift', 'S'], label: 'Toggle the left sidebar' },
+  { keys: ['⌘/Ctrl', 'Shift', 'C'], label: 'Copy the last assistant response' },
 ];
 
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])';

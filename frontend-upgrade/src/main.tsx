@@ -587,15 +587,13 @@ function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isShortcutsHelpTrigger(e)) { e.preventDefault(); if (!e.repeat) setShortcutsOpen(true); return; }
-      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === ',' && !e.isComposing) {
-        e.preventDefault();
-        if (!e.repeat) navigateSection('Workspace settings');
-        return;
-      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === ',') { if (!e.isComposing) { e.preventDefault(); navigateSection('Workspace settings'); } return; }
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k' && !e.isComposing) {
         e.preventDefault();
         if (!e.repeat) setPaletteOpen(open => !open);
-      } else if (e.ctrlKey && e.altKey && !e.metaKey && !e.shiftKey && !e.isComposing) {
+        return;
+      }
+      if (e.ctrlKey && e.altKey && !e.metaKey && !e.shiftKey && !e.isComposing) {
         const match = WORKBENCH_LAUNCHER_ITEMS.find(item => item.keyCode === e.key.toLowerCase());
         if (match) {
           e.preventDefault();
@@ -605,14 +603,54 @@ function App() {
             setSection('KOVA Agent');
           }
         }
-      } else if (e.key === 'Escape' && menu) {
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === 'o' && e.shiftKey && !e.isComposing) {
+        // Ctrl/Cmd+Shift+O new chat
+        e.preventDefault();
+        if (!e.repeat) newThread();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === 'n' && !e.isComposing) {
+        // Ctrl/Cmd+N new chat
+        e.preventDefault();
+        if (!e.repeat) newThread();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && ((e.key === 'b') || (e.key === 's' && e.shiftKey)) && !e.isComposing) {
+        // Ctrl/Cmd+B / Ctrl/Cmd+Shift+S toggle sidebar
+        e.preventDefault();
+        if (!e.repeat) setLibraryHidden(!sidebarHidden);
+        return;
+      }
+      if ((e.shiftKey || e.metaKey || e.ctrlKey) && e.key === 'Escape' && !e.altKey) {
+        // Shift+Esc focuses the prompt box
+        e.preventDefault();
+        const prompt = document.querySelector<HTMLElement>('.prompt-bar__input');
+        if (prompt) prompt.focus();
+        return;
+      }
+      if (e.key === 'Escape' && menu) {
         setMenu(null);
         menuTriggerRef.current?.focus();
+      }
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === 'c' && e.shiftKey && !e.isComposing) {
+        // Ctrl/Cmd+Shift+C copy last assistant response
+        e.preventDefault();
+        const lastMsg = document.querySelector<HTMLElement>('.kova-msg-ai');
+        if (lastMsg) {
+          void navigator.clipboard.writeText(lastMsg.textContent ?? '').then(
+            () => emitToast({ category: 'product_updates', title: 'Copied last assistant response' }),
+            () => emitToast({ category: 'question_permission', title: 'Failed to copy last response' })
+          );
+        } else {
+          emitToast({ category: 'product_updates', title: 'No assistant response found' });
+        }
+        return;
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [section, menu]);
+  }, [section, menu, sidebarHidden, setLibraryHidden, newThread]);
 
   const inChat = section === 'KOVA Agent';
   const inWorkspace = !chatPages.includes(section) && !inSettings;
