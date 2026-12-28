@@ -318,7 +318,7 @@ export function defaultAppSettings(): AppSettings {
     theme: 'system',
     reducedMotion: false,
     sidebarDefaultHidden: false,
-    showFloatingAgent: true,
+    showFloatingAgent: false,
     defaultRelaySender: '',
     defaultWorkspaceId: null,
     harness: {
