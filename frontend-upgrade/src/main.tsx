@@ -40,7 +40,7 @@ import './polish.css';
 import './branched-sidebar.css';
 import './motion.css';
 import './screens/ops-studio.css';
-import HomeComposer from './HomeComposer';
+import HomeComposer, { type PastedImage } from './HomeComposer';
 import KovaStatusPanel from './KovaStatusPanel';
 import KovaWorkRun from './KovaWorkRun';
 import KovaWorkbench from './KovaWorkbench';
@@ -152,7 +152,9 @@ function App() {
   }, []);
   const [homeDraft,setHomeDraft] = useState('');
   const [homeRunPrompt,setHomeRunPrompt] = useState('');
+  const [homeRunImages,setHomeRunImages] = useState<PastedImage[] | undefined>(undefined);
   const [homeRunBusy,setHomeRunBusy] = useState(false);
+  const [homeCompacting,setHomeCompacting] = useState(false);
   const [homeHasTurns,setHomeHasTurns] = useState(false);
   const [homeStopSignal,setHomeStopSignal] = useState(0);
   const [homeCompactSignal,setHomeCompactSignal] = useState(0);
@@ -179,7 +181,35 @@ function App() {
   const updateHomeSessionUsage = useCallback((used: number, max: number) => {
     setHomeSessionUsage(current => current.used === used && current.max === max ? current : { used, max });
   }, []);
-  const clearHomeRunPrompt = useCallback(() => setHomeRunPrompt(''), []);
+  const clearHomeRunPrompt = useCallback(() => {
+    setHomeRunPrompt('');
+    setHomeRunImages(undefined);
+  }, []);
+  const handleRunOpenChanges = useCallback((filePath?: string) => {
+    setWorkbenchOpen(true);
+    setWorkbenchView('changes');
+    if (filePath) {
+      workbenchFocusTokenRef.current += 1;
+      setWorkbenchFocusFile({ path: filePath, token: workbenchFocusTokenRef.current });
+    } else {
+      setWorkbenchFocusFile(null);
+    }
+  }, []);
+  const handleRunOpenSettings = useCallback((target?: 'models' | 'vault' | 'repos') => {
+    openSettingsSection(target ?? 'repos');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const handleRunOpenConnectors = useCallback(() => {
+    navigateSection('Connectors');
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const handleRunOpenKit = useCallback((kit: KitItem) => {
+    upsertKits([kit]);
+    setActiveKitId(kit.id);
+    setWorkbenchOpen(true);
+    setWorkbenchView('kits');
+  }, [upsertKits]);
+  const handleRunRevertPrompt = useCallback((prompt: string) => setHomeDraft(prompt), []);
   const [homeExportSignal,setHomeExportSignal] = useState(0);
   const [homeUndoSignal,setHomeUndoSignal] = useState(0);
   const [availableUpdate,setAvailableUpdate] = useState<{ version: string; url: string } | null>(null);
@@ -346,9 +376,10 @@ function App() {
     }, () => { if (active) setRelayRooms([]); });
     return () => { active = false; };
   }, [available, workspaceId]);
-  function startChatSession(message: string, effort?: string) {
-    if (!message.trim()) return;
+  function startChatSession(message: string, effort?: string, images?: PastedImage[]) {
+    if (!message.trim() && !images?.length) return;
     setHomeEffort(effort);
+    setHomeRunImages(images?.length ? images : undefined);
     const hasActive = Boolean(activeSessionId && chatSessions.some(s => s.id === activeSessionId));
     if (hasActive && activeSessionId) {
       const updated = chatSessions.map(s => {
@@ -867,6 +898,7 @@ function App() {
     onOpenSettings={() => navigateSection('Workspace settings')}
     onOpenExtensions={() => openSettingsSection('extensions')}
     sessionId={activeEngineSessionId}
+    sessionUsage={homeSessionUsage}
     onOpenMemory={() => setMemoryOpen(true)}
   />;
 
@@ -1097,26 +1129,19 @@ function App() {
           permissionMode={homePermissionMode}
           onPermissionModeChange={setHomePermissionMode}
           onUsageChange={updateHomeSessionUsage}
-          onOpenChanges={filePath => {
-            setWorkbenchOpen(true);
-            setWorkbenchView('changes');
-            if (filePath) {
-              workbenchFocusTokenRef.current += 1;
-              setWorkbenchFocusFile({ path: filePath, token: workbenchFocusTokenRef.current });
-            } else {
-              setWorkbenchFocusFile(null);
-            }
-          }}
+          onOpenChanges={handleRunOpenChanges}
           engineProviderId={homeEngineProviderId}
           engineModel={homeEngineModel}
           engineEffort={homeEffort}
           onEngineModelChange={setHomeEngineModel}
           pendingPrompt={homeRunPrompt}
+          pendingImages={homeRunImages}
           resetKey={sessionResetTick}
           onClearPending={clearHomeRunPrompt}
-          onOpenSettings={target => openSettingsSection(target ?? 'repos')}
-          onOpenConnectors={() => navigateSection('Connectors')}
+          onOpenSettings={handleRunOpenSettings}
+          onOpenConnectors={handleRunOpenConnectors}
           onBusyChange={setHomeRunBusy}
+          onCompactingChange={setHomeCompacting}
           onActiveChange={setHomeHasTurns}
           onEngineSessionChange={setActiveEngineSessionId}
           stopSignal={homeStopSignal}
@@ -1125,12 +1150,7 @@ function App() {
           undoSignal={homeUndoSignal}
           onKitsExtracted={capabilities.kits ? upsertKits : undefined}
           kitsEnabled={capabilities.kits}
-          onOpenKit={kit => {
-            upsertKits([kit]);
-            setActiveKitId(kit.id);
-            setWorkbenchOpen(true);
-            setWorkbenchView('kits');
-          }}
+          onOpenKit={handleRunOpenKit}
           onForkPrompt={prompt => {
             const added = prependChatSession(chatSessions, prompt);
             if (added) {
@@ -1141,7 +1161,7 @@ function App() {
             }
             setHomeDraft(prompt);
           }}
-          onRevertPrompt={prompt => setHomeDraft(prompt)}
+          onRevertPrompt={handleRunRevertPrompt}
         />
         <div id="kova-prompt-approval" />
         {inChat && <HomeComposer
@@ -1195,6 +1215,7 @@ function App() {
             setSessionResetTick(t => t + 1);
           }}
           onCompactSession={() => setHomeCompactSignal(s => s + 1)}
+          compacting={homeCompacting}
           onExportSession={() => setHomeExportSignal(s => s + 1)}
           onPinSession={() => { if (activeSessionId) togglePinSession(activeSessionId); }}
           onUndoSession={() => setHomeUndoSignal(s => s + 1)}

@@ -1,4 +1,4 @@
-import { formatContextMeter, nextPermissionMode } from './engineRouting';
+import { formatContextMeter, modelContextWindow, nextPermissionMode } from './engineRouting';
 import { modelEfforts } from './lastModel';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -34,7 +34,13 @@ import type { WorkbenchTab } from './workbenchLogic';
 import './kova-prompt.css';
 import { RELAY_MAX_BODY } from './relayChat';
 
+export type PastedImage = {
+  mediaType: string;
+  dataBase64: string;
+};
+
 const MAX_AGENT_PROMPT_BYTES = 32 * 1024;
+const MAX_PASTED_IMAGE_BYTES = 10 * 1024 * 1024;
 import {
   AGENT_RUN_POLL_MS,
   agentRunCancelPayload,
@@ -268,6 +274,7 @@ export default function HomeComposer({
   onNewSession,
   onClearSession,
   onCompactSession,
+  compacting = false,
   onExportSession,
   onPinSession,
   onUndoSession,
@@ -297,11 +304,12 @@ export default function HomeComposer({
   externalBusy?: boolean;
   onExternalStop?: () => void;
   capabilities?: CapabilitiesState;
-  onStartSession?: (message: string, effort?: string) => void;
+  onStartSession?: (message: string, effort?: string, images?: PastedImage[]) => void;
   onOpenWorkbench?: (tab: WorkbenchTab) => void;
   onNewSession?: () => void;
   onClearSession?: () => void;
   onCompactSession?: () => void;
+  compacting?: boolean;
   onExportSession?: () => void;
   onPinSession?: () => void;
   onUndoSession?: () => void;
@@ -316,6 +324,7 @@ export default function HomeComposer({
   const file = useRef<HTMLInputElement>(null);
   const fileResult = useRef<((name?: string) => void) | null>(null);
   const contents = useRef(new Map<string, string>());
+  const imagesRef = useRef(new Map<string, PastedImage>());
   const speech = useRef<SpeechInput | null>(null);
   const startSeqRef = useRef(0);
   const lastSentPromptRef = useRef('');
@@ -854,10 +863,51 @@ export default function HomeComposer({
     });
   }
 
+  async function readImageFile(selected: File): Promise<string | undefined> {
+    if (selected.size > MAX_PASTED_IMAGE_BYTES) {
+      setNotice('Choose an image smaller than 10 MB.');
+      return undefined;
+    }
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
+        reader.onerror = () => reject(new Error('Could not read the pasted image.'));
+        reader.readAsDataURL(selected);
+      });
+      const comma = dataUrl.indexOf(',');
+      const dataBase64 = comma >= 0 ? dataUrl.slice(comma + 1) : '';
+      if (!dataBase64) throw new Error('Could not decode the pasted image.');
+      const baseName = selected.name && selected.name !== 'image.png'
+        ? selected.name
+        : `pasted-image-${Date.now()}.png`;
+      let name = baseName;
+      let suffix = 2;
+      while (imagesRef.current.has(name) || contents.current.has(name)) {
+        name = `${baseName.replace(/(\.[^.]+)?$/, '')}-${suffix}$1`;
+        suffix += 1;
+      }
+      imagesRef.current.set(name, {
+        mediaType: selected.type || 'image/png',
+        dataBase64,
+      });
+      setNotice('');
+      return name;
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'Could not read the pasted image.');
+      return undefined;
+    }
+  }
+
   async function readFile(selected?: File) {
     const finish = fileResult.current;
     fileResult.current = null;
     if (!selected || !finish) { finish?.(); return; }
+    if (selected.type.startsWith('image/')) {
+      const name = await readImageFile(selected);
+      finish(name);
+      return;
+    }
     try {
       if (selected.size > RELAY_MAX_BODY) throw new Error('Choose a text file smaller than 8 KB.');
       const text = await selected.text();
@@ -966,7 +1016,15 @@ export default function HomeComposer({
       return false;
     }
     const expanded = expandAtMentions(text);
-    const message = [expanded, ...attachments.map(name => contents.current.get(name) ?? '')].filter(Boolean).join('\n');
+    const pastedImages: PastedImage[] = [];
+    const textParts: string[] = [expanded];
+    for (const name of attachments) {
+      const img = imagesRef.current.get(name);
+      if (img) pastedImages.push(img);
+      const txt = contents.current.get(name);
+      if (txt) textParts.push(txt);
+    }
+    const message = textParts.filter(Boolean).join('\n');
     const maxBytes = onStartSession ? MAX_AGENT_PROMPT_BYTES : RELAY_MAX_BODY;
     if (new TextEncoder().encode(message).byteLength > maxBytes) {
       setNotice(`The message and attachments exceed the ${Math.round(maxBytes / 1024)} KB limit. Remove a file or shorten the draft.`);
@@ -984,16 +1042,23 @@ export default function HomeComposer({
     const dispatch = resolveComposerDispatch({ modelKey, routes: enabledRoutes, available });
     if (dispatch.kind === 'direct') {
       if (starting || running) return false;
-      for (const name of attachments) contents.current.delete(name);
+      for (const name of attachments) {
+        contents.current.delete(name);
+        imagesRef.current.delete(name);
+      }
       setNotice('');
       void beginRun(dispatch.route, message, effort, draft);
       return true;
     }
-    for (const name of attachments) contents.current.delete(name);
+    for (const name of attachments) {
+      contents.current.delete(name);
+      imagesRef.current.delete(name);
+    }
     setNotice('');
     if (onStartSession) {
-      lastSentPromptRef.current = message;
-      onStartSession(message, effort);
+      const finalPrompt = message || (pastedImages.length > 0 ? 'Describe this image.' : '');
+      lastSentPromptRef.current = finalPrompt;
+      onStartSession(finalPrompt, effort, pastedImages.length ? pastedImages : undefined);
       setDraft('');
       return true;
     }
@@ -1059,8 +1124,9 @@ export default function HomeComposer({
         {!folderAbove && folderControl}
         {branchControl}
       </div>
-      {sessionUsage && sessionUsage.used > 0 && (() => {
-        const meter = formatContextMeter(sessionUsage.used, sessionUsage.max);
+      {sessionUsage && (() => {
+        const modelMax = modelContextWindow(selectedModelKey);
+        const meter = formatContextMeter(sessionUsage.used, modelMax);
         return (
           <span
             className={`kova-context-meter${meter.warn ? ' kova-context-meter--warn' : ''}`}
@@ -1068,8 +1134,8 @@ export default function HomeComposer({
           >
             <span>{meter.label}</span>
             {meter.warn && onCompactSession && (
-              <button type="button" className="kova-run-link" onClick={onCompactSession}>
-                Compact
+              <button type="button" className="kova-run-link" disabled={compacting} onClick={onCompactSession}>
+                {compacting ? 'Compacting…' : 'Compact'}
               </button>
             )}
           </span>
@@ -1108,7 +1174,7 @@ export default function HomeComposer({
   );
 
   return <div className="kova-prompt">
-    <input ref={file} type="file" accept="text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
+    <input ref={file} type="file" accept="image/*,text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
       onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
     {folderAbove && folderControl}
     {compactContext && <>{composerStatus}{composerMeta}</>}
@@ -1127,7 +1193,8 @@ export default function HomeComposer({
         else onExternalStop?.();
       }}
       onAttach={attach}
-      onDetach={name => { contents.current.delete(name); }}
+      onPasteFile={readImageFile}
+      onDetach={name => { contents.current.delete(name); imagesRef.current.delete(name); }}
       onDictate={!capabilities || capabilities.voiceInput ? dictate : undefined} onStopDictate={() => speech.current?.stop()}
       onModelChange={applyModelSelection}
       onEffortChange={effort => onEffortChange?.(effort)}

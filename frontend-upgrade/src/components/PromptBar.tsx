@@ -103,6 +103,7 @@ export interface PromptBarProps {
   onQueue?: (text: string, detail: PromptBarSendDetail) => boolean;
   onSteer?: (text: string, detail: PromptBarSendDetail) => boolean;
   onAttach?: () => string | string[] | void | Promise<string | string[] | void>;
+  onPasteFile?: (file: File) => string | void | Promise<string | void>;
   onDetach?: (file: string) => void;
   onDictate?: () => string | void | Promise<string | void>;
   background?: string;
@@ -131,7 +132,7 @@ type Row = {
   category?: string;
 };
 type Token = PromptToken;
-type Latest = Pick<PromptBarProps, 'onSend' | 'onCommandSelect' | 'onStop' | 'onAttach' | 'onDetach' | 'onDictate' | 'onModelChange' | 'onEffortChange'>;
+type Latest = Pick<PromptBarProps, 'onSend' | 'onCommandSelect' | 'onStop' | 'onAttach' | 'onPasteFile' | 'onDetach' | 'onDictate' | 'onModelChange' | 'onEffortChange'>;
 
 interface SendGlyphProps {
   busy: boolean;
@@ -294,6 +295,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onQueue,
   onSteer,
   onAttach,
+  onPasteFile,
   onDetach,
   onRecallLastPrompt,
   onDictate,
@@ -321,7 +323,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const lastOpen = useRef<string | null>(null);
   const dictation = useRef(0);
   const latest = useRef<Latest>({});
-  latest.current = { onSend, onCommandSelect, onStop, onAttach, onDetach, onDictate, onModelChange, onEffortChange };
+  latest.current = { onSend, onCommandSelect, onStop, onAttach, onPasteFile, onDetach, onDictate, onModelChange, onEffortChange };
 
   const [localDraft, setLocalDraft] = useState('');
   const draft = value ?? localDraft;
@@ -1224,6 +1226,32 @@ const PromptBar: React.FC<PromptBarProps> = ({
           onClick={e => setCaret(e.currentTarget.selectionStart)}
           onKeyUp={e => setCaret(e.currentTarget.selectionStart)}
           onKeyDown={onKeyDown}
+          onPaste={e => {
+            const pasted: File[] = [];
+            const items = e.clipboardData?.items;
+            if (items) {
+              for (const item of Array.from(items)) {
+                if (item.kind === 'file' && item.type.startsWith('image/')) {
+                  const file = item.getAsFile();
+                  if (file) pasted.push(file);
+                }
+              }
+            }
+            if (pasted.length === 0 && e.clipboardData?.files) {
+              for (const file of Array.from(e.clipboardData.files)) {
+                if (file.type.startsWith('image/')) pasted.push(file);
+              }
+            }
+            if (pasted.length === 0 || !latest.current.onPasteFile) return;
+            e.preventDefault();
+            for (const file of pasted) {
+              Promise.resolve(latest.current.onPasteFile(file)).then(name => {
+                if (typeof name === 'string' && name) {
+                  setAttachments(a => (a.includes(name) ? a : [...a, name]));
+                }
+              }).catch(() => {});
+            }
+          }}
         />
 
         <div className="prompt-bar__bar">

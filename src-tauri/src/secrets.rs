@@ -243,6 +243,138 @@ pub(crate) fn redact_secret_values(text: &str, secrets: &[&str]) -> String {
     out
 }
 
+/// Automatically scrubs common credential/token patterns (GitHub tokens, OpenAI/Anthropic/
+/// Google/Slack/GitLab/npm/PyPI/HuggingFace/AWS keys, Bearer tokens, PEM private keys,
+/// and secret env assignments) so raw credentials are never displayed in chat or tool logs.
+pub(crate) fn scrub_credential_patterns(text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    // 1. Redact PEM private key blocks
+    let mut stage = text.to_string();
+    while let Some(start) = stage.find("-----BEGIN ") {
+        let rest = &stage[start..];
+        let Some(header_rel) = rest["-----BEGIN ".len()..].find("-----") else {
+            break;
+        };
+        let header_end = "-----BEGIN ".len() + header_rel + 5;
+        let header = &rest[..header_end];
+        if !header.contains("PRIVATE KEY") {
+            break;
+        }
+        if let Some(end_marker) = rest.find("-----END ") {
+            let after_end = end_marker + "-----END ".len();
+            if let Some(tail) = rest[after_end..].find("-----") {
+                let end_pos = start + after_end + tail + 5;
+                stage.replace_range(start..end_pos.min(stage.len()), "[REDACTED_PRIVATE_KEY]");
+                continue;
+            }
+        }
+        break;
+    }
+
+    // 2. Redact known token prefixes
+    const PREFIXES: &[(&str, usize)] = &[
+        ("github_pat_", 16),
+        ("sk-or-v1-", 16),
+        ("sk-proj-", 16),
+        ("sk-ant-", 16),
+        ("sk-live-", 16),
+        ("sk-test-", 16),
+        ("ghp_", 16),
+        ("gho_", 16),
+        ("ghu_", 16),
+        ("ghs_", 16),
+        ("ghr_", 16),
+        ("glpat-", 16),
+        ("xoxb-", 16),
+        ("xoxp-", 16),
+        ("xoxa-", 16),
+        ("xoxr-", 16),
+        ("xoxs-", 16),
+        ("npm_", 16),
+        ("pypi-", 16),
+        ("hf_", 16),
+        ("AIza", 20),
+        ("AKIA", 16),
+        ("ASIA", 16),
+        ("sk-", 20),
+    ];
+    let mut out = String::with_capacity(stage.len());
+    let mut i = 0;
+    let bytes = stage.as_bytes();
+    while i < bytes.len() {
+        let slice = &stage[i..];
+        let mut matched = false;
+        let prev_is_word = i > 0
+            && (bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        if !prev_is_word {
+            for &(prefix, min_tail) in PREFIXES {
+                if let Some(tail) = slice.strip_prefix(prefix) {
+                    let tail_len = tail
+                        .bytes()
+                        .take_while(|b| {
+                            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+                        })
+                        .count();
+                    if tail_len >= min_tail {
+                        out.push_str("[REDACTED_SECRET]");
+                        i += prefix.len() + tail_len;
+                        matched = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if !matched {
+            if let Some(tail) = slice.strip_prefix("Bearer ") {
+                let tail_len = tail
+                    .bytes()
+                    .take_while(|b| !b.is_ascii_whitespace() && *b != b'"' && *b != b'\'' && *b != b',')
+                    .count();
+                if tail_len >= 20 && !tail.starts_with("[REDACTED") {
+                    out.push_str("Bearer [REDACTED_SECRET]");
+                    i += 7 + tail_len;
+                    matched = true;
+                }
+            }
+        }
+        if !matched {
+            let ch = slice.chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+
+    // 3. Redact secret env/config assignments line by line
+    let mut final_lines = Vec::with_capacity(out.lines().count().max(1));
+    for line in out.split('\n') {
+        if let Some((lhs, rhs)) = line.split_once('=').or_else(|| line.split_once(':')) {
+            let sep = if line[lhs.len()..].starts_with('=') { '=' } else { ':' };
+            let key_upper = lhs
+                .trim()
+                .trim_matches(|c| matches!(c, '"' | '\'' | '`'))
+                .to_ascii_uppercase();
+            let is_secret_key = key_upper.ends_with("_TOKEN")
+                || key_upper.ends_with("_SECRET")
+                || key_upper.ends_with("_API_KEY")
+                || key_upper.ends_with("_PASSWORD")
+                || key_upper.ends_with("_PRIVATE_KEY");
+            let val_trimmed = rhs.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+            if is_secret_key
+                && val_trimmed.len() >= 8
+                && !val_trimmed.starts_with("[REDACTED")
+                && !val_trimmed.starts_with('$')
+            {
+                final_lines.push(format!("{lhs}{sep}[REDACTED_SECRET]"));
+                continue;
+            }
+        }
+        final_lines.push(line.to_string());
+    }
+    final_lines.join("\n")
+}
+
 #[cfg(not(test))]
 pub(crate) fn scrub_file_vault_secrets(text: &str) -> String {
     let Ok(vp) = vault_path() else { return text.to_string(); };
@@ -702,6 +834,32 @@ mod tests {
         let k1 = load_or_create_vault_key_at(&kp).unwrap();
         assert_eq!(k1, load_or_create_vault_key_at(&kp).unwrap());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scrub_credential_patterns_redacts_tokens_and_preserves_normal_text() {
+        let ghp = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0");
+        assert_eq!(scrub_credential_patterns(&format!("found {ghp} here")), "found [REDACTED_SECRET] here");
+        let pat = format!("github_pat_{}", "11ABCDEFG_0123456789xyz");
+        assert_eq!(scrub_credential_patterns(&pat), "[REDACTED_SECRET]");
+        let oai = format!("sk-proj-{}", "abcdef1234567890abcdef");
+        assert_eq!(scrub_credential_patterns(&oai), "[REDACTED_SECRET]");
+        let anth = format!("sk-ant-{}", "api03-1234567890abcdef");
+        assert_eq!(scrub_credential_patterns(&anth), "[REDACTED_SECRET]");
+        let goog = format!("AIza{}", "SyA1234567890abcdefghijk");
+        assert_eq!(scrub_credential_patterns(&goog), "[REDACTED_SECRET]");
+        let aws = "AKIAIOSFODNN7EXAMPLE";
+        assert_eq!(scrub_credential_patterns(aws), "[REDACTED_SECRET]");
+        let bearer = format!("Authorization: Bearer {}", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9");
+        assert_eq!(scrub_credential_patterns(&bearer), "Authorization: Bearer [REDACTED_SECRET]");
+        assert_eq!(
+            scrub_credential_patterns("GITHUB_TOKEN=supersecretvalue123"),
+            "GITHUB_TOKEN=[REDACTED_SECRET]"
+        );
+        let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAb3NzaC1...\n-----END OPENSSH PRIVATE KEY-----";
+        assert_eq!(scrub_credential_patterns(pem), "[REDACTED_PRIVATE_KEY]");
+        assert_eq!(scrub_credential_patterns("src/main.rs:42 commit 06cf5bb7a"), "src/main.rs:42 commit 06cf5bb7a");
+        assert_eq!(scrub_credential_patterns("task-12345"), "task-12345");
     }
 
     use super::*;

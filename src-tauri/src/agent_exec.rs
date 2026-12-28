@@ -1057,14 +1057,19 @@ fn slice_output_from(full: &str, offset: usize) -> (String, usize) {
 
 fn snapshot_from_buffer(run_id: &str, b: &RunBuffer, offset: Option<usize>) -> AgentRunPoll {
     let off = offset.unwrap_or(0);
-    let (chunk, next_offset) = slice_output_from(&b.output, off);
+    let scrubbed_text = crate::secrets::scrub_credential_patterns(&b.output);
+    let (chunk, next_offset) = slice_output_from(&scrubbed_text, off);
+    let activity = b
+        .activity
+        .as_deref()
+        .map(crate::secrets::scrub_credential_patterns);
     AgentRunPoll {
         cli_session: b.cli_session.clone(),
         run_id: run_id.to_string(),
         status: b.status.clone(),
-        text: b.output.clone(),
+        text: scrubbed_text,
         usage: b.usage.clone(),
-        activity: b.activity.clone(),
+        activity,
         chunk,
         next_offset,
         done: b.done,
@@ -2053,6 +2058,26 @@ mod tests {
             Some("Tool: edit")
         );
         assert!(subscription_event_activity("codex-sub", r#"{"type":"turn.completed"}"#).is_none());
+    }
+
+    #[test]
+    fn snapshot_from_buffer_redacts_github_tokens() {
+        let tok = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0");
+        let buf = RunBuffer {
+            cli_session: None,
+            output: format!("Found token: {tok}"),
+            activity: Some(format!("echo {tok}")),
+            status: AgentRunStatus::Completed,
+            usage: None,
+            done: true,
+            exit_code: Some(0),
+            error: None,
+        };
+        let poll = snapshot_from_buffer("r1", &buf, Some(0));
+        assert!(!poll.text.contains(&tok));
+        assert!(poll.text.contains("[REDACTED_SECRET]"));
+        assert!(!poll.chunk.contains(&tok));
+        assert!(!poll.activity.unwrap_or_default().contains(&tok));
     }
 
     #[test]
