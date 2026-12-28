@@ -5228,7 +5228,10 @@ pub(crate) fn execute_tool_with_runtime(
             )
             .map_err(|e| {
                 if e.contains("Process timed out") {
-                    format!("Command '{bin}' timed out after 60s. For static sites use start_preview. For static npm projects run the build script and use start_preview on the output directory.")
+                    format!(
+                        "Command '{bin}' timed out after {}s. For static sites use start_preview. For static npm projects run the build script and use start_preview on the output directory.",
+                        CMD_TIMEOUT.as_secs()
+                    )
                 } else {
                     format!("Failed executing '{bin}': {e}")
                 }

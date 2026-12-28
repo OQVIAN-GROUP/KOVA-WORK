@@ -1810,3 +1810,8 @@
 :root[data-theme="light"] .kova-tok-number { color: #098658; }
 :root[data-theme="light"] .kova-tok-func { color: #795e26; }
 :root[data-theme="light"] .kova-tok-prop { color: #0451a5; }
+
+.kova-activity-item summary > span:not(.kova-activity-text):not(.kova-activity-file) {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
