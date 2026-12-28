@@ -882,6 +882,11 @@ fn current_utc_timestamp() -> String {
     format_utc_timestamp(secs)
 }
 
+fn current_utc_date() -> String {
+    let ts = current_utc_timestamp();
+    ts.split(['T', ' ']).next().unwrap_or(&ts).to_string()
+}
+
 fn is_simple_greeting(prompt: &str) -> bool {
     matches!(
         prompt
@@ -1412,6 +1417,82 @@ fn estimate_run_cost_usd(
 
 fn messages_byte_size(messages: &[Value]) -> usize {
     messages.iter().map(|m| m.to_string().len()).sum()
+}
+
+pub(crate) fn prune_stale_tool_outputs(
+    protocol: ApiProtocol,
+    messages: &mut [Value],
+    keep_tail: usize,
+    stale_threshold_bytes: usize,
+) -> usize {
+    if messages.len() <= keep_tail {
+        return 0;
+    }
+    let end = messages.len() - keep_tail;
+    let mut pruned = 0usize;
+    let trim_str = |s: &str| -> Option<String> {
+        if s.len() <= stale_threshold_bytes || s.starts_with("[earlier tool output trimmed") {
+            return None;
+        }
+        let preview = cap_head_tail_utf8(s, 1024);
+        Some(format!(
+            "[earlier tool output trimmed from {} bytes to save tokens — re-read if needed]\n{preview}",
+            s.len()
+        ))
+    };
+    for msg in messages.iter_mut().take(end) {
+        match protocol {
+            ApiProtocol::Gemini => {
+                if msg.get("role").and_then(Value::as_str) != Some("user") {
+                    continue;
+                }
+                if let Some(parts) = msg.get_mut("parts").and_then(Value::as_array_mut) {
+                    for part in parts {
+                        if let Some(out) = part
+                            .get_mut("functionResponse")
+                            .and_then(|fr| fr.get_mut("response"))
+                            .and_then(Value::as_object_mut)
+                            .and_then(|r| r.get_mut("output"))
+                        {
+                            if let Some(trimmed) = out.as_str().and_then(trim_str) {
+                                *out = Value::String(trimmed);
+                                pruned += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            ApiProtocol::Anthropic => {
+                if msg.get("role").and_then(Value::as_str) != Some("user") {
+                    continue;
+                }
+                if let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) {
+                    for b in blocks {
+                        if b.get("type").and_then(Value::as_str) == Some("tool_result") {
+                            if let Some(c) = b.get_mut("content") {
+                                if let Some(trimmed) = c.as_str().and_then(trim_str) {
+                                    *c = Value::String(trimmed);
+                                    pruned += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {
+                if msg.get("role").and_then(Value::as_str) != Some("tool") {
+                    continue;
+                }
+                if let Some(c) = msg.get_mut("content") {
+                    if let Some(trimmed) = c.as_str().and_then(trim_str) {
+                        *c = Value::String(trimmed);
+                        pruned += 1;
+                    }
+                }
+            }
+        }
+    }
+    pruned
 }
 
 fn compact_messages_to_budget(protocol: ApiProtocol, messages: &mut [Value], max_bytes: usize) {
@@ -7839,6 +7920,7 @@ where
             }
         }
 
+        prune_stale_tool_outputs(protocol, &mut messages, 6, 2048);
         compact_messages_to_budget(protocol, &mut messages, ctx_budget);
 
         let mut resp = {
@@ -8820,18 +8902,25 @@ pub(crate) fn start_engine_run_inner(
     let stack_line = detect_project_stack(&trusted_repo)
         .map(|s| format!("\n- Detected stack: {s}"))
         .unwrap_or_default();
-    let mut system_parts = vec![
-        custom_base.unwrap_or_else(|| default_base_prompt.to_string()),
-        format!(
-            "Environment:\n- Working directory: {}\n- Platform: {}\n- Current UTC time: {}{}",
-            if trusted_repo.as_os_str().is_empty() { "No folder selected".into() } else { trusted_repo.to_string_lossy() },
-            std::env::consts::OS,
-            current_utc_timestamp(),
-            stack_line
-        ),
-        UNTRUSTED_DATA_SECURITY_RULE.to_string(),
-        "For ordinary conversation or simple questions, answer directly and naturally without making a plan. For coding or multi-step tasks, perform the entire task end-to-end without stopping mid-way or asking whether to continue unless genuinely blocked.".to_string(),
-    ];
+    let mut system_parts = if tool_tier == ToolTier::None {
+        vec![
+            custom_base.unwrap_or_else(|| default_base_prompt.to_string()),
+            format!("Current UTC date: {}", current_utc_date()),
+        ]
+    } else {
+        vec![
+            custom_base.unwrap_or_else(|| default_base_prompt.to_string()),
+            format!(
+                "Environment:\n- Working directory: {}\n- Platform: {}\n- Current UTC date: {}{}",
+                if trusted_repo.as_os_str().is_empty() { "No folder selected".into() } else { trusted_repo.to_string_lossy() },
+                std::env::consts::OS,
+                current_utc_date(),
+                stack_line
+            ),
+            UNTRUSTED_DATA_SECURITY_RULE.to_string(),
+            "For ordinary conversation or simple questions, answer directly and naturally without making a plan. For coding or multi-step tasks, perform the entire task end-to-end without stopping mid-way or asking whether to continue unless genuinely blocked.".to_string(),
+        ]
+    };
     if let Some(at_ctx) = extract_at_file_context(&trusted_repo, &prompt) {
         system_parts.push(at_ctx);
     }
@@ -14903,5 +14992,47 @@ mod tests {
         assert_eq!(snap.usage.cache_read_tokens, 350);
         assert_eq!(snap.usage.cache_creation_tokens, 50);
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn current_utc_date_is_stable_date_only() {
+        let d = current_utc_date();
+        assert_eq!(d.len(), 10, "expected YYYY-MM-DD, got {d}");
+        assert!(!d.contains('T') && !d.contains(':'));
+    }
+
+    #[test]
+    fn prune_stale_tool_outputs_trims_old_large_results_and_preserves_recent() {
+        let big = "x".repeat(4000);
+        let small = "ok".to_string();
+
+        let mut oai = vec![
+            json!({ "role": "tool", "content": big }),
+            json!({ "role": "tool", "content": small }),
+            json!({ "role": "assistant", "content": "recent" }),
+            json!({ "role": "tool", "content": big }),
+        ];
+        let n = prune_stale_tool_outputs(ApiProtocol::OpenAiCompat, &mut oai, 2, 2048);
+        assert_eq!(n, 1);
+        assert!(oai[0]["content"].as_str().unwrap().starts_with("[earlier tool output trimmed"));
+        assert_eq!(oai[1]["content"], "ok");
+        assert_eq!(oai[3]["content"].as_str().unwrap().len(), 4000);
+
+        let mut ant = vec![
+            json!({ "role": "user", "content": [{ "type": "tool_result", "content": big }] }),
+            json!({ "role": "assistant", "content": "mid" }),
+            json!({ "role": "user", "content": [{ "type": "tool_result", "content": big }] }),
+        ];
+        assert_eq!(prune_stale_tool_outputs(ApiProtocol::Anthropic, &mut ant, 1, 2048), 1);
+        assert!(ant[0]["content"][0]["content"].as_str().unwrap().starts_with("[earlier tool output trimmed"));
+        assert_eq!(ant[2]["content"][0]["content"].as_str().unwrap().len(), 4000);
+
+        let mut gem = vec![
+            json!({ "role": "user", "parts": [{ "functionResponse": { "response": { "output": big } } }] }),
+            json!({ "role": "user", "parts": [{ "functionResponse": { "response": { "output": big } } }] }),
+        ];
+        assert_eq!(prune_stale_tool_outputs(ApiProtocol::Gemini, &mut gem, 1, 2048), 1);
+        assert!(gem[0]["parts"][0]["functionResponse"]["response"]["output"].as_str().unwrap().starts_with("[earlier tool output trimmed"));
+        assert_eq!(gem[1]["parts"][0]["functionResponse"]["response"]["output"].as_str().unwrap().len(), 4000);
     }
 }
