@@ -2676,4 +2676,187 @@ mod bm25_tests {
         assert_eq!(hits[0].file, "src/verify_auth.rs");
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn ast_chunking_splits_rust_ts_python_and_utf8_safely() {
+        let rs = "pub fn alpha() {\n    let s = \"héllo 🚀\";\n}\npub struct Beta {\n    x: i32,\n}\n";
+        let rs_chunks = chunk_code_ast(rs, "rs");
+        assert!(rs_chunks.len() >= 2);
+        assert!(rs_chunks.iter().any(|c| c.symbol.contains("alpha")));
+        assert!(rs_chunks.iter().any(|c| c.symbol.contains("Beta")));
+
+        let ts = "export function greet() { return 'hi'; }\nexport class User {}\n";
+        let ts_chunks = chunk_code_ast(ts, "ts");
+        assert_eq!(ts_chunks.len(), 2);
+
+        let py = "def foo():\n    pass\nclass Bar:\n    pass\n";
+        let py_chunks = chunk_code_ast(py, "py");
+        assert_eq!(py_chunks.len(), 2);
+    }
+
+    #[test]
+    fn rrf_and_optional_vector_rerank_fall_back_gracefully() {
+        let bm25 = vec!["a.rs".to_string(), "b.rs".to_string(), "c.rs".to_string()];
+        let vec_ids = vec!["c.rs".to_string(), "a.rs".to_string(), "b.rs".to_string()];
+        let fused = reciprocal_rank_fusion(&bm25, &vec_ids, 60.0);
+        assert_eq!(fused[0].0, "a.rs");
+
+        assert_eq!(hybrid_rerank_with_optional_vectors(&bm25, None, &[]), bm25);
+        assert!((cosine_similarity(&[1.0, 0.0], &[1.0, 0.0]) - 1.0).abs() < 1e-6);
+        assert_eq!(cosine_similarity(&[], &[]), 0.0);
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeChunk {
+    pub symbol: String,
+    pub kind: String,
+    pub start_line: usize,
+    pub end_line: usize,
+    pub content: String,
+}
+
+#[allow(dead_code)]
+fn detect_chunk_header(line: &str, lang: &str) -> Option<(String, String)> {
+    let t = line.trim_start();
+    match lang.trim().to_ascii_lowercase().as_str() {
+        "rs" | "rust" => {
+            for kw in ["pub async fn ", "pub fn ", "async fn ", "fn ", "pub struct ", "struct ", "pub enum ", "enum ", "pub trait ", "trait ", "impl ", "pub mod ", "mod "] {
+                if let Some(rest) = t.strip_prefix(kw) {
+                    let sym = rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("").to_string();
+                    if !sym.is_empty() {
+                        return Some((kw.trim().to_string(), sym));
+                    }
+                }
+            }
+            None
+        }
+        "ts" | "tsx" | "js" | "jsx" | "typescript" | "javascript" => {
+            for kw in ["export async function ", "export function ", "async function ", "function ", "export class ", "class ", "export interface ", "interface ", "export type ", "type "] {
+                if let Some(rest) = t.strip_prefix(kw) {
+                    let sym = rest.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '$').next().unwrap_or("").to_string();
+                    if !sym.is_empty() {
+                        return Some((kw.trim().to_string(), sym));
+                    }
+                }
+            }
+            None
+        }
+        "py" | "python" => {
+            for kw in ["async def ", "def ", "class "] {
+                if let Some(rest) = t.strip_prefix(kw) {
+                    let sym = rest.split(|c: char| !c.is_alphanumeric() && c != '_').next().unwrap_or("").to_string();
+                    if !sym.is_empty() {
+                        return Some((kw.trim().to_string(), sym));
+                    }
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+#[allow(dead_code)]
+pub fn chunk_code_ast(source: &str, lang: &str) -> Vec<CodeChunk> {
+    let lines: Vec<&str> = source.lines().collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let mut chunks = Vec::new();
+    let mut cur_kind = "module".to_string();
+    let mut cur_sym = "top".to_string();
+    let mut cur_start = 0usize;
+
+    for (idx, line) in lines.iter().enumerate() {
+        if let Some((kind, sym)) = detect_chunk_header(line, lang) {
+            if idx > cur_start {
+                let slice = lines[cur_start..idx].join("\n");
+                if !slice.trim().is_empty() {
+                    chunks.push(CodeChunk {
+                        symbol: cur_sym.clone(),
+                        kind: cur_kind.clone(),
+                        start_line: cur_start + 1,
+                        end_line: idx,
+                        content: slice,
+                    });
+                }
+            }
+            cur_kind = kind;
+            cur_sym = sym;
+            cur_start = idx;
+        }
+    }
+    let tail = lines[cur_start..].join("\n");
+    if !tail.trim().is_empty() {
+        chunks.push(CodeChunk {
+            symbol: cur_sym,
+            kind: cur_kind,
+            start_line: cur_start + 1,
+            end_line: lines.len(),
+            content: tail,
+        });
+    }
+    chunks
+}
+
+#[allow(dead_code)]
+pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+    if a.is_empty() || a.len() != b.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0f32;
+    let mut na = 0.0f32;
+    let mut nb = 0.0f32;
+    for (x, y) in a.iter().zip(b.iter()) {
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    let denom = na.sqrt() * nb.sqrt();
+    if denom == 0.0 { 0.0 } else { dot / denom }
+}
+
+#[allow(dead_code)]
+pub fn reciprocal_rank_fusion(
+    bm25_ids: &[String],
+    vector_ids: &[String],
+    k: f32,
+) -> Vec<(String, f32)> {
+    let mut scores: std::collections::HashMap<String, f32> = std::collections::HashMap::new();
+    for (rank, id) in bm25_ids.iter().enumerate() {
+        *scores.entry(id.clone()).or_insert(0.0) += 1.0 / (k + rank as f32 + 1.0);
+    }
+    for (rank, id) in vector_ids.iter().enumerate() {
+        *scores.entry(id.clone()).or_insert(0.0) += 1.0 / (k + rank as f32 + 1.0);
+    }
+    let mut out: Vec<(String, f32)> = scores.into_iter().collect();
+    out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
+#[allow(dead_code)]
+pub fn hybrid_rerank_with_optional_vectors(
+    bm25_ids: &[String],
+    query_vec: Option<&[f32]>,
+    doc_vecs: &[(String, Vec<f32>)],
+) -> Vec<String> {
+    let Some(qv) = query_vec else {
+        return bm25_ids.to_vec();
+    };
+    if doc_vecs.is_empty() {
+        return bm25_ids.to_vec();
+    }
+    let mut scored: Vec<(String, f32)> = doc_vecs
+        .iter()
+        .map(|(id, vec)| (id.clone(), cosine_similarity(qv, vec)))
+        .collect();
+    scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let vector_ids: Vec<String> = scored.into_iter().map(|(id, _)| id).collect();
+    reciprocal_rank_fusion(bm25_ids, &vector_ids, 60.0)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
 }

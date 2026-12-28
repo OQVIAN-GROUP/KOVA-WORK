@@ -660,6 +660,7 @@ pub fn router_estimate_cost(
     })
 }
 
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -842,4 +843,67 @@ mod tests {
         let cost = estimate_cost_usd(chutes, 1_000_000, 1_000_000);
         assert!((cost - 1.75).abs() < 1e-6);
     }
+
+    #[test]
+    fn classifies_all_four_task_complexities() {
+        assert_eq!(classify_task_complexity("hi", 0, 10), TaskComplexity::Chat);
+        assert_eq!(classify_task_complexity("fix typo in README", 1, 200), TaskComplexity::QuickEdit);
+        assert_eq!(classify_task_complexity("refactor auth middleware across files", 4, 4_000), TaskComplexity::DeepCoding);
+        assert_eq!(classify_task_complexity("design the distributed architecture", 10, 20_000), TaskComplexity::Architecture);
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskComplexity {
+    Chat,
+    QuickEdit,
+    DeepCoding,
+    Architecture,
+}
+
+#[allow(dead_code)]
+impl TaskComplexity {
+    pub fn default_tier(self) -> ModelTier {
+        match self {
+            TaskComplexity::Chat | TaskComplexity::QuickEdit => ModelTier::Fast,
+            TaskComplexity::DeepCoding => ModelTier::Balanced,
+            TaskComplexity::Architecture => ModelTier::Frontier,
+        }
+    }
+}
+
+#[allow(dead_code)]
+pub fn classify_task_complexity(
+    prompt: &str,
+    file_count: usize,
+    estimated_tokens: usize,
+) -> TaskComplexity {
+    let lc = prompt.trim().to_ascii_lowercase();
+    if file_count >= 8
+        || estimated_tokens >= 16_000
+        || lc.contains("architecture")
+        || lc.contains("system design")
+        || lc.contains("migrate")
+    {
+        return TaskComplexity::Architecture;
+    }
+    if file_count >= 2
+        || estimated_tokens >= 2_500
+        || lc.contains("refactor")
+        || lc.contains("debug")
+        || lc.contains("implement")
+    {
+        return TaskComplexity::DeepCoding;
+    }
+    if file_count == 1
+        || lc.contains("fix")
+        || lc.contains("edit")
+        || lc.contains("typo")
+        || lc.contains("rename")
+    {
+        return TaskComplexity::QuickEdit;
+    }
+    TaskComplexity::Chat
 }

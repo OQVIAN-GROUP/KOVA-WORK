@@ -1369,6 +1369,7 @@ pub fn spawn_routine_scheduler(app: AppHandle) {
     });
 }
 
+#[allow(clippy::items_after_test_module)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1693,4 +1694,109 @@ src/other.ts:9:2 - error TS2304: Cannot find name 'bar'.";
         let errs = parse_compiler_errors(raw);
         assert!(errs.iter().any(|e| e.file == "src/app.ts" && e.line == Some(12)));
     }
+}
+
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeMergeCandidate {
+    pub task_id: String,
+    pub branch: String,
+}
+
+#[allow(dead_code)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeMergeOutcome {
+    pub task_id: String,
+    pub branch: String,
+    pub merged: bool,
+    pub reason: String,
+}
+
+#[allow(dead_code)]
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeBatchMergeReport {
+    pub merged_count: usize,
+    pub rejected_count: usize,
+    pub outcomes: Vec<WorktreeMergeOutcome>,
+}
+
+/// Sequentially merges candidate worktree branches into `repo_root`, running
+/// `verify_cmd` after each merge. Rolls back any candidate that conflicts or
+/// fails verification so the repository stays clean.
+#[allow(dead_code)]
+pub fn merge_verified_worktree_batch(
+    repo_root: &Path,
+    candidates: &[WorktreeMergeCandidate],
+    verify_cmd: &str,
+) -> Result<WorktreeBatchMergeReport, String> {
+    let mut outcomes = Vec::with_capacity(candidates.len());
+    let mut merged_count = 0usize;
+    let mut rejected_count = 0usize;
+
+    for cand in candidates {
+        let prev_head = Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(repo_root)
+            .output()
+            .map_err(|e| format!("git rev-parse HEAD failed: {e}"))?;
+        let head_sha = String::from_utf8_lossy(&prev_head.stdout).trim().to_string();
+
+        let merge = Command::new("git")
+            .args(["merge", "--no-ff", "--no-edit", &cand.branch])
+            .current_dir(repo_root)
+            .output()
+            .map_err(|e| format!("git merge failed: {e}"))?;
+        if !merge.status.success() {
+            let _ = Command::new("git")
+                .args(["merge", "--abort"])
+                .current_dir(repo_root)
+                .status();
+            rejected_count += 1;
+            outcomes.push(WorktreeMergeOutcome {
+                task_id: cand.task_id.clone(),
+                branch: cand.branch.clone(),
+                merged: false,
+                reason: "merge conflict".to_string(),
+            });
+            continue;
+        }
+
+        let verify = if cfg!(windows) {
+            Command::new("cmd").args(["/C", verify_cmd]).current_dir(repo_root).output()
+        } else {
+            Command::new("sh").args(["-c", verify_cmd]).current_dir(repo_root).output()
+        }
+        .map_err(|e| format!("verify_cmd spawn failed: {e}"))?;
+
+        if verify.status.success() {
+            merged_count += 1;
+            outcomes.push(WorktreeMergeOutcome {
+                task_id: cand.task_id.clone(),
+                branch: cand.branch.clone(),
+                merged: true,
+                reason: "verified".to_string(),
+            });
+        } else {
+            let _ = Command::new("git")
+                .args(["reset", "--hard", &head_sha])
+                .current_dir(repo_root)
+                .status();
+            rejected_count += 1;
+            outcomes.push(WorktreeMergeOutcome {
+                task_id: cand.task_id.clone(),
+                branch: cand.branch.clone(),
+                merged: false,
+                reason: "verification failed; rolled back".to_string(),
+            });
+        }
+    }
+
+    Ok(WorktreeBatchMergeReport {
+        merged_count,
+        rejected_count,
+        outcomes,
+    })
 }
