@@ -5,6 +5,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, formatConversationMarkdown, formatToolDuration, parseDiffLines, resolveRunTarget, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
 import { runPollDelay } from './agentRun';
+import { createStreamBatcher } from './streamBatch';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
 import { TRUSTED_REPOS_CHANGED_EVENT, emitTrustedReposChanged, loadLastFolder, pickAndTrustFolder, pickFolderOnly } from './pickFolder';
 import { classifyKitKind, extractKitsFromOutput, kitKindLabel, type KitItem } from './kits';
@@ -981,11 +982,21 @@ export default function KovaWorkRun({
       }
     };
 
+    // Coalesce rapid engine snapshots into one render per frame (~50ms) instead
+    // of re-rendering the transcript for every SSE delta.
+    const snapshotBatcher = createStreamBatcher<EnginePoll>(res => {
+      if (res.runId !== runId) return;
+      applyEngineSnapshot(res);
+    });
+    const queueEngineSnapshot = (res: EnginePoll) => {
+      if (!isCurrent() || res.runId !== runId) return;
+      if (res.done || res.pendingApproval || res.pendingQuestion) snapshotBatcher.pushImmediate(res);
+      else snapshotBatcher.push(res);
+    };
+
     if (mode === 'engine') {
       void listen<EnginePoll>('engine-run-update', ev => {
-        if (ev.payload?.runId === runId) {
-          applyEngineSnapshot(ev.payload);
-        }
+        queueEngineSnapshot(ev.payload);
       }).then(fn => {
         if (!alive) fn();
         else unlisten = fn;
@@ -996,7 +1007,7 @@ export default function KovaWorkRun({
       if (!isCurrent()) return;
       if (mode === 'engine') {
         invoke<EnginePoll>('engine_run_poll', { runId }).then(res => {
-          applyEngineSnapshot(res);
+          queueEngineSnapshot(res);
           if (!isCurrent() || res.done) return;
           timer = window.setTimeout(poll, Math.max(1500, runPollDelay(unchangedPolls)));
         }, reason => {
@@ -1052,6 +1063,7 @@ export default function KovaWorkRun({
     else timer = window.setTimeout(poll, POLL_INTERVAL_MS);
     return () => {
       alive = false;
+      snapshotBatcher.cancel();
       if (timer !== undefined) window.clearTimeout(timer);
       if (rafScroll !== null) window.cancelAnimationFrame(rafScroll);
       if (unlisten) unlisten();
