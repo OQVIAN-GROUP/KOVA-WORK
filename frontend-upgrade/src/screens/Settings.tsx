@@ -1162,15 +1162,15 @@ export default function Settings({
 
                     <li className="sp-row">
                       <div className="sp-row-label">
-                        <label className="sp-row-title" htmlFor="sp-sidebar-default">Collapse sidebar by default</label>
-                        <p className="sp-row-desc">Keep only the workspace icon rail visible when launching the app</p>
+                        <label className="sp-row-title" htmlFor="sp-sidebar-default">Hide thread history by default</label>
+                        <p className="sp-row-desc">Open conversations with the thread history panel closed</p>
                         <span className="sp-provenance">{provenanceLabel}</span>
                       </div>
                       <div className="sp-row-control">
                         <SwitchControl
                           id="sp-sidebar-default"
                           checked={draft.sidebarDefaultHidden}
-                          label="Collapse sidebar by default"
+                          label="Hide thread history by default"
                           disabled={saving}
                           onChange={(next) => {
                             onSidebarHiddenChange(next);

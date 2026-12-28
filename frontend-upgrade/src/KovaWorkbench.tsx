@@ -1,12 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { ArrowLeft01Icon, ArrowRight01Icon, ReloadIcon } from '@hugeicons/core-free-icons';
+import { HugeiconsIcon } from '@hugeicons/react';
 import { Icon } from './screens/work-icons';
 import { TRUSTED_REPOS_CHANGED_EVENT, pickAndTrustFolder } from './pickFolder';
 import KitsPane from './KitsPane';
 import type { KitItem, KitKind } from './kits';
 import type { CapabilitiesState } from './capabilities';
-import { parseDiffFiles, resolveDiffFile, splitDiffLines, type ParsedDiffFile } from './diffLogic';
+import { parseDiffFiles, resolveDiffFile, splitDiffLines, unifiedDiffLines } from './diffLogic';
 import { listActiveRuns, type ActiveRunSummary } from './engineRuntimeIpc';
 import {
   LOCAL_DEV_BOOKMARKS,
@@ -17,7 +19,9 @@ import {
   normalizeBrowserUrl,
   parentDirWithinRoot,
   relativePathLabel,
+  resizeWorkbenchPreference,
   stripAnsi,
+  workbenchAllowed,
   type WorkbenchTab,
   type WorkbenchView,
   type WorkbenchWidthMode,
@@ -86,6 +90,7 @@ export function MiniPipIcon({ size = 15 }: { size?: number }) {
 export default function KovaWorkbench({
   open,
   widthMode,
+  widthPx = widthMode === 'wide' ? 680 : 500,
   activeView,
   onSelectView,
   onToggleWidth,
@@ -104,6 +109,7 @@ export default function KovaWorkbench({
 }: {
   open: boolean;
   widthMode: WorkbenchWidthMode;
+  widthPx?: number;
   activeView: WorkbenchView;
   onSelectView: (view: WorkbenchView) => void;
   onToggleWidth: () => void;
@@ -115,12 +121,14 @@ export default function KovaWorkbench({
   onCreateKit?: (kind: KitKind) => void;
   onUpdateKit?: (id: string, patch: { title?: string; content?: string }) => void;
   onDeleteKit?: (id: string) => void;
-  capabilities?: CapabilitiesState;
+  capabilities: CapabilitiesState;
   onResizeWidth?: (px: number) => void;
   suppressBrowser?: boolean;
   focusFile?: { path: string; token: number } | null;
 }) {
   const activeTab: WorkbenchTab | null = activeView === 'launcher' || activeView === 'diff' ? null : activeView;
+  const diffOpen = activeView === 'changes' || activeView === 'diff';
+  const browserOpen = activeTab === 'browser';
   const available = isTauri();
   const [repos, setRepos] = useState<string[]>([]);
   const [repoCwd, setRepoCwd] = useState('');
@@ -133,7 +141,9 @@ export default function KovaWorkbench({
   const [frameKey, setFrameKey] = useState(0);
   const [urlError, setUrlError] = useState('');
   const [embedErr, setEmbedErr] = useState('');
+  const [panelTools, setPanelTools] = useState(false);
   const [resizing, setResizing] = useState(false);
+  const dragStartRef = useRef<{ pointerId: number; x: number; width: number } | null>(null);
   const frameWrapRef = useRef<HTMLDivElement>(null);
   const lastEmbedUrlRef = useRef('');
 
@@ -181,10 +191,10 @@ export default function KovaWorkbench({
   const [selectedDiffFile, setSelectedDiffFile] = useState<string | null>(null);
   const [deepLinkPending, setDeepLinkPending] = useState<{ path: string; token: number } | null>(null);
   const [deepLinkMissing, setDeepLinkMissing] = useState<string | null>(null);
-  const [scrollNonce, setScrollNonce] = useState(0);
   const handledFocusTokenRef = useRef<number | null>(null);
-  const pendingScrollFileRef = useRef<string | null>(null);
-  const diffFileRefs = useRef<Record<string, HTMLElement | null>>({});
+  const diffId = useId();
+  const diffTabsRef = useRef<HTMLDivElement>(null);
+  const diffPaneRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!available) return;
@@ -260,44 +270,53 @@ export default function KovaWorkbench({
 
   const activeUrl = histIdx >= 0 ? history[histIdx] ?? '' : '';
 
-  useEffect(() => {
+  const showNativeBrowser = available && open && browserOpen && Boolean(activeUrl) && !suppressBrowser && !resizing;
+  const showBrowserRef = useRef(showNativeBrowser);
+  showBrowserRef.current = showNativeBrowser;
+
+  useLayoutEffect(() => {
     if (!available) return;
-    const shouldShow = open && activeTab === 'browser' && Boolean(activeUrl) && !suppressBrowser;
-    const sync = (forceOpen: boolean) => {
-      if (!shouldShow || !frameWrapRef.current) {
-        void invoke('browser_embed_sync', { visible: false, x: 0, y: 0, width: 0, height: 0 }).catch(() => {});
+    const hide = () => { void invoke('browser_embed_sync', { visible: false, x: 0, y: 0, width: 0, height: 0 }).catch(() => {}); };
+    const frame = frameWrapRef.current;
+    if (!showNativeBrowser || !frame) {
+      hide();
+      return;
+    }
+
+    let raf = 0;
+    const sync = () => {
+      raf = 0;
+      const bounds = frame.getBoundingClientRect();
+      if (bounds.width < 80 || bounds.height < 80) {
+        hide();
         return;
       }
-      const r = frameWrapRef.current.getBoundingClientRect();
-      if (r.width < 80 || r.height < 80) return;
-      const bounds = { x: r.left, y: r.top, width: r.width, height: r.height };
-      const targetKey = `${activeUrl}#${frameKey}`;
-      if (forceOpen || lastEmbedUrlRef.current !== targetKey) {
-        lastEmbedUrlRef.current = targetKey;
+      const placement = { x: bounds.left, y: bounds.top, width: bounds.width, height: bounds.height };
+      const target = `${activeUrl}#${frameKey}`;
+      if (lastEmbedUrlRef.current !== target) {
+        lastEmbedUrlRef.current = target;
         setEmbedErr('');
-        void invoke('browser_embed_open', { url: activeUrl, ...bounds }).catch(err => {
-          setEmbedErr(String(err));
-        });
+        void invoke('browser_embed_open', { url: activeUrl, ...placement }).then(
+          () => { if (!showBrowserRef.current) hide(); },
+          err => { if (lastEmbedUrlRef.current === target) setEmbedErr(String(err)); },
+        );
       } else {
-        void invoke('browser_embed_sync', { visible: true, ...bounds }).catch(() => {});
+        void invoke('browser_embed_sync', { visible: true, ...placement }).catch(() => {});
       }
     };
-    const raf = window.requestAnimationFrame(() => sync(false));
-    const onWinResize = () => sync(false);
-    window.addEventListener('resize', onWinResize);
-    const ro = typeof ResizeObserver !== 'undefined' && frameWrapRef.current
-      ? new ResizeObserver(() => sync(false))
-      : null;
-    if (ro && frameWrapRef.current) ro.observe(frameWrapRef.current);
+    const schedule = () => { if (!raf) raf = window.requestAnimationFrame(sync); };
+    schedule();
+    window.addEventListener('resize', schedule);
+    window.addEventListener('scroll', schedule, true);
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
+    observer?.observe(frame);
     return () => {
       window.cancelAnimationFrame(raf);
-      window.removeEventListener('resize', onWinResize);
-      ro?.disconnect();
-      if (!shouldShow) {
-        void invoke('browser_embed_sync', { visible: false, x: 0, y: 0, width: 0, height: 0 }).catch(() => {});
-      }
+      window.removeEventListener('resize', schedule);
+      window.removeEventListener('scroll', schedule, true);
+      observer?.disconnect();
     };
-  }, [available, open, activeTab, activeUrl, frameKey, suppressBrowser, widthMode]);
+  }, [available, activeUrl, frameKey, showNativeBrowser, widthPx, panelTools]);
 
   useEffect(() => {
     if (!available) return;
@@ -334,28 +353,32 @@ export default function KovaWorkbench({
     };
   }, [available, onSelectView]);
 
-  function startResizeDrag(e: React.PointerEvent<HTMLDivElement>) {
-    if (e.button !== 0 || !onResizeWidth) return;
-    e.preventDefault();
-    const target = e.currentTarget;
-    target.setPointerCapture?.(e.pointerId);
-    setResizing(true);
-    const onMove = (ev: PointerEvent) => {
-      const raw = window.innerWidth - ev.clientX;
-      const max = Math.min(720, Math.round(window.innerWidth * 0.52));
-      const clamped = Math.max(360, Math.min(max, Math.round(raw)));
-      onResizeWidth(clamped);
-    };
-    const onUp = () => {
+  useEffect(() => {
+    if (!open) {
+      dragStartRef.current = null;
       setResizing(false);
-      target.releasePointerCapture?.(e.pointerId);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
+    }
+  }, [open]);
+
+  function startResizeDrag(event: React.PointerEvent<HTMLDivElement>) {
+    if (event.button !== 0 || !event.isPrimary || !onResizeWidth) return;
+    event.preventDefault();
+    event.currentTarget.focus({ preventScroll: true });
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragStartRef.current = { pointerId: event.pointerId, x: event.clientX, width: widthPx };
+    setResizing(true);
+  }
+
+  function resizeDrag(event: React.PointerEvent<HTMLDivElement>) {
+    const drag = dragStartRef.current;
+    if (drag?.pointerId !== event.pointerId) return;
+    onResizeWidth?.(resizeWorkbenchPreference(drag.width, event.clientX - drag.x, diffOpen));
+  }
+
+  function endResizeDrag(event: React.PointerEvent<HTMLDivElement>) {
+    if (dragStartRef.current?.pointerId !== event.pointerId) return;
+    dragStartRef.current = null;
+    setResizing(false);
   }
 
   function navigateBrowser(raw: string) {
@@ -660,6 +683,9 @@ export default function KovaWorkbench({
     try {
       const res = await invoke<GitDiffSummary>('git_diff_summary', { cwd: requestedCwd });
       if (requestId !== diffRequestRef.current || repoCwdRef.current !== requestedCwd) return;
+      if (res.cwd !== requestedCwd || !res.ok) {
+        throw new Error(res.cwd === requestedCwd ? res.status || 'Git diff unavailable.' : 'The selected project folder is unavailable.');
+      }
       setDiffData(res);
     } catch (err) {
       if (requestId !== diffRequestRef.current || repoCwdRef.current !== requestedCwd) return;
@@ -671,14 +697,22 @@ export default function KovaWorkbench({
   }, [available, repoCwd]);
 
   useEffect(() => {
-    if (open && (activeTab === 'changes' || activeView === 'diff') && available && repoCwd) {
-      void refreshDiff();
-    }
-  }, [open, activeTab, activeView, available, repoCwd, refreshDiff]);
+    if (open && diffOpen) void refreshDiff();
+  }, [open, diffOpen, refreshDiff, focusFile?.token]);
 
-  const parsedDiffFiles = useMemo(() => parseDiffFiles(diffData?.diff ?? ''), [diffData?.diff]);
+  const currentDiff = diffData?.cwd === repoCwd ? diffData : null;
+  const parsedDiffFiles = useMemo(() => parseDiffFiles(currentDiff?.diff ?? ''), [currentDiff?.diff]);
+  const selectedDiffIndex = Math.max(0, parsedDiffFiles.findIndex(item => item.file === selectedDiffFile));
+  const selectedDiff = parsedDiffFiles[selectedDiffIndex];
+  const diffRows = useMemo(() => {
+    if (!selectedDiff) return [];
+    return diffViewMode === 'split' ? splitDiffLines(selectedDiff.lines) : unifiedDiffLines(selectedDiff.lines);
+  }, [diffViewMode, selectedDiff]);
+  const diffTotals = useMemo(() => parsedDiffFiles.reduce(
+    (total, file) => ({ adds: total.adds + file.adds, dels: total.dels + file.dels }),
+    { adds: 0, dels: 0 },
+  ), [parsedDiffFiles]);
 
-  // Accept a deep-link target from the chat "Edited N files" list.
   useEffect(() => {
     if (!focusFile || handledFocusTokenRef.current === focusFile.token) return;
     handledFocusTokenRef.current = focusFile.token;
@@ -686,47 +720,31 @@ export default function KovaWorkbench({
     setDeepLinkPending(focusFile);
   }, [focusFile]);
 
-  // Ensure the diff is fresh when a deep-link arrives while already on Changes.
   useEffect(() => {
-    if (!focusFile || !open || activeTab !== 'changes' || !available || !repoCwd) return;
-    void refreshDiff();
-  }, [focusFile?.token, open, activeTab, available, repoCwd, refreshDiff]);
-
-  // Resolve the pending target against the loaded diff files.
-  useEffect(() => {
-    if (!deepLinkPending || !open || activeTab !== 'changes') return;
-    if (!available) {
-      setDeepLinkMissing(deepLinkPending.path);
-      setDeepLinkPending(null);
-      return;
-    }
-    if (!repoCwd || diffLoading) return;
-    if (diffData === null && !diffErr) return;
+    if (!deepLinkPending || !open || !diffOpen) return;
+    if (available && (!repoCwd || diffLoading || (currentDiff === null && !diffErr))) return;
     const match = resolveDiffFile(deepLinkPending.path, parsedDiffFiles.map(item => item.file));
     if (match) {
       setSelectedDiffFile(match);
       setDeepLinkMissing(null);
-      pendingScrollFileRef.current = match;
-      setScrollNonce(n => n + 1);
     } else {
       setDeepLinkMissing(deepLinkPending.path);
     }
     setDeepLinkPending(null);
-  }, [deepLinkPending, open, activeTab, available, repoCwd, diffLoading, diffData, diffErr, parsedDiffFiles]);
+  }, [deepLinkPending, open, diffOpen, available, repoCwd, diffLoading, currentDiff, diffErr, parsedDiffFiles]);
 
-  // Scroll the selected diff card into view once it has rendered.
-  useEffect(() => {
-    if (!selectedDiffFile) return;
-    const file = pendingScrollFileRef.current;
-    if (!file) return;
-    pendingScrollFileRef.current = null;
-    const element = diffFileRefs.current[file];
-    if (!element || typeof element.scrollIntoView !== 'function') return;
-    const frame = requestAnimationFrame(() => {
-      element.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [selectedDiffFile, scrollNonce, parsedDiffFiles]);
+  useLayoutEffect(() => {
+    if (!open || !diffOpen || !selectedDiff) return;
+    const tabs = diffTabsRef.current;
+    const tab = tabs?.querySelector('[aria-selected="true"]');
+    if (tabs && tab) {
+      const bounds = tabs.getBoundingClientRect();
+      const item = tab.getBoundingClientRect();
+      if (item.left < bounds.left) tabs.scrollLeft += item.left - bounds.left;
+      else if (item.right > bounds.right) tabs.scrollLeft += item.right - bounds.right;
+    }
+    diffPaneRef.current?.scrollTo(0, 0);
+  }, [open, diffOpen, selectedDiff?.file, focusFile?.token]);
 
   const chooseDiffViewMode = (mode: 'unified' | 'split') => {
     setDiffViewMode(mode);
@@ -737,84 +755,8 @@ export default function KovaWorkbench({
     }
   };
 
-  const renderDiffCard = (item: ParsedDiffFile, interactive: boolean) => {
-    const selected = selectedDiffFile === item.file;
-    const split = diffViewMode === 'split';
-    const splitRows = split ? splitDiffLines(item.lines) : [];
-    return (
-      <article
-        key={item.file}
-        ref={el => { diffFileRefs.current[item.file] = el; }}
-        className={`kwb-diff-file${selected ? ' kwb-diff-file--selected' : ''}`}
-      >
-        <header className="kwb-diff-head">
-          {interactive ? (
-            <button
-              type="button"
-              className="kwb-diff-path kwb-diff-path-btn"
-              title={item.file}
-              aria-pressed={selected}
-              onClick={() => setSelectedDiffFile(item.file)}
-            >
-              {item.file}
-            </button>
-          ) : (
-            <span className="kwb-diff-path" title={item.file}>{item.file}</span>
-          )}
-          <span className="kwb-diff-stats">
-            <span className="kwb-diff-add">+{item.adds}</span>
-            <span className="kwb-diff-del">-{item.dels}</span>
-          </span>
-        </header>
-        {split ? (
-          <div className="kwb-diff-split-wrap">
-            <div className="kwb-diff-split" role="group" aria-label={`Split diff for ${item.file}`}>
-              {splitRows.map((row, i) => {
-                if (row.type === 'hunk') return <div key={i} className="kwb-diff-split-hunk">{row.text}</div>;
-                if (row.type === 'meta') return <div key={i} className="kwb-diff-split-meta">{row.text}</div>;
-                return (
-                  <div key={i} className="kwb-diff-split-row">
-                    {[row.left, row.right].map((cell, cellIdx) => (
-                      <div
-                        key={cellIdx}
-                        className={`kwb-diff-split-cell${cell ? ` kwb-diff-line--${cell.kind}` : ' kwb-diff-line--empty'}`}
-                      >
-                        <span className="kwb-diff-ln">{cell?.lineNo ?? ''}</span>
-                        <span className="kwb-diff-text">{cell ? (cell.text || ' ') : ''}</span>
-                      </div>
-                    ))}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        ) : (
-          <pre className="kwb-diff-code">
-            {item.lines.map((line, i) => (
-              <div
-                key={i}
-                className={line.startsWith('+') ? 'kwb-diff-line kwb-diff-add' : line.startsWith('-') ? 'kwb-diff-line kwb-diff-del' : line.startsWith('@@') ? 'kwb-diff-line kwb-diff-hunk' : 'kwb-diff-line'}
-              >
-                {line || ' '}
-              </div>
-            ))}
-          </pre>
-        )}
-      </article>
-    );
-  };
-
-  const tabAllowed = (id: WorkbenchTab | 'diff'): boolean => {
-    if (!capabilities) return true;
-    if (id === 'kits') return capabilities.kits;
-    if (id === 'browser') return capabilities.browser;
-    if (id === 'terminal') return capabilities.terminal;
-    if (id === 'computer') return capabilities.computer;
-    if (id === 'files') return capabilities.files;
-    return capabilities.gitReview;
-  };
-  const visibleTabs = WORKBENCH_TABS.filter(t => tabAllowed(t.id));
-  const visibleLauncherItems = WORKBENCH_LAUNCHER_ITEMS.filter(item => tabAllowed(item.id));
+  const visibleTabs = WORKBENCH_TABS.filter(t => workbenchAllowed(t.id, capabilities));
+  const visibleLauncherItems = WORKBENCH_LAUNCHER_ITEMS.filter(item => workbenchAllowed(item.id, capabilities));
 
   if (!open) return null;
 
@@ -836,76 +778,105 @@ export default function KovaWorkbench({
   const shellLabel = defaultShellForOs(appInfo?.os ?? 'linux').label;
   const parentDir = repoCwd && browseDir ? parentDirWithinRoot(browseDir, repoCwd) : null;
 
-  return (
-    <aside className="kwb" data-width={widthMode} aria-label="Workspace workbench">
-      <div
-        className="kwb-resize-handle"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize right panel"
-        data-dragging={resizing ? 'true' : undefined}
-        onPointerDown={startResizeDrag}
-        onDoubleClick={onToggleWidth}
-      />
-      <div className="kwb-head">
-        <div className="kwb-tabs" role="tablist" aria-label="Workbench tools">
-          <button
-            type="button"
-            className="kwb-icon-btn kwb-plus-btn"
-            aria-label="Open tool launcher"
-            title="New panel"
-            aria-pressed={activeView === 'launcher'}
-            onClick={() => onSelectView('launcher')}
-          >
-            <Icon name="plus" size={14} strokeWidth={1.85} />
-          </button>
-          {activeView !== 'launcher' && (
-            <>
-              {visibleTabs.map(tab => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  className="kwb-tab"
-                  aria-selected={activeTab === tab.id}
-                  onClick={() => onSelectView(tab.id)}
-                >
-                  <TabGlyph id={tab.id} />
-                  <span>{tab.label}</span>
-                </button>
-              ))}
-              {activeView === 'diff' && (
-                <button type="button" role="tab" className="kwb-tab" aria-selected="true" onClick={() => onSelectView('diff')}>
-                  <span>Diff</span>
-                </button>
-              )}
-            </>
+  const launcherButton = (
+    <button
+      type="button"
+      className="kwb-icon-btn kwb-plus-btn"
+      aria-label="Open tool launcher"
+      title="New panel"
+      aria-pressed={activeView === 'launcher'}
+      onClick={() => onSelectView('launcher')}
+    >
+      <Icon name="plus" size={14} strokeWidth={1.85} />
+    </button>
+  );
+  const sizeActions = (
+    <div className="kwb-head-actions">
+      <button
+        type="button"
+        className="kwb-icon-btn"
+        aria-label={widthMode === 'wide' ? 'Dock narrower workbench' : 'Widen workbench'}
+        title={widthMode === 'wide' ? 'Dock narrower' : 'Widen workbench'}
+        aria-pressed={widthMode === 'wide'}
+        onClick={onToggleWidth}
+      >
+        <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          {widthMode === 'wide' ? (
+            <path d="M9 6l6 6-6 6M15 6l6 6-6 6" />
+          ) : (
+            <path d="M15 6l-6 6 6 6M9 6l-6 6 6 6" />
           )}
-        </div>
-        <div className="kwb-head-actions">
-          <button
-            type="button"
-            className="kwb-icon-btn"
-            aria-label={widthMode === 'wide' ? 'Dock narrower workbench' : 'Widen workbench'}
-            title={widthMode === 'wide' ? 'Dock narrower' : 'Widen right panel'}
-            aria-pressed={widthMode === 'wide'}
-            onClick={onToggleWidth}
-          >
-            <svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              {widthMode === 'wide' ? (
-                <path d="M9 6l6 6-6 6M15 6l6 6-6 6" />
-              ) : (
-                <path d="M15 6l-6 6 6 6M9 6l-6 6 6 6" />
-              )}
-            </svg>
-          </button>
-          <button type="button" className="kwb-icon-btn" aria-label="Hide right panel" title="Hide right panel" onClick={onClose}>
-            <PanelRightIcon size={14} filled />
-          </button>
-        </div>
+        </svg>
+      </button>
+      <button type="button" className="kwb-icon-btn" aria-label="Close workbench" title="Close workbench" onClick={onClose}>
+        <PanelRightIcon size={14} filled />
+      </button>
+    </div>
+  );
+  const renderToolTabs = (compact: boolean) => visibleTabs.map(tab => (
+    <button key={tab.id} type="button" role={compact ? undefined : 'tab'} className="kwb-tab"
+      aria-pressed={compact ? activeTab === tab.id : undefined}
+      aria-selected={compact ? undefined : activeTab === tab.id}
+      onClick={() => { setPanelTools(false); onSelectView(tab.id); }}>
+      <TabGlyph id={tab.id} />
+      <span>{tab.label}</span>
+    </button>
+  ));
+  const panelToolsButton = (
+    <button type="button" className="kwb-icon-btn" aria-label="Workbench options" title="Workbench options"
+      aria-expanded={panelTools} aria-controls={panelTools ? `${diffId}-tools` : undefined}
+      onClick={() => setPanelTools(value => !value)}>
+      <Icon name="ellipsis" size={17} />
+    </button>
+  );
+  const moreTools = panelTools && (
+    <div id={`${diffId}-tools`} className="kwb-compact-tools">
+      <div className="kwb-compact-actions" role="group" aria-label="Workbench tools">
+        {launcherButton}
+        <div className="kwb-tabs">{renderToolTabs(true)}</div>
+        {sizeActions}
       </div>
+      {browserOpen && (
+        <div className="kwb-chips kwb-local-sites" aria-label="Local development URLs">
+          {LOCAL_DEV_BOOKMARKS.map(bookmark => (
+            <button key={bookmark.url} type="button" className="kwb-chip"
+              title={bookmark.url} onClick={() => { navigateBrowser(bookmark.url); setPanelTools(false); }}>
+              localhost:{bookmark.label}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 
-      <div className="kwb-body" role="tabpanel">
+  return (
+    <aside className="kwb" data-view={activeView} data-width={widthMode} aria-label="Workspace workbench">
+      {onResizeWidth && (
+        <div className="kwb-resize-handle" role="separator" tabIndex={0}
+          aria-orientation="vertical" aria-label="Resize workbench"
+          aria-valuemin={360} aria-valuemax={720} aria-valuenow={widthPx}
+          data-dragging={resizing ? 'true' : undefined}
+          onPointerDown={startResizeDrag} onPointerMove={resizeDrag}
+          onPointerCancel={endResizeDrag} onLostPointerCapture={endResizeDrag}
+          onDoubleClick={onToggleWidth}
+          onKeyDown={event => {
+            if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
+            event.preventDefault();
+            onResizeWidth(resizeWorkbenchPreference(widthPx, event.key === 'ArrowRight' ? 24 : -24, diffOpen));
+          }}
+        />
+      )}
+      {!browserOpen && !diffOpen && (
+        <div className="kwb-head">
+          <div className="kwb-tabs" role="tablist" aria-label="Workbench tools">
+            {launcherButton}
+            {activeView !== 'launcher' && renderToolTabs(false)}
+          </div>
+          {sizeActions}
+        </div>
+      )}
+
+      <div className="kwb-body" role={browserOpen || diffOpen ? undefined : 'tabpanel'}>
         {activeView === 'launcher' && (
           <div className="kwb-launcher" aria-label="Quick tools">
             {visibleLauncherItems.map(item => (
@@ -944,59 +915,33 @@ export default function KovaWorkbench({
             onDeleteKit={id => onDeleteKit?.(id)}
           />
         )}
-        {activeTab === 'browser' && (
+        {browserOpen && (
           <>
-            <form
-              className="kwb-toolbar"
-              onSubmit={e => { e.preventDefault(); navigateBrowser(urlInput); }}
-            >
-              <button
-                type="button"
-                className="kwb-icon-btn"
-                aria-label="Back"
-                disabled={histIdx <= 0}
-                onClick={() => {
-                  const next = histIdx - 1;
-                  setHistIdx(next);
-                  setUrlInput(history[next] ?? '');
-                }}
-              >
-                ‹
+            <form className="kwb-toolbar kwb-browser-toolbar" aria-label="Browser navigation"
+              onSubmit={event => { event.preventDefault(); navigateBrowser(urlInput); }}>
+              <button type="button" className="kwb-icon-btn" aria-label="Back" title="Back" disabled={histIdx <= 0}
+                onClick={() => { setHistIdx(histIdx - 1); setUrlInput(history[histIdx - 1] ?? ''); setUrlError(''); }}>
+                <HugeiconsIcon icon={ArrowLeft01Icon} size={16} strokeWidth={1.7} aria-hidden="true" />
               </button>
-              <button
-                type="button"
-                className="kwb-icon-btn"
-                aria-label="Forward"
+              <button type="button" className="kwb-icon-btn" aria-label="Forward" title="Forward"
                 disabled={histIdx < 0 || histIdx >= history.length - 1}
-                onClick={() => {
-                  const next = histIdx + 1;
-                  setHistIdx(next);
-                  setUrlInput(history[next] ?? '');
-                }}
-              >
-                ›
+                onClick={() => { setHistIdx(histIdx + 1); setUrlInput(history[histIdx + 1] ?? ''); setUrlError(''); }}>
+                <HugeiconsIcon icon={ArrowRight01Icon} size={16} strokeWidth={1.7} aria-hidden="true" />
               </button>
-              <input
-                className="kwb-input"
-                type="text"
-                aria-label="Browser URL"
-                placeholder="localhost:3000 or https://..."
-                value={urlInput}
-                onChange={e => setUrlInput(e.target.value)}
-              />
+              <button type="button" className="kwb-icon-btn" aria-label="Reload" title="Reload"
+                disabled={!activeUrl} onClick={() => setFrameKey(k => k + 1)}>
+                <HugeiconsIcon icon={ReloadIcon} size={16} strokeWidth={1.7} aria-hidden="true" />
+              </button>
+              <input className="kwb-input" type="text" inputMode="url" aria-label="Browser URL"
+                placeholder="localhost:3000 or https://…" value={urlInput} spellCheck={false} autoComplete="off"
+                onChange={event => setUrlInput(event.target.value)} />
               <button type="submit" className="kwb-btn">Go</button>
-              <button type="button" className="kwb-icon-btn" aria-label="Reload" disabled={!activeUrl} onClick={() => setFrameKey(k => k + 1)}>↻</button>
               <button type="button" className="kwb-icon-btn" aria-label="Open externally" title="Open externally" onClick={openExternalUrl}>
-                <Icon name="external" size={12} strokeWidth={1.8} />
+                <Icon name="external" size={15} strokeWidth={1.8} />
               </button>
+              {panelToolsButton}
             </form>
-            <div className="kwb-chips">
-              {LOCAL_DEV_BOOKMARKS.map(b => (
-                <button key={b.url} type="button" className="kwb-chip" onClick={() => navigateBrowser(b.url)}>
-                  :{b.label}
-                </button>
-              ))}
-            </div>
+            {moreTools}
             {urlError && <p className="kwb-err" role="alert">{urlError}</p>}
             <div ref={frameWrapRef} className="kwb-frame-wrap">
               {available && activeUrl ? (
@@ -1037,10 +982,7 @@ export default function KovaWorkbench({
                 </div>
               )}
             </div>
-            <div className="kwb-note">
-              <span>{available ? 'isolated native webview · main CSP intact' : 'http/https only · sandboxed iframe'}</span>
-              <span>Drag left edge to resize</span>
-            </div>
+
           </>
         )}
 
@@ -1222,112 +1164,129 @@ export default function KovaWorkbench({
           </>
         )}
 
-        {activeView === 'diff' && (
+        {diffOpen && (
           <>
-            <div className="kwb-toolbar">
-              {repoPicker}
-              {available && repoCwd && (
-                <button type="button" className="kwb-btn" disabled={diffLoading} onClick={() => void refreshDiff()}>
-                  {diffLoading ? 'Loading…' : 'Refresh'}
-                </button>
+            <div className="kwb-review-top">
+              {selectedDiff ? (
+                <div className="kwb-review-files" ref={diffTabsRef} role="tablist" aria-label="Changed files"
+                  onKeyDown={event => {
+                    const { key } = event;
+                    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return;
+                    event.preventDefault();
+                    const total = parsedDiffFiles.length;
+                    const next = key === 'Home' ? 0 : key === 'End' ? total - 1
+                      : (selectedDiffIndex + total + (key === 'ArrowLeft' ? -1 : 1)) % total;
+                    setSelectedDiffFile(parsedDiffFiles[next].file);
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>('button')[next]?.focus({ preventScroll: true });
+                  }}>
+                  {parsedDiffFiles.map((item, i) => (
+                    <button key={item.file} type="button" role="tab" id={`${diffId}-file-${i}`} title={item.file}
+                      aria-label={item.file} aria-selected={i === selectedDiffIndex} aria-controls={`${diffId}-pane`}
+                      tabIndex={i === selectedDiffIndex ? 0 : -1} onClick={() => setSelectedDiffFile(item.file)}>
+                      {item.file.split('/').pop()}
+                    </button>
+                  ))}
+                </div>
+              ) : <span className="kwb-review-empty-space" />}
+              {selectedDiff && (
+                <span className="kwb-diff-stats" aria-label={`${diffTotals.adds} additions and ${diffTotals.dels} deletions in the displayed diff`}>
+                  <span className="kwb-diff-add">+{diffTotals.adds}</span>
+                  <span className="kwb-diff-del">−{diffTotals.dels}</span>
+                </span>
               )}
+              {panelToolsButton}
             </div>
+            {moreTools}
             {diffErr && <p className="kwb-err" role="alert">{diffErr}</p>}
-            {!available ? (
-              <div className="kwb-empty">
-                <strong>Git Diff</strong>
-                <span>Live per-file diffs run inside the KOVA desktop app.</span>
-              </div>
-            ) : !repoCwd ? (
-              <div className="kwb-empty">
-                <strong>No folder selected</strong>
-                <span>Pick a local project folder to view git diffs.</span>
-                <button type="button" className="kwb-btn" onClick={() => void chooseRepoFolder()}>Choose folder…</button>
-              </div>
-            ) : diffLoading && !diffData ? (
-              <div className="kwb-empty"><span>Loading diffs…</span></div>
-            ) : parsedDiffFiles.length === 0 ? (
-              <div className="kwb-empty">
-                <strong>No diffs yet</strong>
-                <span>Working tree has no modified tracked files.</span>
-              </div>
-            ) : (
-              <div className="kwb-scroll kwb-diff-list">
-                {parsedDiffFiles.map(item => renderDiffCard(item, false))}
-                {diffData?.truncated && <span className="kwb-note">Diff truncated at 512 KB.</span>}
+            {deepLinkMissing && (
+              <div className="kwb-deeplink-missing" role="status">
+                <span>Not in the current diff: <code>{deepLinkMissing}</code></span>
+                <button type="button" className="kwb-btn" onClick={() => setDeepLinkMissing(null)}>Dismiss</button>
               </div>
             )}
-          </>
-        )}
-
-        {activeTab === 'changes' && (
-          <>
-            <div className="kwb-toolbar">
-              {repoPicker}
-              {available && repoCwd && (
-                <>
-                  <div className="kwb-view-toggle" role="group" aria-label="Diff view mode">
-                    <button
-                      type="button"
-                      className="kwb-view-toggle-btn"
-                      aria-pressed={diffViewMode === 'unified'}
-                      onClick={() => chooseDiffViewMode('unified')}
-                    >
-                      Unified
-                    </button>
-                    <button
-                      type="button"
-                      className="kwb-view-toggle-btn"
-                      aria-pressed={diffViewMode === 'split'}
-                      onClick={() => chooseDiffViewMode('split')}
-                    >
-                      Split
-                    </button>
-                  </div>
-                  <button type="button" className="kwb-btn" onClick={() => onSelectView('diff')}>Open diff</button>
-                  <button type="button" className="kwb-btn" disabled={diffLoading} onClick={() => void refreshDiff()}>
-                    {diffLoading ? 'Loading…' : 'Refresh'}
-                  </button>
-                </>
-              )}
-            </div>
-            {diffErr && <p className="kwb-err" role="alert">{diffErr}</p>}
             {!available ? (
               <div className="kwb-empty">
-                <strong>Git Review</strong>
-                <span>Live git status runs inside the KOVA desktop app.</span>
+                <strong>{activeView === 'changes' ? 'Git Review' : 'Git Diff'}</strong>
+                <span>Live repository changes are available in the KOVA desktop app.</span>
               </div>
             ) : !repoCwd ? (
               <div className="kwb-empty">
                 <strong>No folder selected</strong>
                 <span>Pick a local project folder to review changes.</span>
-                <button type="button" className="kwb-btn" onClick={() => void chooseRepoFolder()}>Choose folder…</button>
               </div>
-            ) : diffLoading && !diffData ? (
-              <div className="kwb-empty"><span>Loading changes…</span></div>
-            ) : diffData && !diffData.status ? (
-              <div className="kwb-empty">
-                <strong>Clean working tree</strong>
-                <span>No uncommitted changes in this repo.</span>
+            ) : diffLoading && !currentDiff ? (
+              <div className="kwb-empty" role="status"><span>Loading changes…</span></div>
+            ) : selectedDiff ? (
+              <div className="kwb-review-code" ref={diffPaneRef} role="tabpanel" id={`${diffId}-pane`}
+                aria-labelledby={`${diffId}-file-${selectedDiffIndex}`} tabIndex={0}
+                data-mode={diffViewMode}>
+                <div className="kwb-review-lines">
+                  {diffRows.map((row, i) => {
+                    if (row.type === 'hunk') return <div key={i} className="kwb-diff-split-hunk">{row.text}</div>;
+                    if (row.type === 'meta') return <div key={i} className="kwb-diff-split-meta">{row.text}</div>;
+                    if (diffViewMode === 'split') {
+                      return (
+                        <div key={i} className="kwb-diff-split-row">
+                          {[row.left, row.right].map((cell, side) => (
+                            <div key={side} className="kwb-diff-split-cell" data-line={cell?.kind ?? 'empty'}>
+                              <span className="kwb-diff-ln">{cell?.lineNo}</span>
+                              <code className="kwb-diff-text">{cell?.text}</code>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    }
+                    const cell = row.right ?? row.left;
+                    return (
+                      <div key={i} className="kwb-review-line" data-line={cell?.kind}>
+                        <span className="kwb-diff-ln">{row.left?.lineNo}</span>
+                        <span className="kwb-diff-ln">{row.right?.lineNo}</span>
+                        <span className="kwb-diff-mark">{cell?.kind === 'add' ? '+' : cell?.kind === 'del' ? '−' : ''}</span>
+                        <code className="kwb-diff-text">{cell?.text}</code>
+                      </div>
+                    );
+                  })}
+                </div>
+                {currentDiff?.truncated && <p className="kwb-note">Diff truncated at 512 KB.</p>}
               </div>
             ) : (
-              <div className="kwb-scroll">
-                {deepLinkMissing && (
-                  <div className="kwb-deeplink-missing" role="status">
-                    <span>Not in the current diff: <code>{deepLinkMissing}</code></span>
-                    <button type="button" className="kwb-btn" onClick={() => setDeepLinkMissing(null)}>Dismiss</button>
-                  </div>
-                )}
-                {diffData?.status && (
-                  <pre className="kwb-card kwb-diff">{diffData.status}</pre>
-                )}
-                {parsedDiffFiles.length > 0 && (
-                  <div className="kwb-diff-list kwb-diff-list--nested">
-                    {parsedDiffFiles.map(item => renderDiffCard(item, true))}
-                    {diffData?.truncated && <span className="kwb-note">Diff truncated at 512 KB.</span>}
-                  </div>
+              <div className="kwb-empty">
+                {!diffErr && (
+                  <>
+                    <strong>{currentDiff?.status ? 'No diff available' : 'Clean working tree'}</strong>
+                    <span>{currentDiff?.status ? 'See Git status for the current project.' : 'No uncommitted changes in this repo.'}</span>
+                  </>
                 )}
               </div>
+            )}
+            {available && (
+              <footer className="kwb-review-actions">
+                {currentDiff?.status && (
+                  <details className="kwb-review-status">
+                    <summary>Git status</summary>
+                    <pre className="kwb-diff">{currentDiff.status}</pre>
+                  </details>
+                )}
+                <div className="kwb-toolbar">
+                  {repoPicker}
+                  {repoCwd && (
+                    <>
+                      <div className="kwb-view-toggle" role="group" aria-label="Diff view mode">
+                        {(['unified', 'split'] as const).map(mode => (
+                          <button key={mode} type="button" className="kwb-view-toggle-btn"
+                            aria-pressed={diffViewMode === mode} onClick={() => chooseDiffViewMode(mode)}>
+                            {mode === 'unified' ? 'Unified' : 'Split'}
+                          </button>
+                        ))}
+                      </div>
+                      {activeView === 'changes' && <button type="button" className="kwb-btn" onClick={() => onSelectView('diff')}>Open diff</button>}
+                      <button type="button" className="kwb-btn" disabled={diffLoading} onClick={() => void refreshDiff()}>
+                        {diffLoading ? 'Loading…' : 'Refresh'}
+                      </button>
+                    </>
+                  )}
+                </div>
+              </footer>
             )}
           </>
         )}

@@ -272,6 +272,9 @@ export default function HomeComposer({
   onOpenShortcuts,
   onOpenPalette,
   onOpenConnect,
+  placeholder = 'Ask KOVA anything…',
+  folderAbove = false,
+  compactContext = false,
 }: {
   draft: string;
   setDraft: (value: string) => void;
@@ -303,6 +306,9 @@ export default function HomeComposer({
   onOpenShortcuts?: () => void;
   onOpenPalette?: () => void;
   onOpenConnect?: (initialQuery?: string) => void;
+  placeholder?: string;
+  folderAbove?: boolean;
+  compactContext?: boolean;
 }) {
   const available = isTauri();
   const file = useRef<HTMLInputElement>(null);
@@ -948,10 +954,90 @@ export default function HomeComposer({
     return true;
   }
 
+  const folderControl = (
+    <button
+      type="button"
+      className={`kova-meta-chip kova-meta-chip--folder${!activeFolder ? ' kova-meta-chip--required' : ''}`}
+      disabled={pickingFolder}
+      title={activeFolder ? `${activeFolder}${folderTrusted ? '' : ' (not trusted yet)'} — click to change folder` : 'Select project folder'}
+      onClick={() => void chooseFolder()}
+    >
+      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+      </svg>
+      <span>{pickingFolder ? 'Opening…' : activeFolderLabel}</span>
+      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="m6 9 6 6 6-6" />
+      </svg>
+    </button>
+  );
+
+  const composerMeta = (
+    <div className="kova-composer-meta">
+      <div className="kova-composer-meta-left">
+        {!compactContext && <span className="kova-meta-chip kova-meta-chip--static">
+          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="12" rx="2" />
+            <path d="M2 20h20" />
+          </svg>
+          <span>{available ? 'Local' : 'Preview'}</span>
+        </span>}
+        {!folderAbove && folderControl}
+      </div>
+      {sessionUsage && sessionUsage.used > 0 && (() => {
+        const meter = formatContextMeter(sessionUsage.used, sessionUsage.max);
+        return (
+          <span
+            className={`kova-context-meter${meter.warn ? ' kova-context-meter--warn' : ''}`}
+            title="Session context usage"
+          >
+            <span>{meter.label}</span>
+            {meter.warn && onCompactSession && (
+              <button type="button" className="kova-run-link" onClick={onCompactSession}>
+                Compact
+              </button>
+            )}
+          </span>
+        );
+      })()}
+      {!compactContext && <span className="kova-meta-hint">↵ send · ⇧↵ newline</span>}
+    </div>
+  );
+
+  const composerStatus = (
+    <>
+      {selectedDirectRoute && (
+        <div className="composer-mode-notice" role="status">
+          <span>
+            <strong>{EXECUTION_MODE_LABEL.direct}</strong> — sends one prompt to the API. Repository tools (read/edit files, run commands) are unavailable.
+            {codingPrompt ? ' This looks like a coding request.' : ''}
+          </span>
+          {toolCapableTarget && (
+            <button
+              type="button"
+              className="composer-run-btn"
+              onClick={() => applyModelSelection(toolCapableTarget)}
+            >
+              Switch to coding tools
+            </button>
+          )}
+        </div>
+      )}
+      {notice && <p className="composer-notice" role="status">{notice}</p>}
+      {modelsStatus && !running && <p className="composer-notice" role="status">{modelsStatus}</p>}
+      {starting && <p className="composer-notice" role="status">Starting direct completion…</p>}
+      {available && routeLoadError && !running && (
+        <p className="composer-notice" role="status">Direct completion routes unavailable ({routeLoadError}).</p>
+      )}
+    </>
+  );
+
   return <div className="kova-prompt">
     <input ref={file} type="file" accept="text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
       onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
-    <PromptBar value={draft} onChange={setDraft} placeholder="How can I help you today?"
+    {folderAbove && folderControl}
+    {compactContext && <>{composerStatus}{composerMeta}</>}
+    <PromptBar value={draft} onChange={setDraft} placeholder={placeholder}
       sources={sources} commands={visibleCommands} models={promptModels} defaultModel={defaultModelKey ?? savedModel?.modelKey ?? DEFAULT_LAST_MODEL.modelKey}
       busy={running || cancelling || externalBusy}
       onSend={(text, detail) => send(text, detail.attachments, detail.model, detail.effort)}
@@ -1018,47 +1104,8 @@ export default function HomeComposer({
       background="var(--surface)" color="var(--text)" menuBackground="var(--surface)"
       sparkColor="var(--accent)" sparkBoost={0} width={640} radius={18} maxRows={8}
       morphDuration={180} squash={0.04} tilt={0} pressScale={0.96} />
-    <div className="kova-composer-meta">
-      <div className="kova-composer-meta-left">
-        <span className="kova-meta-chip kova-meta-chip--static">
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <rect x="3" y="4" width="18" height="12" rx="2" />
-            <path d="M2 20h20" />
-          </svg>
-          <span>{available ? 'Local' : 'Preview'}</span>
-        </span>
-        <button
-          type="button"
-          className={`kova-meta-chip${!activeFolder ? ' kova-meta-chip--required' : ''}`}
-          disabled={pickingFolder}
-          title={activeFolder ? `${activeFolder}${folderTrusted ? '' : ' (not trusted yet)'} — click to change folder` : 'Select project folder'}
-          onClick={() => void chooseFolder()}
-        >
-          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-          </svg>
-          <span>{pickingFolder ? 'Opening…' : activeFolderLabel}</span>
-        </button>
-      </div>
-      {sessionUsage && sessionUsage.used > 0 && (() => {
-        const meter = formatContextMeter(sessionUsage.used, sessionUsage.max);
-        return (
-          <span
-            className={`kova-context-meter${meter.warn ? ' kova-context-meter--warn' : ''}`}
-            title="Session context usage"
-          >
-            <span>{meter.label}</span>
-            {meter.warn && onCompactSession && (
-              <button type="button" className="kova-run-link" onClick={onCompactSession}>
-                Compact
-              </button>
-            )}
-          </span>
-        );
-      })()}
-      <span className="kova-meta-hint">↵ send · ⇧↵ newline</span>
-    </div>
-    {available && folderTrusted && activeFolder && (overviewChips.length > 0 || repoOverviewError) && (
+    {!compactContext && composerMeta}
+    {!compactContext && available && folderTrusted && activeFolder && (overviewChips.length > 0 || repoOverviewError) && (
       <div className="kova-repo-overview" aria-label="Repository overview">
         {overviewChips.slice(0, 10).map(chip => (
           <span
@@ -1085,29 +1132,7 @@ export default function HomeComposer({
         )}
       </div>
     )}
-    {selectedDirectRoute && (
-      <div className="composer-mode-notice" role="status">
-        <span>
-          <strong>{EXECUTION_MODE_LABEL.direct}</strong> — sends one prompt to the API. Repository tools (read/edit files, run commands) are unavailable.
-          {codingPrompt ? ' This looks like a coding request.' : ''}
-        </span>
-        {toolCapableTarget && (
-          <button
-            type="button"
-            className="composer-run-btn"
-            onClick={() => applyModelSelection(toolCapableTarget)}
-          >
-            Switch to coding tools
-          </button>
-        )}
-      </div>
-    )}
-    {notice && <p className="composer-notice" role="status">{notice}</p>}
-    {modelsStatus && !running && <p className="composer-notice" role="status">{modelsStatus}</p>}
-    {starting && <p className="composer-notice" role="status">Starting direct completion…</p>}
-    {available && routeLoadError && !running && (
-      <p className="composer-notice" role="status">Direct completion routes unavailable ({routeLoadError}).</p>
-    )}
+    {!compactContext && composerStatus}
     {run && (
       <section className="composer-run" aria-label="Direct completion response" aria-live="polite">
         <div className="composer-run-head">

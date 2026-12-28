@@ -176,7 +176,7 @@ impl Default for AppSettings {
             theme: ThemeMode::System,
             reduced_motion: false,
             sidebar_default_hidden: false,
-            show_floating_agent: true,
+            show_floating_agent: false,
             default_relay_sender: String::new(),
             default_workspace_id: None,
             harness: HarnessSettings::default(),
@@ -917,6 +917,22 @@ mod tests {
         assert!(update_settings_at(&path, &json!({ "defaultRelaySender": "ghp_abcdef" })).is_err());
         assert!(update_settings_at(&path, &json!({ "defaultRelaySender": "line1\nline2" })).is_err());
         assert!(!path.exists());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn default_settings_hide_floating_agent_until_opted_in() {
+        let defaults = AppSettings::default();
+        assert!(!defaults.show_floating_agent);
+
+        let path = temp_config_path("floating-agent-default");
+        let loaded = get_settings_from(&path).unwrap();
+        assert!(!loaded.show_floating_agent);
+
+        let opted_in = update_settings_at(&path, &json!({ "showFloatingAgent": true })).unwrap();
+        assert!(opted_in.show_floating_agent);
+        let raw = read_config_from(&path).unwrap();
+        assert_eq!(raw["settings"]["showFloatingAgent"], true);
         cleanup(&path);
     }
 

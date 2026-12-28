@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseDiffFiles, resolveDiffFile, splitDiffLines } from '../src/diffLogic.ts';
+import { parseDiffFiles, resolveDiffFile, splitDiffLines, unifiedDiffLines } from '../src/diffLogic.ts';
 
 test('parseDiffFiles extracts per-file headers, stats, and body lines', () => {
   const raw = [
@@ -141,4 +141,15 @@ test('parseDiffFiles decodes Git UTF-8 octal paths', () => {
 -old
 +new`;
   assert.equal(parseDiffFiles(diff)[0].file, 'café.ts');
+});
+
+test('unified review keeps header-like edits in order and numbers both sides across hunks', () => {
+  const [file] = parseDiffFiles([
+    'diff --git a/a.md b/a.md', '@@ -2 +2,2 @@', '--- old', '+++ new', '+extra', '@@ -10 +11 @@', ' tail',
+  ].join('\n'));
+  assert.deepEqual([file.file, file.adds, file.dels], ['a.md', 2, 1]);
+  const rows = unifiedDiffLines(file.lines).filter(r => r.type === 'row');
+  assert.deepEqual(rows.map(r => [r.left?.lineNo, r.right?.lineNo, (r.left ?? r.right).text]), [
+    [2, undefined, '-- old'], [undefined, 2, '++ new'], [undefined, 3, 'extra'], [10, 11, 'tail'],
+  ]);
 });

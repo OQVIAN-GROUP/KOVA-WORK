@@ -76,7 +76,17 @@ jobs:
           tool: tauri-cli
 
       - name: Build native installers
-        run: cargo tauri build ${{ matrix.args }}
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          KOVA_UPDATER_PUBKEY: ${{ vars.KOVA_UPDATER_PUBKEY }}
+        shell: bash
+        run: |
+          if [ -n "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
+            cargo tauri build ${{ matrix.args }} --config '{"bundle":{"createUpdaterArtifacts":true}}'
+          else
+            cargo tauri build ${{ matrix.args }}
+          fi
 
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
@@ -86,6 +96,9 @@ jobs:
             src-tauri/target/release/bundle/**/*.AppImage
             !src-tauri/target/release/bundle/**/linuxdeploy*
             src-tauri/target/release/bundle/**/*.exe
+            src-tauri/target/release/bundle/**/*.sig
+            src-tauri/target/release/bundle/**/*.tar.gz
+            src-tauri/target/release/bundle/**/*.nsis.zip
           if-no-files-found: error
 
   publish-release:
