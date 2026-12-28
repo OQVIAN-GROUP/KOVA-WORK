@@ -829,6 +829,8 @@ function App() {
     onOpenSettings={() => navigateSection('Workspace settings')}
     onOpenExtensions={() => openSettingsSection('extensions')}
     sessionId={activeEngineSessionId}
+    contextUsedTokens={homeSessionUsage.used}
+    contextMaxTokens={homeSessionUsage.max}
     onOpenMemory={() => setMemoryOpen(true)}
   />;
 

@@ -4,9 +4,9 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { Icon } from './screens/work-icons';
 import { useVisibilityPoll } from './hooks/useVisibilityPoll';
 import { MiniPipIcon, PanelRightIcon } from './KovaWorkbench';
-import { formatCompactUsage, type WorkbenchWidthMode } from './workbenchLogic';
+import { type WorkbenchWidthMode } from './workbenchLogic';
 import { TRUSTED_REPOS_CHANGED_EVENT } from './pickFolder';
-import { RELAY_MAX_BODY } from './relayChat';
+import { resolveContextUsage, formatCompactTokens } from './contextGauge';
 import type { ReportTask } from './reportTasks';
 import {
   cancelAllRuns,
@@ -115,6 +115,8 @@ export default function KovaStatusPanel({
   onOpenExtensions,
   sessionId,
   onOpenMemory,
+  contextUsedTokens,
+  contextMaxTokens,
 }: {
   workspace: 'company' | 'personal';
   engineProvider: string;
@@ -134,6 +136,8 @@ export default function KovaStatusPanel({
   onOpenExtensions?: () => void;
   sessionId?: string | null;
   onOpenMemory?: () => void;
+  contextUsedTokens?: number;
+  contextMaxTokens?: number;
 }) {
   const available = isTauri();
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -268,8 +272,11 @@ export default function KovaStatusPanel({
   }, [available, loadLiveStatus]);
 
   const draftBytes = useMemo(() => utf8Bytes(draft), [draft]);
-  const draftPct = Math.min(100, Math.round((draftBytes / RELAY_MAX_BODY) * 100));
-  const draftTone: 'ok' | 'warn' | 'danger' = draftBytes > RELAY_MAX_BODY ? 'danger' : draftPct >= 75 ? 'warn' : 'ok';
+  const contextUsage = useMemo(
+    () => resolveContextUsage({ usedTokens: contextUsedTokens, maxTokens: contextMaxTokens, draftBytes }),
+    [contextUsedTokens, contextMaxTokens, draftBytes]
+  );
+  const { used: contextUsed, max: contextMax, pct: contextPct, tone: contextTone, ringPct: contextRingPct } = contextUsage;
 
   const taskStats = useMemo(() => {
     if (!tasks || tasks.length === 0) return null;
@@ -303,8 +310,8 @@ export default function KovaStatusPanel({
         title="Context, plugins, skills & MCP"
         onClick={() => setPopover(p => (p === 'context' ? 'none' : 'context'))}
       >
-        <UsageRing pct={draftPct} tone={draftTone} />
-        <span>{formatCompactUsage(draftBytes)}</span>
+        <UsageRing pct={contextRingPct} tone={contextTone} />
+        <span>{formatCompactTokens(contextUsed)} · ${contextPct}%</span>
       </button>
       <button
         type="button"
@@ -388,9 +395,9 @@ export default function KovaStatusPanel({
       {open && (
         <aside className="ksp" data-open="true" aria-label="Session inspector">
           <div className="ksp-head">
-            <UsageRing pct={draftPct} tone={draftTone} />
+            <UsageRing pct={contextRingPct} tone={contextTone} />
             <span className="ksp-head-title">Context</span>
-            <span className="ksp-head-pct" data-tone={draftTone}>{draftPct}%</span>
+            <span className="ksp-head-pct" data-tone={contextTone}>{contextPct}%</span>
             <span className="ksp-head-chip" data-live={liveOnline ? 'true' : undefined}>
               {available ? 'Desktop' : 'Preview'}
             </span>
@@ -475,13 +482,13 @@ export default function KovaStatusPanel({
             >
               <Icon name="layers" size={11} strokeWidth={1.7} />
               <span>Usage</span>
-              <span className="ksp-group-meta" data-tone={draftTone}>{formatBytes(draftBytes)} / 8 KB</span>
+              <span className="ksp-group-meta" data-tone={contextTone}>{formatCompactTokens(contextUsed)} / {formatCompactTokens(contextMax)}</span>
               <Icon name="chevron-down" size={10} strokeWidth={2} className="ksp-chevron" />
             </button>
             {sectionsOpen.context && (
               <div className="ksp-group-body">
-                <div className="ksp-meter" role="progressbar" aria-label="Draft size" aria-valuemin={0} aria-valuemax={RELAY_MAX_BODY} aria-valuenow={Math.min(draftBytes, RELAY_MAX_BODY)}>
-                  <span className="ksp-meter-fill" data-tone={draftTone} style={{ transform: `scaleX(${draftPct / 100})` }} />
+                <div className="ksp-meter" role="progressbar" aria-label="Context tokens" aria-valuemin={0} aria-valuemax={contextMax} aria-valuenow={Math.min(contextUsed, contextMax)}>
+                  <span className="ksp-meter-fill" data-tone={contextTone} style={{ transform: `scaleX(${contextRingPct / 100})` }} />
                 </div>
                 <div className="ksp-row">
                   <span className="ksp-row-key">
