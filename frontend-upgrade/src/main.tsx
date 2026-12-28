@@ -463,7 +463,7 @@ function App() {
     }
     saveChatSessions(sessionScope, next);
   }
-  const [botEnabled,setBotEnabled] = useState(() => safeGetItem('kova-bot-enabled') === 'true');
+  const [botEnabled,setBotEnabled] = useState(() => readBrowserSettings().showFloatingAgent);
   const [capabilities,setCapabilities] = useState<CapabilitiesState>(() => loadCapabilities());
   useEffect(() => {
     const sync = (ev: Event) => {

@@ -15,6 +15,7 @@ import {
   normalizeAppSettings,
   parseSettingsMeta,
   parseSettingsSectionFromHash,
+  readBrowserSettings,
   resetSettingsSection,
   resolveTheme,
   validateAppSettings,
@@ -27,6 +28,23 @@ test('default settings are valid and produce an empty diff', () => {
   const defaults = defaultAppSettings();
   assert.deepEqual(validateAppSettings(defaults), {});
   assert.deepEqual(diffSettingsPatch(defaults, defaults), { patch: {}, count: 0 });
+});
+
+test('floating agent is hidden by default until the user opts in', () => {
+  const defaults = defaultAppSettings();
+  assert.equal(defaults.showFloatingAgent, false);
+  assert.equal(readBrowserSettings().showFloatingAgent, false);
+  assert.equal(normalizeAppSettings({}).showFloatingAgent, false);
+  assert.equal(normalizeAppSettings({ showFloatingAgent: true }).showFloatingAgent, true);
+  assert.equal(resetSettingsSection(defaultAppSettings(), 'all').showFloatingAgent, false);
+
+  const main = readFileSync(join(frontendRoot, 'src/main.tsx'), 'utf8');
+  const settings = readFileSync(join(frontendRoot, 'src/screens/Settings.tsx'), 'utf8');
+  const composer = readFileSync(join(frontendRoot, 'src/HomeComposer.tsx'), 'utf8');
+  assert.match(main, /useState\(\(\) => readBrowserSettings\(\)\.showFloatingAgent\)/);
+  assert.match(main, /\{botEnabled && <FloatingAgent/);
+  assert.match(settings, /floatingAssistant/);
+  assert.match(composer, /'\/hidebot'/);
 });
 
 test('normalizeAppSettings clamps bounds and rejects malformed values', () => {
