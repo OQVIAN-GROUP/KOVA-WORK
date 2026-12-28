@@ -978,6 +978,14 @@
   color: color-mix(in srgb, var(--pb-ink) 50%, transparent);
 }
 
+.prompt-bar__menu:not([data-kind='model']) .prompt-bar__group-label {
+  position: sticky;
+  top: -1px;
+  z-index: 2;
+  border-radius: 6px;
+  background: var(--pb-menu);
+}
+
 .prompt-bar__model-row {
   height: 33px;
   padding: 0 10px;
