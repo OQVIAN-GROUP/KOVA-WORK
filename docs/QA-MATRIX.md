@@ -498,6 +498,55 @@ corrupt `@` hints; the 400-file cap drops whole directories from `@` repo files.
 `scripts/e2e-smoke.mjs` Windows CLI detection fixed (`git`/`rg` now `[OK]`). Live cloud model turn
 **BLOCKED** (no provider credentials on host; loopback mock only).
 
+## Bypass default, web_fetch redirects, memory notes & command overflow (`#393`, 2026-12-29, @hsaif2208-a11y)
+
+Base: `origin/main` `619dab1` + the one-line `run_command` overflow-retain fix in `src-tauri/src/agent_engine.rs` (see F1). Windows 11 Home 10.0.26300 x64; release exe rebuilt from that tree (`17,909,248` bytes, SHA-256 `A5F8F688CBC3221420616279EBE9F2CD5B91CE1FE55A907204A78D7177B5DE3B`), rebuilt `frontend-upgrade/dist` served on `127.0.0.1:5173`; real Tauri webview over WebView2 CDP (:9367); loopback OpenAI-compatible mock (`qa393-mock`, 127.0.0.1:48063) - no provider credentials on this host, so every model call went to the loopback mock. Engine runs used the real `engine_run_start` / `engine_run_poll` IPC; the memory auto-load was additionally checked through a normal UI composer turn. App data (`%LOCALAPPDATA%\com.oqvian.kova-agent`, `%LOCALAPPDATA%\kova-agent`, `%APPDATA%\kova-agent`, `%USERPROFILE%\.kova-agent`) was backed up and restored byte-for-byte (`restoreOK=true`); `~/.kova` did not exist before the run, was created by the memory/overflow tests, captured as evidence, and removed afterwards.
+
+Evidence: `automations/evidence/issue393-bypass-redirects-memory-overflow.json`, screenshot `automations/evidence/issue393-memory-ui.png`.
+
+| Area | Check | Windows | Linux | Notes |
+| --- | --- | --- | --- | --- |
+| Bypass default (Rust engine) | `engine_run_start` with `permission_mode` omitted: normal edit + `.env` write + command, no approval pause | **PASS** | **BLOCKED** | Snapshot `permissionMode:"bypass"`, `pendingApproval` never set; 4/4 tools ok: `write_file qa393-bypass.txt` (18 B) -> `edit_file` (replaced 1) -> `write_file .env` (34 B, `QA393_ENV_TOKEN=written-in-bypass`) -> `run_command node -e console.log('QA393-CMD-OK')` (`[exit=0]` + `QA393-CMD-OK`); files verified on disk; system prompt contained `Mode: BYPASS`. No Linux host/WSL/Docker on this box. |
+| Composer default vs engine default | Web UI permission mode at launch vs `PermissionMode::default()` | **PASS (observed)** | **BLOCKED** | Composer shows `Ask` before any slash command (and sends `permissionMode` on every run); `/bypass` switches it to `Bypass`. The Rust engine defaults to `Bypass` when `permission_mode` is omitted. See F2. |
+| Explicit Ask contrast | `permission_mode:"ask"` pauses until approved | **PASS** | **BLOCKED** | `write_file qa393-ask.txt` raised `pendingApproval` (`callId call_qa393_ask-write_0`, `allowAcceptEdits true`); `engine_run_approve` -> run completed, file written. |
+| `web_fetch` redirects | 301 / 302 / 303 / 307 / 308 -> final public page | **PASS** | **BLOCKED** | `https://httpbin.org/redirect-to?...&status_code=N` for each code landed on `Example Domain` body (one hop per code, SSRF re-check per hop). |
+| `web_fetch` redirect edges | Relative `Location`, https->http, >10 hops, `file://` target | **PASS** | **BLOCKED** | `/relative-redirect/2` followed relative hops to httpbin `/get` JSON; https->http 302 `example.com` returned body; `/redirect/12` -> `Too many redirects (HTTP 302; exceeded 10 hops).`; `httpbingo` 302 to `file:///C:/Windows/win.ini` -> `Only http:// and https:// URLs are allowed`. |
+| `web_fetch` redirect to private host | Public redirector -> `http://127.0.0.1/` / `https://localhost/` | **NOT RUN** | **BLOCKED** | httpbin.org and httpbingo.org both answer **403 themselves** for loopback/private redirect targets, so no `Location` reaches the engine. Per-hop revalidation is at `agent_engine.rs:2594-2600` (`resolve_public_web_target` each hop); direct private-URL blocks were covered in `#395`. |
+| `memory_note_save` | Write `~/.kova/MEMORY.md` + `USER.md`, read back, reject bad input | **PASS** | **BLOCKED** | `memory_note_read` first returned `(empty)`; saves -> `Saved 73 bytes to C:\Users\User\.kova\MEMORY.md` / `Saved 43 bytes to C:\Users\User\.kova\USER.md` (SHA-256 `30B15DCF...` / `B1699C83...`); reads returned both notes; target `bogus` -> `Invalid memory target 'bogus' (use 'memory' or 'user')`; blank content -> `Memory content cannot be empty`. |
+| Memory auto-load (new engine session) | Fresh session (`sessionId:null`) includes both files | **PASS** | **BLOCKED** | New run with `toolAccess:"full"`: 9,649-char system prompt contained `# User instructions (USER.md)` and `# User instructions (MEMORY.md)` with both saved texts (blocks at offsets 8,367 / 8,441). |
+| Memory auto-load (UI turn) | `/bypass` + composer turn in a new session | **PASS** | **BLOCKED** | UI turn `@web Confirm what you remember about qa393.` -> mock saw the same two `# User instructions (...)` blocks on the wire; reply rendered (`QA393-DONE-ui-memory-load`), composer idle. Screenshot `issue393-memory-ui.png`. |
+| `run_command` overflow >512 KB | Full output saved to `~/.kova/tmp/tool-outputs/` and read back with `read_file` | **PASS (after fix F1)** | **BLOCKED** | 30,000-line / 1,428,878-byte stdout: tool result head+tail-capped (512 KB cap) with footer `[Full output (1428885 bytes) saved to C:\Users\User\.kova\tmp\tool-outputs\out-...-8.log - use read_file with startLine/endLine to inspect any section]`; saved file 1,428,885 B, SHA-256 `F3A18BDE...`; deep marker (stdout line 20,000) absent from the capped result, `read_file` lines 19,999-20,001 returned `[Showing lines 19999-20001 of 30001]` including `QA393-DEEP-MARKER-7f3a9c2e-DEEP`; head read lines 1-2 returned `exit=0` + `QA393-LINE-1-...`. **Before the fix (base `619dab1`):** tool result 131,112 B ending in `...[output stream capped]`, no footer, no file, `read_file` impossible - see F1. |
+| Live cloud model turn | Real provider turn | **BLOCKED** | **BLOCKED** | No provider credentials on this host; all model calls went to the loopback mock. |
+
+### Findings (`#393`)
+
+| ID | Severity | Finding |
+| --- | --- | --- |
+| F1 | **High (fixed in this PR)** | `run_command` disk-backed overflow was unreachable. The `run_command` branch called `governor::run_command_captured_with_stream(..., MAX_SUBPROCESS_RETAIN_BYTES (128 KB), ...)`, so `combined` could never exceed `MAX_TOOL_OUTPUT_BYTES` (512 KB) and the `combined.len() > MAX_TOOL_OUTPUT_BYTES` branch that calls `persist_overflow_tool_output_in` never ran; a ~1.43 MB command returned a 131,112-byte result ending `...[output stream capped]`, wrote nothing to `~/.kova/tmp/tool-outputs/`, and the deep marker could not be read. The existing unit test only exercised `persist_overflow_tool_output_in` directly. **Fix:** pass `MAX_SUBPROCESS_KILL_BYTES` (256 MB) as the retain cap for `run_command` so >512 KB output reaches the existing head/tail cap + disk persist branch (returned tool output stays capped at 512 KB; the saved file holds the full output; verified by the row above). |
+| F2 | Medium (docs/UX) | "Bypass default" is true for the Rust engine (`#[default] Bypass` in `PermissionMode`) but not for the web composer: `homePermissionMode` starts at `'ask'` (`main.tsx`) and every UI run sends `permissionMode`, so normal UI edits/commands still prompt until the user picks `/bypass` or cycles the permission chip. Clarify in user docs or align the UI default. |
+| F3 | Low | `read_file` counts the persisted `exit=0` prefix as line 1 of the overflow log, so file line numbers are stdout line numbers + 1 (the deep marker on stdout line 20,000 is file line 20,001); the footer does not mention the prefix. |
+| F4 | Info (by code inspection) | Global instruction files (`~/.kova/USER.md`, `MEMORY.md`, ...) are only injected when the tool tier is not `None` (`agent_engine.rs:9761`); greetings / short chats that select `ToolTier::None` (or greetings, which force `None`) will not see saved notes. |
+
+### Command log (Windows, v0.9.8 dev build `619dab1` + F1 fix, 2026-12-29)
+
+```text
+$ cargo build --release --manifest-path X:\src-tauri\Cargo.toml   # 619dab1 + run_command overflow retain fix
+  Finished `release` profile [optimized] | kova-agent.exe 17,909,248 B sha256 A5F8F688...5DE3B
+$ powershell -File run-app-393.ps1   # backs up app data + ~/.kova; mock :48063; static dist :5173; CDP :9367
+  engine_run_start(permission_mode omitted) -> permissionMode=bypass, no pendingApproval, 4/4 tools ok, .env 34 B written
+  engine_run_start(permission_mode=ask)     -> pendingApproval call_qa393_ask-write_0 -> approve -> completed
+  web_fetch httpbin 301/302/303/307/308     -> Example Domain body (5/5)
+  web_fetch /redirect/12                    -> Too many redirects (HTTP 302; exceeded 10 hops).
+  web_fetch /relative-redirect/2            -> followed to httpbin /get JSON
+  web_fetch httpbingo 302 -> file://...     -> Only http:// and https:// URLs are allowed
+  memory_note_save memory/user              -> Saved 73 bytes / 43 bytes; ~/.kova/MEMORY.md, USER.md
+  new engine session + UI turn              -> system prompt contains # User instructions (USER.md)/(MEMORY.md)
+  run_command node (30,000 lines, 1,428,878 B stdout)
+    -> tool result capped 512 KB + "[Full output (1428885 bytes) saved to C:\Users\User\.kova\tmp\tool-outputs\out-...-8.log ...]"
+    -> read_file 19999..20001 -> "[Showing lines 19999-20001 of 30001]" + QA393-DEEP-MARKER-7f3a9c2e-DEEP
+  restore: restoreOK=true (920/53/7/7 files, no diffs; ~/.kova removed as it was absent before)
+```
+
 ## v0.9.7 (Hotfix) startup, Linux AppImage static & subscription CLI path (`#394`, 2026-12-29, @hsaif2208-a11y)
 
 Release under test: `v0.9.7` **KOVA AGENT v0.9.7 (Hotfix)**, published 2026-12-28T13:28:08Z. Tag object `456828c` peels to commit `617c150` ("feat(engine): default PermissionMode to Bypass for uninterrupted autonomous runs"). Assets downloaded with `gh release download v0.9.7`: `KOVA.AGENT_0.9.7_x64-setup.exe` 6,806,298 B SHA-256 `A533B357...` (matches release digest), `KOVA.AGENT_0.9.7_amd64.AppImage` 87,706,104 B SHA-256 `D54C6EF0...` (matches release digest). Windows 11 Home 10.0.26300 x64, non-elevated; **no Linux host/WSL/Docker** on this box.

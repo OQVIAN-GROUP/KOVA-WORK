@@ -5222,10 +5222,16 @@ pub(crate) fn execute_tool_with_runtime(
                 let cid = call.id.clone();
                 Arc::new(move |s: &str| cb(&cid, s)) as crate::governor::OutputChunkCallback
             });
+            // Retain the full stdout/stderr (up to the kill limit) so a
+            // run_command output larger than the returned MAX_TOOL_OUTPUT_BYTES
+            // (512 KB) reaches the overflow branch below, which persists the
+            // full text to ~/.kova/tmp/tool-outputs/ for read_file. Retaining
+            // only MAX_SUBPROCESS_RETAIN_BYTES (128 KB) capped the stream first,
+            // so that branch could never run for run_command (Issue #393).
             let out = crate::governor::run_command_captured_with_stream(
                 &mut cmd,
                 CMD_TIMEOUT,
-                MAX_SUBPROCESS_RETAIN_BYTES,
+                MAX_SUBPROCESS_KILL_BYTES,
                 MAX_SUBPROCESS_KILL_BYTES,
                 Some(cancelled),
                 Some(active_child),
@@ -12233,6 +12239,7 @@ mod tests {
         let _ = Command::new("git").args(["init"]).current_dir(&repo).output();
         let _ = Command::new("git").args(["config", "user.email", "test@example.com"]).current_dir(&repo).output();
         let _ = Command::new("git").args(["config", "user.name", "Test"]).current_dir(&repo).output();
+        let _ = Command::new("git").args(["config", "core.autocrlf", "false"]).current_dir(&repo).output();
         fs::write(repo.join("f.txt"), "original\n").unwrap();
         let _ = Command::new("git").args(["add", "f.txt"]).current_dir(&repo).output();
         let _ = Command::new("git").args(["commit", "-m", "init"]).current_dir(&repo).output();
@@ -12287,6 +12294,11 @@ mod tests {
     fn run_command_supports_cwd_and_env() {
         let repo = temp_repo("cmd-cwd-env");
         fs::create_dir_all(repo.join("sub")).unwrap();
+        let command = if cfg!(windows) {
+            "cd && echo %CD% %KOVA_TEST_VAR%"
+        } else {
+            "pwd && echo $KOVA_TEST_VAR"
+        };
         let res = execute_tool(
             &repo,
             "company",
@@ -12295,7 +12307,7 @@ mod tests {
                 id: "ce1".into(),
                 name: "run_command".into(),
                 args: json!({
-                    "command": "pwd && echo $KOVA_TEST_VAR",
+                    "command": command,
                     "cwd": "sub",
                     "env": { "KOVA_TEST_VAR": "kova_ok_123" }
                 }),
@@ -12434,7 +12446,7 @@ mod tests {
             &ToolCall {
                 id: "pwd1".into(),
                 name: "run_command".into(),
-                args: json!({ "command": "pwd" }),
+                args: json!({ "command": if cfg!(windows) { "cd" } else { "pwd" } }),
             },
         );
         assert!(pwd_res.ok && pwd_res.output.contains("nested"), "{}", pwd_res.output);

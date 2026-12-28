@@ -1,0 +1,848 @@
+{
+  "issue": 393,
+  "title": "Verify Bypass default, web_fetch redirects, memory_note_save, and disk-backed command overflow",
+  "date": "2026-12-29",
+  "tester": "@hsaif2208-a11y",
+  "host": {
+    "os": "Windows 11 Home 10.0.26300 x64",
+    "linux": "NOT AVAILABLE (no Linux host/WSL/Docker on this QA box) - Linux rows BLOCKED"
+  },
+  "buildUnderTest": {
+    "base": "619dab10f82f3bcdfc7615b24a308189cab1b79f",
+    "appVersion": "0.9.8",
+    "runtime": "rust-tauri-v2",
+    "exe": {
+      "path": "X:\\src-tauri\\target\\release\\kova-agent.exe",
+      "size": 17909248,
+      "lastWriteTime": "2026-12-29T02:10:20.6317706+06:00",
+      "sha256": "A5F8F688CBC3221420616279EBE9F2CD5B91CE1FE55A907204A78D7177B5DE3B"
+    },
+    "frontend": "rebuilt frontend-upgrade/dist served on 127.0.0.1:5173 (plain cargo release build loads devUrl)"
+  },
+  "harness": {
+    "appDriver": "WebView2 CDP (port 9367) driving the real release exe",
+    "model": "loopback OpenAI-compatible mock on 127.0.0.1:48063 (provider qa393-mock) - no live cloud model turn",
+    "engineRuns": "invoked engine_run_start/engine_run_poll directly; the UI turn used the normal composer",
+    "redirectTargets": "https://httpbin.org/redirect-to (301/302/303/307/308), httpbin.org/redirect/12, /relative-redirect/2, https://httpbingo.org/redirect-to (file://)"
+  },
+  "checks": {
+    "bypassDefault": {
+      "permissionModeRequested": "(omitted)",
+      "snapshotPermissionMode": "bypass",
+      "run": {
+        "label": "bypass-default",
+        "permissionModeRequested": "(omitted)",
+        "toolAccess": "full",
+        "runId": "erun-1",
+        "sessionId": "esess-1798488958649-1",
+        "elapsedMs": 338,
+        "snapshots": 3,
+        "sawPendingApproval": false,
+        "pendingApprovalSeen": null,
+        "approval": null,
+        "start": {
+          "ok": true,
+          "ms": 15,
+          "error": null,
+          "value": {
+            "runId": "erun-1",
+            "sessionId": "esess-1798488958649-1"
+          }
+        },
+        "timedOut": null,
+        "finalText": "QA393-DONE-bypass-env",
+        "finalError": null,
+        "finalSessionId": "esess-1798488958649-1",
+        "snapshot": {
+          "runId": "erun-1",
+          "sessionId": "esess-1798488958649-1",
+          "status": "completed",
+          "done": true,
+          "error": null,
+          "text": "QA393-DONE-bypass-env",
+          "permissionMode": "bypass",
+          "turns": 5,
+          "pendingApproval": null,
+          "toolCalls": [
+            {
+              "name": "write_file",
+              "summary": "qa393-bypass.txt",
+              "ok": true,
+              "outputLength": 44,
+              "output": "Wrote 18 bytes (1 lines) to qa393-bypass.txt"
+            },
+            {
+              "name": "edit_file",
+              "summary": "qa393-bypass.txt",
+              "ok": true,
+              "outputLength": 44,
+              "output": "Replaced 1 occurrence(s) in qa393-bypass.txt"
+            },
+            {
+              "name": "write_file",
+              "summary": ".env",
+              "ok": true,
+              "outputLength": 32,
+              "output": "Wrote 34 bytes (1 lines) to .env"
+            },
+            {
+              "name": "run_command",
+              "summary": "node -e console.log('QA393-CMD-OK')",
+              "ok": true,
+              "outputLength": 29,
+              "output": "[exit=0]\nexit=0\nQA393-CMD-OK\n"
+            }
+          ]
+        }
+      },
+      "sawPendingApproval": false,
+      "firstSystemPromptContainsBypassMode": true,
+      "toolSequence": [
+        {
+          "step": 0,
+          "name": "write_file",
+          "arguments": "{\"path\":\"qa393-bypass.txt\",\"content\":\"QA393 bypass file\\n\"}"
+        },
+        {
+          "step": 1,
+          "name": "edit_file",
+          "arguments": "{\"path\":\"qa393-bypass.txt\",\"target\":\"QA393 bypass file\",\"replacement\":\"QA393 bypass file edited\"}"
+        },
+        {
+          "step": 2,
+          "name": "write_file",
+          "arguments": "{\"path\":\".env\",\"content\":\"QA393_ENV_TOKEN=written-in-bypass\\n\"}"
+        },
+        {
+          "step": 3,
+          "name": "run_command",
+          "arguments": "{\"bin\":\"node\",\"args\":[\"-e\",\"console.log('QA393-CMD-OK')\"]}"
+        }
+      ],
+      "toolResults": [
+        {
+          "name": "write_file",
+          "arguments": "{\"content\":\"QA393 bypass file\\n\",\"path\":\"qa393-bypass.txt\"}",
+          "contentLength": 44,
+          "content": "Wrote 18 bytes (1 lines) to qa393-bypass.txt"
+        },
+        {
+          "name": "edit_file",
+          "arguments": "{\"path\":\"qa393-bypass.txt\",\"replacement\":\"QA393 bypass file edited\",\"target\":\"QA393 bypass file\"}",
+          "contentLength": 44,
+          "content": "Replaced 1 occurrence(s) in qa393-bypass.txt"
+        },
+        {
+          "name": "write_file",
+          "arguments": "{\"content\":\"QA393_ENV_TOKEN=written-in-bypass\\n\",\"path\":\".env\"}",
+          "contentLength": 32,
+          "content": "Wrote 34 bytes (1 lines) to .env"
+        },
+        {
+          "name": "run_command",
+          "arguments": "{\"args\":[\"-e\",\"console.log('QA393-CMD-OK')\"],\"bin\":\"node\"}",
+          "contentLength": 29,
+          "content": "[exit=0]\nexit=0\nQA393-CMD-OK\n"
+        }
+      ],
+      "disk": {
+        "qa393-bypass.txt": {
+          "size": 25,
+          "sha256": "E74819C831A8AA0C5583604BAFAC37F788DCA236FF47EA086EF4367817091FF3",
+          "content": "QA393 bypass file edited\n"
+        },
+        "dotenv": {
+          "size": 34,
+          "sha256": "C87C420C9FEFEDFAE5920B82576DF1C8C465F53F5122024EA74850E6FFD52E6A",
+          "content": "QA393_ENV_TOKEN=written-in-bypass\n"
+        }
+      },
+      "pass": true
+    },
+    "frontendVsEngineDefaultPermission": {
+      "frontendDefaultPermission": {
+        "text": "Ask",
+        "aria": "Permission mode"
+      },
+      "frontendBeforeSlashBypass": {
+        "text": "Ask",
+        "aria": "Permission mode"
+      },
+      "frontendAfterSlashBypass": {
+        "text": "Bypass",
+        "aria": "Permission mode"
+      },
+      "rustEngineDefaultWhenOmitted": "bypass",
+      "note": "Rust engine `PermissionMode::default()` is Bypass, so engine_run_start with permission_mode omitted runs unrestricted. The web composer still starts in Ask (main.tsx homePermissionMode='ask') and sends permissionMode on every run; only an explicit /bypass switches the UI to Bypass."
+    },
+    "askModeContrast": {
+      "permissionModeRequested": "ask",
+      "run": {
+        "label": "ask-write",
+        "permissionModeRequested": "ask",
+        "toolAccess": "full",
+        "runId": "erun-2",
+        "sessionId": "esess-1798488959010-3",
+        "elapsedMs": 338,
+        "snapshots": 3,
+        "sawPendingApproval": true,
+        "pendingApprovalSeen": {
+          "callId": "call_qa393_ask-write_0",
+          "toolName": "write_file",
+          "summary": "qa393-ask.txt",
+          "argsPreview": "{\"content\":\"QA393 ask-gated file\\n\",\"path\":\"qa393-ask.txt\"}",
+          "allowAcceptEdits": true
+        },
+        "approval": {
+          "ok": true,
+          "ms": 5,
+          "error": null,
+          "value": {
+            "callId": "call_qa393_ask-write_0",
+            "decision": "approve",
+            "ok": true,
+            "runId": "erun-2"
+          }
+        },
+        "start": {
+          "ok": true,
+          "ms": 15,
+          "error": null,
+          "value": {
+            "runId": "erun-2",
+            "sessionId": "esess-1798488959010-3"
+          }
+        },
+        "timedOut": null,
+        "finalText": "QA393-DONE-ask-write",
+        "finalError": null,
+        "finalSessionId": "esess-1798488959010-3",
+        "snapshot": {
+          "runId": "erun-2",
+          "sessionId": "esess-1798488959010-3",
+          "status": "completed",
+          "done": true,
+          "error": null,
+          "text": "QA393-DONE-ask-write",
+          "permissionMode": "ask",
+          "turns": 2,
+          "pendingApproval": null,
+          "toolCalls": [
+            {
+              "name": "write_file",
+              "summary": "qa393-ask.txt",
+              "ok": true,
+              "outputLength": 41,
+              "output": "Wrote 21 bytes (1 lines) to qa393-ask.txt"
+            }
+          ]
+        }
+      },
+      "pendingApprovalSeen": {
+        "callId": "call_qa393_ask-write_0",
+        "toolName": "write_file",
+        "summary": "qa393-ask.txt",
+        "argsPreview": "{\"content\":\"QA393 ask-gated file\\n\",\"path\":\"qa393-ask.txt\"}",
+        "allowAcceptEdits": true
+      },
+      "approval": {
+        "ok": true,
+        "ms": 5,
+        "error": null,
+        "value": {
+          "callId": "call_qa393_ask-write_0",
+          "decision": "approve",
+          "ok": true,
+          "runId": "erun-2"
+        }
+      },
+      "sawPendingApproval": true,
+      "toolResults": [
+        {
+          "name": "write_file",
+          "arguments": null,
+          "contentLength": 41,
+          "content": "Wrote 21 bytes (1 lines) to qa393-ask.txt"
+        }
+      ],
+      "disk": {
+        "exists": true,
+        "size": 21,
+        "sha256": "22A95CA41D4A6360CF09C24E8F97F1761557D1644B3D17EDCBED6140C55502C2"
+      },
+      "pass": true
+    },
+    "webFetchRedirects": {
+      "run": {
+        "label": "redirects",
+        "permissionModeRequested": "(omitted)",
+        "toolAccess": "full",
+        "runId": "erun-3",
+        "sessionId": "esess-1798488959367-5",
+        "elapsedMs": 20439,
+        "snapshots": 125,
+        "sawPendingApproval": false,
+        "pendingApprovalSeen": null,
+        "approval": null,
+        "start": {
+          "ok": true,
+          "ms": 33,
+          "error": null,
+          "value": {
+            "runId": "erun-3",
+            "sessionId": "esess-1798488959367-5"
+          }
+        },
+        "timedOut": null,
+        "finalText": "QA393-DONE-redirects",
+        "finalError": null,
+        "finalSessionId": "esess-1798488959367-5",
+        "snapshot": {
+          "runId": "erun-3",
+          "sessionId": "esess-1798488959367-5",
+          "status": "completed",
+          "done": true,
+          "error": null,
+          "text": "QA393-DONE-redirects",
+          "permissionMode": "bypass",
+          "turns": 10,
+          "pendingApproval": null,
+          "toolCalls": [
+            {
+              "name": "web_fetch",
+              "summary": "web_fetch",
+              "ok": true,
+              "outputLength": 243,
+              "output": "<untrusted_external_data source=\"web_fetch\">\nExample Domain This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.\n</untrusted_external_data>"
+            },
+            {
+              "name": "web_fetch",
+              "summary": "web_fetch",
+              "ok": true,
+              "outputLength": 243,
+              "output": "<untrusted_external_data source=\"web_fetch\">\nExample Domain This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.\n</untrusted_external_data>"
+            },
+            {
+              "name": "web_fetch",
+              "summary": "web_fetch",
+              "ok": true,
+              "outputLength": 243,
+              "output": "<untrusted_external_data source=\"web_fetch\">\nExample Domain This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.\n</untrusted_external_data>"
+            },
+            {
+              "name": "web_fetch",
+              "summary": "web_fetch",
+              "ok": true,
+              "outputLength": 243,
+              "output": "<untrusted_external_data source=\"web_fetch\">\nExample Domain This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.\n</untrusted_external_data>"
+            },
+            {
+              "name": "web_fetch",
+              "summary": "web_fetch",
+              "ok": true,
+              "outputLength": 243,
+              "output": "<untrusted_external_data source=\"web_fetch\">\nExample Domain This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.\n</untrusted_external_data>"
+            },
+            {
+              "name": "web_fetch",
+              "summary": "web_fetch",
+              "ok": false,
+              "outputLength": 120,
+              "output": "<untrusted_external_data source=\"web_fetch\">\nToo many redirects (HTTP 302; exceeded 10 hops).\n</untrusted_external_data>"
+            },
+            {
+              "name": "web_fetch",
+              "summary": "web_fetch",
+              "ok": true,
+              "outputLength": 301,
+              "output": "<untrusted_external_data source=\"web_fetch\">\n{\n  \"args\": {},\n  \"headers\": {\n    \"Accept\": \"*/*\",\n    \"Host\": \"httpbin.org\",\n    \"User-Agent\": \"Mozilla/5.0 (compatible; KovaWork/1.0)\"\n  },\n  \"method\": \"GET\",\n  \"origin\": \"103.61.240.199\",\n  \"url\": \"https://httpbin.org/get\"\n}\n\n</untrusted_external_data>"
+            },
+            {
+              "name": "web_fetch",
+              "summary": "web_fetch",
+              "ok": true,
+              "outputLength": 243,
+              "output": "<untrusted_external_data source=\"web_fetch\">\nExample Domain This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes.\n</untrusted_external_data>"
+            },
+            {
+              "name": "web_fetch",
+              "summary": "web_fetch",
+              "ok": false,
+              "outputLength": 114,
+              "output": "<untrusted_external_data source=\"web_fetch\">\nOnly http:// and https:// URLs are allowed\n</untrusted_external_data>"
+            }
+          ]
+        }
+      },
+      "probes": [
+        {
+          "kind": "301",
+          "url": "https://httpbin.org/redirect-to?url=https%3A%2F%2Fexample.com%2F&status_code=301",
+          "expected": "Example Domain body",
+          "snippet": "<untrusted_external_data source=\"web_fetch\"> Example Domain This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes. </untrusted_external_da",
+          "pass": true
+        },
+        {
+          "kind": "302",
+          "url": "https://httpbin.org/redirect-to?url=https%3A%2F%2Fexample.com%2F&status_code=302",
+          "expected": "Example Domain body",
+          "snippet": "<untrusted_external_data source=\"web_fetch\"> Example Domain This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes. </untrusted_external_da",
+          "pass": true
+        },
+        {
+          "kind": "303",
+          "url": "https://httpbin.org/redirect-to?url=https%3A%2F%2Fexample.com%2F&status_code=303",
+          "expected": "Example Domain body",
+          "snippet": "<untrusted_external_data source=\"web_fetch\"> Example Domain This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes. </untrusted_external_da",
+          "pass": true
+        },
+        {
+          "kind": "307",
+          "url": "https://httpbin.org/redirect-to?url=https%3A%2F%2Fexample.com%2F&status_code=307",
+          "expected": "Example Domain body",
+          "snippet": "<untrusted_external_data source=\"web_fetch\"> Example Domain This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes. </untrusted_external_da",
+          "pass": true
+        },
+        {
+          "kind": "308",
+          "url": "https://httpbin.org/redirect-to?url=https%3A%2F%2Fexample.com%2F&status_code=308",
+          "expected": "Example Domain body",
+          "snippet": "<untrusted_external_data source=\"web_fetch\"> Example Domain This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes. </untrusted_external_da",
+          "pass": true
+        },
+        {
+          "kind": "redirect-loop (12 hops)",
+          "url": "https://httpbin.org/redirect/12",
+          "expected": "Too many redirects after 10 hops",
+          "snippet": "<untrusted_external_data source=\"web_fetch\"> Too many redirects (HTTP 302; exceeded 10 hops). </untrusted_external_data>",
+          "pass": true
+        },
+        {
+          "kind": "relative Location (/relative-redirect/2)",
+          "url": "https://httpbin.org/relative-redirect/2",
+          "expected": "follows relative hops to /get JSON",
+          "snippet": "<untrusted_external_data source=\"web_fetch\"> {   \"args\": {},   \"headers\": {     \"Accept\": \"*/*\",     \"Host\": \"httpbin.org\",     \"User-Agent\": \"Mozilla/5.0 (compatible; KovaWork/1.0)\"   },   \"method\": \"GET\",   \"origin\": \"103.61.240.199\",   \"",
+          "pass": true
+        },
+        {
+          "kind": "https -> http downgrade redirect (302)",
+          "url": "https://httpbin.org/redirect-to?url=http%3A%2F%2Fexample.com%2F&status_code=302",
+          "expected": "Example Domain body",
+          "snippet": "<untrusted_external_data source=\"web_fetch\"> Example Domain This domain is for use in documentation examples without needing permission. This is not a service; avoid relying on it for testing and monitoring purposes. </untrusted_external_da",
+          "pass": true
+        },
+        {
+          "kind": "redirect to file:// scheme",
+          "url": "https://httpbingo.org/redirect-to?status_code=302&url=file%3A%2F%2F%2FC%3A%2FWindows%2Fwin.ini",
+          "expected": "Only http:// and https:// URLs are allowed",
+          "snippet": "<untrusted_external_data source=\"web_fetch\"> Only http:// and https:// URLs are allowed </untrusted_external_data>",
+          "pass": true
+        }
+      ],
+      "pass": true,
+      "notRun": [
+        {
+          "probe": "public redirect -> http://127.0.0.1/ , https://localhost/ , private IPs",
+          "status": "NOT RUN (redirector refused)",
+          "reason": "httpbin.org and httpbingo.org return HTTP 403 themselves for loopback/private redirect targets, so the engine never receives a Location header. No public redirector on hand accepts private Targets. Direct private/loopback fetches and per-hop revalidation are covered by code inspection (resolve_public_web_target is called for every hop at agent_engine.rs:2594-2600) and by the #395 smoke (direct http://127.0.0.1/, http://localhost/, http://[::1]/, http://169.254.169.254/ all blocked)."
+        }
+      ]
+    },
+    "memoryNoteSaveAndAutoLoad": {
+      "before": {
+        "kovaDirExists": false,
+        "memoryMd": false,
+        "userMd": false
+      },
+      "saveRun": {
+        "label": "memory-save",
+        "permissionModeRequested": "(omitted)",
+        "toolAccess": "full",
+        "runId": "erun-4",
+        "sessionId": "esess-1798488979849-7",
+        "elapsedMs": 165,
+        "snapshots": 2,
+        "sawPendingApproval": false,
+        "pendingApprovalSeen": null,
+        "approval": null,
+        "start": {
+          "ok": true,
+          "ms": 35,
+          "error": null,
+          "value": {
+            "runId": "erun-4",
+            "sessionId": "esess-1798488979849-7"
+          }
+        },
+        "timedOut": null,
+        "finalText": "QA393-DONE-memory-save",
+        "finalError": null,
+        "finalSessionId": "esess-1798488979849-7",
+        "snapshot": {
+          "runId": "erun-4",
+          "sessionId": "esess-1798488979849-7",
+          "status": "completed",
+          "done": true,
+          "error": null,
+          "text": "QA393-DONE-memory-save",
+          "permissionMode": "bypass",
+          "turns": 8,
+          "pendingApproval": null,
+          "toolCalls": [
+            {
+              "name": "memory_note_read",
+              "summary": "memory_note_read",
+              "ok": true,
+              "outputLength": 7,
+              "output": "(empty)"
+            },
+            {
+              "name": "memory_note_save",
+              "summary": "memory_note_save",
+              "ok": true,
+              "outputLength": 47,
+              "output": "Saved 73 bytes to C:\\Users\\User\\.kova\\MEMORY.md"
+            },
+            {
+              "name": "memory_note_save",
+              "summary": "memory_note_save",
+              "ok": true,
+              "outputLength": 45,
+              "output": "Saved 43 bytes to C:\\Users\\User\\.kova\\USER.md"
+            },
+            {
+              "name": "memory_note_read",
+              "summary": "memory_note_read",
+              "ok": true,
+              "outputLength": 72,
+              "output": "QA393-MEMORY-FACT: kova smoke prefers tabs.\nSecond line of qa393 memory."
+            },
+            {
+              "name": "memory_note_read",
+              "summary": "memory_note_read",
+              "ok": true,
+              "outputLength": 42,
+              "output": "QA393-USER-PREF: user is the qa393 tester."
+            },
+            {
+              "name": "memory_note_save",
+              "summary": "memory_note_save",
+              "ok": false,
+              "outputLength": 54,
+              "output": "Invalid memory target 'bogus' (use 'memory' or 'user')"
+            },
+            {
+              "name": "memory_note_save",
+              "summary": "memory_note_save",
+              "ok": false,
+              "outputLength": 30,
+              "output": "Memory content cannot be empty"
+            }
+          ]
+        }
+      },
+      "saveToolResults": [
+        {
+          "name": "memory_note_read",
+          "arguments": "{\"target\":\"memory\"}",
+          "contentLength": 7,
+          "content": "(empty)"
+        },
+        {
+          "name": "memory_note_save",
+          "arguments": "{\"content\":\"QA393-MEMORY-FACT: kova smoke prefers tabs.\\nSecond line of qa393 memory.\",\"target\":\"memory\"}",
+          "contentLength": 47,
+          "content": "Saved 73 bytes to C:\\Users\\User\\.kova\\MEMORY.md"
+        },
+        {
+          "name": "memory_note_save",
+          "arguments": "{\"content\":\"QA393-USER-PREF: user is the qa393 tester.\",\"target\":\"user\"}",
+          "contentLength": 45,
+          "content": "Saved 43 bytes to C:\\Users\\User\\.kova\\USER.md"
+        },
+        {
+          "name": "memory_note_read",
+          "arguments": "{\"target\":\"memory\"}",
+          "contentLength": 72,
+          "content": "QA393-MEMORY-FACT: kova smoke prefers tabs.\nSecond line of qa393 memory."
+        },
+        {
+          "name": "memory_note_read",
+          "arguments": "{\"target\":\"user\"}",
+          "contentLength": 42,
+          "content": "QA393-USER-PREF: user is the qa393 tester."
+        },
+        {
+          "name": "memory_note_save",
+          "arguments": "{\"content\":\"x\",\"target\":\"bogus\"}",
+          "contentLength": 54,
+          "content": "Invalid memory target 'bogus' (use 'memory' or 'user')"
+        },
+        {
+          "name": "memory_note_save",
+          "arguments": "{\"content\":\"   \",\"target\":\"memory\"}",
+          "contentLength": 30,
+          "content": "Memory content cannot be empty"
+        }
+      ],
+      "disk": {
+        "kovaDirEntries": [
+          "MEMORY.md",
+          "USER.md"
+        ],
+        "MEMORY.md": {
+          "exists": true,
+          "size": 73,
+          "sha256": "30B15DCFEFBB988CBDD366F186893C4A9A98E0D930E5D286758C5F12B3C6BE2A",
+          "text": "QA393-MEMORY-FACT: kova smoke prefers tabs.\nSecond line of qa393 memory.\n"
+        },
+        "USER.md": {
+          "exists": true,
+          "size": 43,
+          "sha256": "B1699C831C245749DD19E9C45149A5A80F4CFC5039D79242FE6657C146016AC6",
+          "text": "QA393-USER-PREF: user is the qa393 tester.\n"
+        }
+      },
+      "newSessionAutoLoad": {
+        "engineRun": {
+          "label": "memory-load",
+          "permissionModeRequested": "(omitted)",
+          "toolAccess": "full",
+          "runId": "erun-5",
+          "sessionId": "esess-1798488980054-9",
+          "elapsedMs": 166,
+          "snapshots": 2,
+          "sawPendingApproval": false,
+          "pendingApprovalSeen": null,
+          "approval": null,
+          "start": {
+            "ok": true,
+            "ms": 38,
+            "error": null,
+            "value": {
+              "runId": "erun-5",
+              "sessionId": "esess-1798488980054-9"
+            }
+          },
+          "timedOut": null,
+          "finalText": "QA393-DONE-memory-load",
+          "finalError": null,
+          "finalSessionId": "esess-1798488980054-9",
+          "snapshot": {
+            "runId": "erun-5",
+            "sessionId": "esess-1798488980054-9",
+            "status": "completed",
+            "done": true,
+            "error": null,
+            "text": "QA393-DONE-memory-load",
+            "permissionMode": "bypass",
+            "turns": 1,
+            "pendingApproval": null,
+            "toolCalls": []
+          }
+        },
+        "requestCount": 1,
+        "systemPromptLength": 9649,
+        "hasMemoryBlockHeader": true,
+        "hasMemoryFact": true,
+        "hasMemorySecondLine": true,
+        "hasUserBlockHeader": true,
+        "hasUserPref": true,
+        "memoryBlockIndex": 8441,
+        "userBlockIndex": 8367,
+        "systemPromptExcerpt": "# User instructions (USER.md)\nQA393-USER-PREF: user is the qa393 tester.\n\n# User instructions (MEMORY.md)\nQA393-MEMORY-FACT: kova smoke prefers tabs.\nSecond line of qa393 memory.\n\n[Recalled workspace memory]\n- [auto-run] Run win (repo-analysis): [[QA393:memory-save]] Save and read the memory notes.: Task: [[QA393:memory-save]] Save and read the memory notes. | Tools: memory_note_read, memory_note_save | Outcome: QA393-DONE-memory-save\n- [auto-run] Run win (code-edit): [[QA393:bypass-env]] Write the files and run the command.: Task: [[QA393:bypass-env]] Write the files and run the command. | To"
+      },
+      "uiNewSessionTurn": {
+        "prompt": "[[QA393:ui-memory-load]] @web Confirm what you remember about qa393.",
+        "permBeforeSend": {
+          "text": "Bypass",
+          "aria": "Permission mode"
+        },
+        "finalSeen": true,
+        "visibleDone": true,
+        "busyAfter": false,
+        "requestCount": 1,
+        "systemPromptLength": 9649,
+        "hasMemoryBlockHeader": true,
+        "hasMemoryFact": true,
+        "hasUserBlockHeader": true,
+        "hasUserPref": true,
+        "systemPromptExcerpt": "# User instructions (USER.md)\nQA393-USER-PREF: user is the qa393 tester.\n\n# User instructions (MEMORY.md)\nQA393-MEMORY-FACT: kova smoke prefers tabs.\nSecond line of qa393 memory.\n\n[Recalled workspace memory]\n- [auto-run] Run win (repo-analysis): [[QA393:memory-save]] Save and read the memory notes.: Task: [[QA393:memory-save]] Save and read the memory notes. | Tools: memory_note_read, memory_note_save | Outcome: QA393-DONE-memory-save\n- [auto-run] Run win (repo-analysis): [[QA393:redirects]] Fet",
+        "screenshot": "automations/evidence/issue393-memory-ui.png"
+      },
+      "pass": true
+    },
+    "diskBackedCommandOverflow": {
+      "run": {
+        "label": "overflow",
+        "permissionModeRequested": "(omitted)",
+        "toolAccess": "full",
+        "runId": "erun-7",
+        "sessionId": "esess-1798488982011-11",
+        "elapsedMs": 665,
+        "snapshots": 4,
+        "sawPendingApproval": false,
+        "pendingApprovalSeen": null,
+        "approval": null,
+        "start": {
+          "ok": true,
+          "ms": 20,
+          "error": null,
+          "value": {
+            "runId": "erun-7",
+            "sessionId": "esess-1798488982011-11"
+          }
+        },
+        "timedOut": null,
+        "finalText": "QA393-DONE-overflow",
+        "finalError": null,
+        "finalSessionId": "esess-1798488982011-11",
+        "snapshot": {
+          "runId": "erun-7",
+          "sessionId": "esess-1798488982011-11",
+          "status": "completed",
+          "done": true,
+          "error": null,
+          "text": "QA393-DONE-overflow",
+          "permissionMode": "bypass",
+          "turns": 4,
+          "pendingApproval": null,
+          "toolCalls": [
+            {
+              "name": "run_command",
+              "summary": "node -e const lines=[];for(let i=1;i<=30000;i++){lines.push(i===20000?\"QA393-DEEP-MARKER-7f3a9c2e-DEEP\":('QA393-LINE-'+i+'-'+'x'.repeat(30)));}process.stdout.write(lines.join('\\n')+'\\n');",
+              "ok": true,
+              "outputLength": 524456,
+              "output": "[exit=0]\nexit=0\nQA393-LINE-1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-2-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-3-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-4-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LI…Full output (1428885 bytes) saved to C:\\Users\\User\\.kova\\tmp\\tool-outputs\\out-1798488982243-8.log — use read_file with startLine/endLine to inspect any section]"
+            },
+            {
+              "name": "read_file",
+              "summary": "C:\\Users\\User\\.kova\\tmp\\tool-outputs\\out-1798488982243-8.log",
+              "ok": true,
+              "outputLength": 185,
+              "output": "[Showing lines 19999-20001 of 30001]\n19999: QA393-LINE-19998-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n20000: QA393-LINE-19999-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n20001: QA393-DEEP-MARKER-7f3a9c2e-DEEP"
+            },
+            {
+              "name": "read_file",
+              "summary": "C:\\Users\\User\\.kova\\tmp\\tool-outputs\\out-1798488982243-8.log",
+              "ok": true,
+              "outputLength": 85,
+              "output": "[Showing lines 1-2 of 30001]\n1: exit=0\n2: QA393-LINE-1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            }
+          ]
+        }
+      },
+      "runCommand": {
+        "name": "run_command",
+        "arguments": "{\"args\":[\"-e\",\"const lines=[];for(let i=1;i<=30000;i++){lines.push(i===20000?\\\"QA393-DEEP-MARKER-7f3a9c2e-DEEP\\\":('QA393-LINE-'+i+'-'+'x'.repeat(30)));}process.stdout.write(lines.join('\\\\n')+'\\\\n');\"],\"bin\":\"node\"}",
+        "contentLength": 5043,
+        "head": "[exit=0]\nexit=0\nQA393-LINE-1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-2-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-3-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-4-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-5-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-6-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-7-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-8-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-9-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-10-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-11-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-12-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-13-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-14-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-15-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-16-xxxx",
+        "tail": "xxxxxxxx\nQA393-LINE-29990-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-29991-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-29992-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-29993-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-29994-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-29995-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-29996-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-29997-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-29998-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-29999-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\nQA393-LINE-30000-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n\n\n[Full output (1428885 bytes) saved to C:\\Users\\User\\.kova\\tmp\\tool-outputs\\out-1798488982243-8.log — use read_file with startLine/endLine to inspect any section]",
+        "hasSavedFooter": true,
+        "savedPath": "C:\\Users\\User\\.kova\\tmp\\tool-outputs\\out-1798488982243-8.log",
+        "hasDeepMarkerInCappedResult": false,
+        "hasFirstLineInHead": true,
+        "hasLastLineInTail": true
+      },
+      "readDeep": {
+        "name": "read_file",
+        "arguments": "{\"endLine\":20001,\"path\":\"C:\\\\Users\\\\User\\\\.kova\\\\tmp\\\\tool-outputs\\\\out-1798488982243-8.log\",\"startLine\":19999}",
+        "content": "[Showing lines 19999-20001 of 30001]\n19999: QA393-LINE-19998-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n20000: QA393-LINE-19999-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n20001: QA393-DEEP-MARKER-7f3a9c2e-DEEP",
+        "contentLength": 185,
+        "hasDeepMarker": true,
+        "hasLineRangeHeader": true
+      },
+      "readHead": {
+        "name": "read_file",
+        "arguments": "{\"endLine\":2,\"path\":\"C:\\\\Users\\\\User\\\\.kova\\\\tmp\\\\tool-outputs\\\\out-1798488982243-8.log\",\"startLine\":1}",
+        "content": "[Showing lines 1-2 of 30001]\n1: exit=0\n2: QA393-LINE-1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "contentLength": 85,
+        "hasFirstLine": true
+      },
+      "savedFile": {
+        "path": "C:\\Users\\User\\.kova\\tmp\\tool-outputs\\out-1798488982243-8.log",
+        "exists": true,
+        "size": 1428885,
+        "sha256": "F3A18BDE7CC025F1240A0FE6FA3EE8D1B08791233BCC2AD1DCBA6BFC7A13A568",
+        "lineCount": 30001,
+        "trailingNewline": true,
+        "line1": "exit=0",
+        "line2": "QA393-LINE-1-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "line20000": "QA393-LINE-19999-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "line20001": "QA393-DEEP-MARKER-7f3a9c2e-DEEP",
+        "line20001IsMarker": true,
+        "lastLine": "QA393-LINE-30000-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "underKovaToolOutputs": true,
+        "sizeMatchesReported": true,
+        "fileListAfter": [
+          "out-1798488982243-8.log"
+        ]
+      },
+      "expectedTotalBytes": 1428878,
+      "capBytes": 524288,
+      "beforeToolOutputFiles": [],
+      "pass": true,
+      "note": "The saved log is the full combined run_command text: line 1 is 'exit=0', then 30,000 stdout lines. The fixture's deep marker (stdout line 20000) is therefore file line 20001; read_file showed lines 19999-20001 of 30001. Before the #393 fix the command output was capped at 128 KB before the >512 KB overflow branch and the deep marker was unreachable.",
+      "preFixFinding": {
+        "severity": "High",
+        "summary": "run_command overflow to ~/.kova/tmp/tool-outputs/ never triggered: governor::run_command_captured_with_stream retained only MAX_SUBPROCESS_RETAIN_BYTES (128 KB), so combined output could never exceed MAX_TOOL_OUTPUT_BYTES (512 KB); a ~1.43 MB command returned a 131,112-byte tool result ending in '…[output stream capped]', wrote no file, and read_file could not read the deep marker. Existing unit test only covered persist_overflow_tool_output_in directly.",
+        "firstRunAgainstUnfixedOriginMain619dab1": {
+          "commandStdoutBytes": 1428878,
+          "engineToolOutputLength": 131112,
+          "toolOutputEndsWith": "QA393-LINE-2813\\n…[output stream capped]",
+          "savedFooterPresent": false,
+          "toolOutputsDirCreated": false,
+          "homeKovaEntries": [
+            "MEMORY.md",
+            "USER.md"
+          ],
+          "readFileDeepResult": "Path does not exist: MISSING-SAVED-PATH.log (the mock could not find a saved path because no footer/path was returned)"
+        },
+        "fix": "src-tauri/src/agent_engine.rs: pass MAX_SUBPROCESS_KILL_BYTES (256 MB) as the retain cap for run_command so >512 KB output reaches the existing head/tail cap + persist_overflow_tool_output_in branch; the returned tool output is still capped at 512 KB and the file holds the full output."
+      }
+    }
+  },
+  "blockedOrNotRun": [
+    "Linux host verification: BLOCKED - no Linux host/WSL/Docker; all live evidence is Windows-only.",
+    "Live cloud model turn: BLOCKED - no provider credentials on this host; every model call went to the loopback mock.",
+    "Redirect to private/loopback host via a public redirector: NOT RUN - httpbin/httpbingo answer 403 themselves for private targets (see checks.webFetchRedirects.notRun)."
+  ],
+  "dataSafety": {
+    "backup": "real %LOCALAPPDATA%\\com.oqvian.kova-agent, %LOCALAPPDATA%\\kova-agent, %APPDATA%\\kova-agent, %USERPROFILE%\\.kova-agent and %USERPROFILE%\\.kova backed up before the run",
+    "restore": {
+      "restoreOK": true,
+      "existedBefore": {
+        "localWebview": true,
+        "localData": true,
+        "roamingData": true,
+        "userKovaAgent": true,
+        "homeKova": false
+      },
+      "restoreDetail": {
+        "local-webview": {
+          "beforeCount": 920,
+          "afterCount": 920,
+          "diffs": []
+        },
+        "local-data": {
+          "beforeCount": 53,
+          "afterCount": 53,
+          "diffs": []
+        },
+        "roaming-data": {
+          "beforeCount": 7,
+          "afterCount": 7,
+          "diffs": []
+        },
+        "user-kova-agent": {
+          "beforeCount": 7,
+          "afterCount": 7,
+          "diffs": []
+        },
+        "home-kova": "not-present-before-removed-ok"
+      }
+    },
+    "homeKovaCreatedByRun": "MEMORY.md and USER.md only (captured to temp kova-captured, then ~/.kova removed because it did not exist before)"
+  },
+  "rawArtifactsTemp": "issue393-live-main.json, mock-requests.json, fs-checks.json, kova-captured/ (temp harness directory, not committed)"
+}
