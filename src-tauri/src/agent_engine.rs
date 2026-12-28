@@ -5713,35 +5713,46 @@ pub(crate) fn execute_tool_with_runtime(
     };
 
     let untrusted = is_untrusted_external_tool(&call.name);
+    let skip_scrub = call.name == "read_image";
     match result {
-        Ok(output) => ToolOutcome {
-            call_id: call.id.clone(),
-            name: call.name.clone(),
-            summary: activity_summary(call),
-            running: false,
-            change: None,
-            duration_ms: Some(tool_started.elapsed().as_millis() as u64),
-            ok: true,
-            output: if untrusted {
-                wrap_untrusted_external_data(&call.name, &output)
-            } else {
+        Ok(output) => {
+            let safe_out = if skip_scrub {
                 output
-            },
-        },
-        Err(err) => ToolOutcome {
-            call_id: call.id.clone(),
-            name: call.name.clone(),
-            summary: activity_summary(call),
-            running: false,
-            change: None,
-            duration_ms: Some(tool_started.elapsed().as_millis() as u64),
-            ok: false,
-            output: if untrusted {
-                wrap_untrusted_external_data(&call.name, &err)
             } else {
-                err
-            },
-        },
+                crate::secrets::scrub_credential_patterns(&output)
+            };
+            ToolOutcome {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                summary: activity_summary(call),
+                running: false,
+                change: None,
+                duration_ms: Some(tool_started.elapsed().as_millis() as u64),
+                ok: true,
+                output: if untrusted {
+                    wrap_untrusted_external_data(&call.name, &safe_out)
+                } else {
+                    safe_out
+                },
+            }
+        }
+        Err(err) => {
+            let safe_err = crate::secrets::scrub_credential_patterns(&err);
+            ToolOutcome {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                summary: activity_summary(call),
+                running: false,
+                change: None,
+                duration_ms: Some(tool_started.elapsed().as_millis() as u64),
+                ok: false,
+                output: if untrusted {
+                    wrap_untrusted_external_data(&call.name, &safe_err)
+                } else {
+                    safe_err
+                },
+            }
+        }
     }
 }
 
@@ -12031,6 +12042,26 @@ mod tests {
         let gem = build_multimodal_user_content(ApiProtocol::Gemini, "look", &imgs);
         assert_eq!(gem["parts"][0]["inlineData"]["mimeType"], "image/png");
         assert_eq!(gem["parts"][1]["text"], "look");
+    }
+
+    #[test]
+    fn run_command_output_redacts_github_tokens() {
+        let repo = temp_repo("redact-gh");
+        let tok = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0");
+        let res = execute_tool(
+            &repo,
+            "company",
+            None,
+            &ToolCall {
+                id: "sec1".into(),
+                name: "run_command".into(),
+                args: json!({ "command": format!("echo {tok}") }),
+            },
+        );
+        assert!(res.ok, "{}", res.output);
+        assert!(!res.output.contains(&tok), "raw token leaked: {}", res.output);
+        assert!(res.output.contains("[REDACTED_SECRET]"), "{}", res.output);
+        let _ = fs::remove_dir_all(&repo);
     }
 
     #[test]

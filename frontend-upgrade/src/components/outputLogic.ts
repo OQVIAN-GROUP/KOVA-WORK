@@ -381,26 +381,40 @@ export function parseKovaUiSpec(raw: string): KovaUiSpec | null {
  * Generates up to 3 concise follow-up suggestion chips tailored to the finished turn.
  */
 export function suggestFollowUps(prompt: string, output: string): string[] {
-  const text = `${prompt}\n${output}`.toLowerCase();
-  const hasCode = output.includes('```');
-  const suggestions: string[] = [];
-
-  if (hasCode) {
-    suggestions.push('Write unit tests for this');
-    suggestions.push('Explain how this works step by step');
-  } else if (/diff|bug|error|fix|fail/.test(text)) {
-    suggestions.push('Show the exact patch to fix it');
-    suggestions.push('List edge cases to verify');
-  } else if (/compare|vs|option|choose|plan/.test(text)) {
-    suggestions.push('Compare these in a clean table');
-    suggestions.push('Recommend the simplest path');
-  } else {
-    suggestions.push('Give me a concrete example');
-    suggestions.push('Summarize this as a checklist');
+  const trimmed = output.trim();
+  const hasCode = trimmed.includes('```');
+  const hasError = /error|fail|exception|traceback|bug|patch|diff/i.test(trimmed);
+  if (!trimmed || (trimmed.length < 180 && !hasCode && !hasError)) {
+    return [];
   }
 
-  suggestions.push('Turn this into a Canvas doc');
-  return suggestions.slice(0, 3);
+  const text = `${prompt}\n${trimmed}`.toLowerCase();
+  if (hasCode) {
+    return [
+      'Write tests for this',
+      'Explain how this works',
+      'Simplify or optimize this',
+    ];
+  }
+  if (/error|fail|exception|traceback|bug|fix|diff/.test(text)) {
+    return [
+      'Apply the fix',
+      'Explain the root cause',
+      'Check edge cases',
+    ];
+  }
+  if (/compare|vs\.?|option|choose|plan|roadmap|steps/.test(text)) {
+    return [
+      'Compare in a table',
+      'Recommend the simplest path',
+      'Start with step 1',
+    ];
+  }
+  return [
+    'Go deeper on the key details',
+    'Show a concrete code example',
+    'Summarize the key takeaways',
+  ];
 }
 
 /**

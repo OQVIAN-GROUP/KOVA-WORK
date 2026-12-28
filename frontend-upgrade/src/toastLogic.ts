@@ -98,6 +98,37 @@ export function dismissToast(list: ToastItem[], id: string): ToastItem[] {
 
 let toastSeq = 0;
 
+export function playToastSound(category: ToastCategory): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const rawSettings = safeGetItem('kova-app-settings');
+    if (rawSettings) {
+      const parsed = JSON.parse(rawSettings) as { notifications?: { sound?: boolean } };
+      if (parsed?.notifications?.sound === false) return;
+    }
+    const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    const freqs = category === 'question_permission' ? [587.33, 880] : [523.25, 659.25];
+    freqs.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + idx * 0.08);
+      gain.gain.setValueAtTime(0.07, now + idx * 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.08 + 0.16);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.08);
+      osc.stop(now + idx * 0.08 + 0.17);
+    });
+    window.setTimeout(() => { void ctx.close().catch(() => {}); }, 350);
+  } catch {
+    // Ignore audio errors in restricted environments.
+  }
+}
+
 export function emitToast(input: ToastInput): void {
   if (typeof window === 'undefined') return;
   toastSeq += 1;

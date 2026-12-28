@@ -5,6 +5,7 @@ import {
   dismissToast,
   enqueueToast,
   loadToastPrefs,
+  playToastSound,
   shouldShowToast,
   type ToastItem,
 } from './toastLogic';
@@ -28,6 +29,7 @@ export default function ToastCenter() {
       if (!shouldShowToast(item.category, prefs)) return;
 
       setToasts(prev => enqueueToast(prev, item));
+      playToastSound(item.category);
 
       // Mirror to native OS notification only if user already granted permission and window is unfocused.
       if (

@@ -340,7 +340,7 @@ export function defaultAppSettings(): AppSettings {
     },
     notifications: {
       enabled: true,
-      sound: false,
+      sound: true,
       minSeverity: 'warn',
     },
     privacy: {

@@ -272,6 +272,7 @@ export default function KovaWorkRun({
   engineModel: controlledModel,
   engineEffort,
   pendingPrompt,
+  pendingImages,
   resetKey,
   onClearPending,
   onOpenSettings,
@@ -279,6 +280,7 @@ export default function KovaWorkRun({
   onForkPrompt,
   onRevertPrompt,
   onBusyChange,
+  onCompactingChange,
   stopSignal,
   compactSignal,
   onKitsExtracted,
@@ -303,6 +305,7 @@ export default function KovaWorkRun({
   engineEffort?: string;
   onEngineModelChange?: (model: string) => void;
   pendingPrompt: string;
+  pendingImages?: Array<{ mediaType: string; dataBase64: string }>;
   resetKey?: string | number;
   onClearPending: () => void;
   onOpenSettings: (section?: 'models' | 'vault' | 'repos') => void;
@@ -310,6 +313,7 @@ export default function KovaWorkRun({
   onForkPrompt: (prompt: string) => void;
   onRevertPrompt: (prompt: string) => void;
   onBusyChange?: (busy: boolean) => void;
+  onCompactingChange?: (busy: boolean) => void;
   stopSignal?: number;
   compactSignal?: number;
   onKitsExtracted?: (kits: KitItem[]) => void;
@@ -433,6 +437,8 @@ export default function KovaWorkRun({
   }, []);
   const prevStopRef = useRef(stopSignal ?? 0);
   const prevCompactRef = useRef(compactSignal ?? 0);
+  const [compacting, setCompacting] = useState(false);
+  const compactingRef = useRef(false);
   const emittedKitTurnsRef = useRef(new Set<string>());
   const notifiedTurnsRef = useRef(new Set<string>());
   useEffect(() => {
@@ -664,7 +670,22 @@ export default function KovaWorkRun({
   useEffect(() => {
     if (compactSignal !== undefined && compactSignal !== prevCompactRef.current) {
       prevCompactRef.current = compactSignal;
+      if (compactingRef.current) return;
+      compactingRef.current = true;
+      setCompacting(true);
+      onCompactingChange?.(true);
+      emitToast({
+        category: 'product_updates',
+        title: 'Compacting conversation…',
+        body: 'Summarizing older turns to free context.',
+      });
+      const localCompacted = turns.length > 4;
       setTurns(prev => (prev.length > 4 ? compactTurns(prev, 4) : prev));
+      const finishCompact = () => {
+        compactingRef.current = false;
+        setCompacting(false);
+        onCompactingChange?.(false);
+      };
       if (available && sessionIdRef.current) {
         void invoke<{ compacted: boolean; summarizedEvents?: number }>('engine_session_compact', {
           sessionId: sessionIdRef.current,
@@ -673,15 +694,40 @@ export default function KovaWorkRun({
           .then(res => {
             if (res?.compacted) {
               emitToast({
-                category: 'question_permission',
-                title: 'Compacted session',
-                body: `Summarized ${res.summarizedEvents ?? 0} older event(s) in backend history.`,
+                category: 'response_finished',
+                title: 'Compaction finished',
+                body: `Summarized ${res.summarizedEvents ?? 0} older event(s).`,
+              });
+            } else {
+              emitToast({
+                category: 'response_finished',
+                title: localCompacted ? 'Compaction finished' : 'Already compact',
+                body: localCompacted
+                  ? 'Summarized older turns in this thread.'
+                  : 'Conversation is already short enough — nothing to compact.',
               });
             }
           })
-          .catch(() => {});
+          .catch(reason => {
+            emitToast({
+              category: 'question_permission',
+              title: 'Compaction failed',
+              body: errorText(reason, 'Could not compact session.'),
+            });
+          })
+          .finally(finishCompact);
+      } else {
+        finishCompact();
+        emitToast({
+          category: 'response_finished',
+          title: localCompacted ? 'Compaction finished' : 'Already compact',
+          body: localCompacted
+            ? 'Summarized older turns in this thread.'
+            : 'Conversation is already short enough — nothing to compact.',
+        });
       }
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [compactSignal]);
 
   useEffect(() => {
@@ -806,6 +852,7 @@ export default function KovaWorkRun({
         sessionId: sessionIdRef.current,
         secretName: selectedEngineProvider?.secretName ?? null,
         permissionMode,
+        images: pendingImages?.length ? pendingImages : null,
         systemPrompt: composeSystemPrompt(loadSystemPromptConfig()),
         toolAccess: caps.toolAccess,
         capabilities: {
@@ -1610,6 +1657,11 @@ export default function KovaWorkRun({
 
   return (
     <section ref={runScrollRef} onScroll={handleRunScroll} className="kova-run" aria-label="Live agent output">
+      {compacting && (
+        <div className="kova-compact-status" role="status" aria-live="polite">
+          Compacting conversation…
+        </div>
+      )}
       {interruptedRun && turns.length === 0 && !running && !trustPrompt && (
         <div className="kova-trust-card" role="status" aria-label="Interrupted run">
           <strong className="kova-trust-title">Interrupted run detected</strong>
