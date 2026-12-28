@@ -1348,7 +1348,7 @@ fn read_kova_memory_file(base_dir: &Path, target: &str) -> Result<String, String
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-struct TodoItem {
+pub struct TodoItem {
     id: String,
     content: String,
     status: String,
@@ -12255,6 +12255,7 @@ mod tests {
         let _ = Command::new("git").args(["init"]).current_dir(&repo).output();
         let _ = Command::new("git").args(["config", "user.email", "test@example.com"]).current_dir(&repo).output();
         let _ = Command::new("git").args(["config", "user.name", "Test"]).current_dir(&repo).output();
+        let _ = Command::new("git").args(["config", "core.autocrlf", "false"]).current_dir(&repo).output();
         fs::write(repo.join("f.txt"), "original\n").unwrap();
         let _ = Command::new("git").args(["add", "f.txt"]).current_dir(&repo).output();
         let _ = Command::new("git").args(["commit", "-m", "init"]).current_dir(&repo).output();
@@ -12309,6 +12310,11 @@ mod tests {
     fn run_command_supports_cwd_and_env() {
         let repo = temp_repo("cmd-cwd-env");
         fs::create_dir_all(repo.join("sub")).unwrap();
+        let command = if cfg!(windows) {
+            "cd && echo %CD% %KOVA_TEST_VAR%"
+        } else {
+            "pwd && echo $KOVA_TEST_VAR"
+        };
         let res = execute_tool(
             &repo,
             "company",
@@ -12317,7 +12323,7 @@ mod tests {
                 id: "ce1".into(),
                 name: "run_command".into(),
                 args: json!({
-                    "command": "pwd && echo $KOVA_TEST_VAR",
+                    "command": command,
                     "cwd": "sub",
                     "env": { "KOVA_TEST_VAR": "kova_ok_123" }
                 }),
@@ -12456,7 +12462,7 @@ mod tests {
             &ToolCall {
                 id: "pwd1".into(),
                 name: "run_command".into(),
-                args: json!({ "command": "pwd" }),
+                args: json!({ "command": if cfg!(windows) { "cd" } else { "pwd" } }),
             },
         );
         assert!(pwd_res.ok && pwd_res.output.contains("nested"), "{}", pwd_res.output);
@@ -16650,6 +16656,7 @@ mod tests {
             running: false,
             change: None,
             duration_ms: Some(42),
+            todos: None,
         };
         let summary = summarize_interrupted_progress("Checking next", &[outcome]).unwrap();
         assert!(summary.contains("Interrupted mid-run"));
