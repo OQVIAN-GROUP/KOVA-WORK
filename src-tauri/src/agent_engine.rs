@@ -8566,7 +8566,15 @@ where
                     *entry = (hash, 0);
                 }
                 entry.1 += 1;
-                entry.1 >= MAX_IDENTICAL_TOOL_CALLS
+                let repeated = entry.1 >= MAX_IDENTICAL_TOOL_CALLS;
+                if entry.1 >= 2 && outcome.output.len() > 512 {
+                    let orig_len = outcome.output.len();
+                    let short_hash = &entry.0[..entry.0.len().min(12)];
+                    outcome.output = format!(
+                        "[unchanged since earlier read_file ({orig_len} bytes, sha256: {short_hash}) — content already in context]"
+                    );
+                }
+                repeated
             } else {
                 false
             };
@@ -15034,5 +15042,81 @@ mod tests {
         assert_eq!(prune_stale_tool_outputs(ApiProtocol::Gemini, &mut gem, 1, 2048), 1);
         assert!(gem[0]["parts"][0]["functionResponse"]["response"]["output"].as_str().unwrap().starts_with("[earlier tool output trimmed"));
         assert_eq!(gem[1]["parts"][0]["functionResponse"]["response"]["output"].as_str().unwrap().len(), 4000);
+    }
+
+    #[test]
+    fn duplicate_unchanged_read_file_returns_compact_stub_and_refreshes_on_edit() {
+        let repo = temp_repo("read-dedup");
+        let target = repo.join("big.txt");
+        let v1 = "alpha line\n".repeat(80);
+        let v2 = "beta line\n".repeat(80);
+        fs::write(&target, &v1).unwrap();
+        let cancelled = AtomicBool::new(false);
+        let active_child = Arc::new(Mutex::new(None));
+        let mut step = 0usize;
+        let snap = run_agent_loop_with_options(
+            ApiProtocol::OpenAiCompat,
+            &repo,
+            "company",
+            "s-read-dedup",
+            None,
+            &[],
+            &[],
+            "read big.txt",
+            6,
+            &cancelled,
+            false,
+            PermissionMode::Bypass,
+            LoopOptions {
+                active_child: &active_child,
+                max_total_tokens: MAX_RUN_TOTAL_TOKENS,
+                enforce_persisted_budget: false,
+                saw_untrusted_flag: None,
+                skip_initial_user_prompt_event: false,
+                fallback_from: None,
+                last_event_seq: None,
+                on_tool_chunk: None,
+                steer_queue: None,
+                ask_user: None,
+                pricing: None,
+            },
+            |_, _| ApprovalDecision::Approve,
+            |_| {
+                step += 1;
+                if step == 1 {
+                    Ok(plain_turn_response(
+                        String::new(),
+                        vec![ToolCall { id: "r1".into(), name: "read_file".into(), args: json!({ "path": "big.txt" }) }],
+                        5,
+                        5,
+                    ))
+                } else if step == 2 {
+                    Ok(plain_turn_response(
+                        String::new(),
+                        vec![ToolCall { id: "r2".into(), name: "read_file".into(), args: json!({ "path": "big.txt" }) }],
+                        5,
+                        5,
+                    ))
+                } else if step == 3 {
+                    fs::write(&target, &v2).unwrap();
+                    Ok(plain_turn_response(
+                        String::new(),
+                        vec![ToolCall { id: "r3".into(), name: "read_file".into(), args: json!({ "path": "big.txt" }) }],
+                        5,
+                        5,
+                    ))
+                } else {
+                    Ok(plain_turn_response("done".into(), vec![], 5, 2))
+                }
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(snap.status, EngineRunStatus::Completed);
+        assert_eq!(snap.tool_calls.len(), 3);
+        assert!(snap.tool_calls[0].output.contains("alpha line"));
+        assert!(snap.tool_calls[1].output.starts_with("[unchanged since earlier read_file"));
+        assert!(snap.tool_calls[2].output.contains("beta line"));
+        let _ = fs::remove_dir_all(&repo);
     }
 }
