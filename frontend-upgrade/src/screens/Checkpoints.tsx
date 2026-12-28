@@ -104,6 +104,28 @@ export default function Checkpoints() {
       setSearchBusy(false);
     }
   }
+  async function clearSearch() {
+    if (!available || !loadedPath || searchBusy) return;
+    setSearchQuery('');
+    setSearchCommitPrefix('');
+    setSearchBusy(true);
+    setFailed(false);
+    setMessage('');
+    try {
+      const raw = await invoke<unknown>('checkpoint_list', { repoCwd: loadedPath });
+      const bounded = capList(parseCheckpointList(raw), CHECKPOINT_LIST_LIMIT);
+      setItems(bounded.items as Checkpoint[]);
+      setTotal(bounded.total);
+      setMessage('Checkpoints loaded.');
+    } catch (error) {
+      setFailed(true);
+      setMessage(`Checkpoint search failed: ${String(error)}`);
+      setItems([]);
+      setTotal(0);
+    } finally {
+      setSearchBusy(false);
+    }
+  }
   async function pruneOldCheckpoints() {
     if (!available || !repoCwd || busy || pruning) return;
     const keep = Math.max(1, Math.min(200, Math.round(Number(pruneKeep) || 20)));
@@ -289,12 +311,12 @@ export default function Checkpoints() {
       <div className="ops-form-row">
         <button type="button" className="ops-btn" disabled={searchBusy || busy || pruning} onClick={() => void runSearch()}>{searchBusy ? 'Searching…' : 'Search'}</button>
         {Boolean(searchQuery.trim() || searchCommitPrefix.trim()) && (
-          <button type="button" className="ops-btn" disabled={searchBusy || busy || pruning} onClick={() => { setSearchQuery(''); setSearchCommitPrefix(''); }}>Clear</button>
+          <button type="button" className="ops-btn" disabled={searchBusy || busy || pruning} onClick={() => void clearSearch()}>Clear</button>
         )}
       </div>
     </section>}
     {loadedPath && <section><h2>Saved checkpoints</h2>{items.length ? <><ul>{items.map(item => <li key={item.id} className="settings-row">
-      <div><strong>{item.label || item.id}        {isProtectedCheckpoint(item.label || item.id) ? ' <span className="cp-badge cp-badge--prot">Prot</span>' : ''}</strong><small>{item.id}</small><small>{new Date(item.createdAt).toLocaleString()}</small></div>
+      <div><strong>{item.label || item.id}{isProtectedCheckpoint(item.label || item.id) && <span className="cp-badge cp-badge--prot">Prot</span>}</strong><small>{item.id}</small><small>{new Date(item.createdAt).toLocaleString()}</small></div>
       <div className="settings-form">
         <button type="button" disabled={busy || diffBusy} onClick={() => void loadCheckpointDiff(item.id)}>{diffBusy && diff && diff.id === item.id ? 'Loading diff…' : 'View diff'}</button>
         <button type="button" disabled={busy} onClick={() => requestRestore(item.id)}>Restore</button>
