@@ -4,6 +4,7 @@
   "description": "Default capability for KOVA AGENT main window",
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "updater:default"
   ]
 }
