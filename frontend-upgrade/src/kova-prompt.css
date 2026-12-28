@@ -312,6 +312,14 @@
   gap: 10px;
 }
 
+.kova-turns-spacer {
+  flex: none;
+}
+
+.kova-turns[data-virtualized='true'] .kova-turn {
+  animation: none;
+}
+
 .kova-msg {
   display: flex;
   flex-direction: column;
