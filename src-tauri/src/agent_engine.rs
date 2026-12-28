@@ -84,6 +84,17 @@ const FALLBACK_PROVIDERS: &[(&str, &str)] = &[
     ("gemini-api", "gemini-3.5-flash-lite"),
     ("tokenharbor-api", "gpt-4.1"),
 ];
+const FREE_FALLBACK_PROVIDERS: &[(&str, &str)] = &[
+    ("kilocode-api", "kilo-auto/free"),
+    ("openrouter-api", "openrouter/free"),
+    ("ollama-local", "qwen2.5-coder:7b"),
+];
+const FREE_MODEL_CODING_DISCIPLINE: &str = "\
+Free/Open-Weight Coding Discipline:\n\
+1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n\
+2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n\
+3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n\
+4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.";
 const CMD_TIMEOUT: Duration = Duration::from_secs(600);
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const WEB_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
@@ -5374,7 +5385,9 @@ pub(crate) fn execute_tool_with_runtime(
                     .unwrap_or(false);
                 let count = text.matches(target).count();
                 if count == 0 {
-                    return Err(format!("multi_edit failed at edit #{idx}: target not found in {rel}"));
+                    return Err(format!(
+                        "multi_edit failed at edit #{idx}: target not found in {rel}. Call read_file on {rel} to inspect the exact lines before retrying."
+                    ));
                 }
                 if count > 1 && !replace_all {
                     return Err(format!("multi_edit failed at edit #{idx}: target matched {count} times in {rel}; set replaceAll: true"));
@@ -5390,7 +5403,10 @@ pub(crate) fn execute_tool_with_runtime(
             }
             crate::util::atomic_write_bytes(&path, text.as_bytes())
                 .map_err(|e| format!("write failed: {e}"))?;
-            let diag = quick_post_edit_diagnostic(&path).unwrap_or_default();
+            let mut diag = quick_post_edit_diagnostic(&path).unwrap_or_default();
+            if let Some(lsp_note) = post_edit_diagnostics_note(repo_root, rel) {
+                diag.push_str(&lsp_note);
+            }
             Ok(format!("Applied {} edit(s) atomically to {rel}.{diag}", edits.len()))
         })(),
         "revert_file" => (|| -> Result<String, String> {
@@ -7579,6 +7595,35 @@ where
     None
 }
 
+fn choose_free_fallback_provider<F>(
+    failed_provider: &str,
+    open_breakers: &[String],
+    mut is_available_fn: F,
+) -> Option<(&'static str, &'static str)>
+where
+    F: FnMut(&str, &str) -> bool,
+{
+    let failed_canon = canonical_fallback_provider_id(failed_provider);
+    let open_canon: Vec<String> = open_breakers
+        .iter()
+        .map(|b| canonical_fallback_provider_id(b))
+        .collect();
+    for &(provider, model_hint) in FREE_FALLBACK_PROVIDERS {
+        let cand_canon = canonical_fallback_provider_id(provider);
+        if cand_canon == failed_canon {
+            continue;
+        }
+        if open_canon.iter().any(|b| b == &cand_canon) {
+            continue;
+        }
+        if !is_available_fn(provider, model_hint) {
+            continue;
+        }
+        return Some((provider, model_hint));
+    }
+    None
+}
+
 const MAX_TRANSIENT_TURN_RETRIES: usize = 5;
 
 fn is_context_length_error(err: &str) -> bool {
@@ -9697,6 +9742,9 @@ pub(crate) fn start_engine_run_inner(
         let profile = resolve_model_harness_profile(&provider, &model);
         let cap = effective_turn_tool_cap(&profile, MAX_TOOL_CALLS_PER_TURN);
         system_parts.push(format!("Model guidance (max {cap} tools/turn): {}", profile.prompt_hint));
+        if profile.free_model_optimized || is_free_model_id(&model) {
+            system_parts.push(FREE_MODEL_CODING_DISCIPLINE.to_string());
+        }
         let global_kova_dir = dirs::home_dir().map(|h| h.join(".kova"));
         let (user_md, project_md) =
             load_instruction_md_context(&trusted_repo, global_kova_dir.as_deref(), 6144);
@@ -10256,10 +10304,9 @@ pub(crate) fn start_engine_run_inner(
 
         // Single automatic fallback on retryable 429/5xx/unavailable turn-1 error before any assistant output text.
         if let Err(ref primary_err) = res {
-            // A free-only model selection must stay free if the gateway is unavailable.
-            let can_fallback = !kilo_auto_free
-                && !is_free_model_id(&model)
-                && !cancel_t.load(Ordering::Relaxed)
+            // Free selections fail over strictly to other zero-cost providers (never paid).
+            let is_free_selection = kilo_auto_free || is_free_model_id(&model);
+            let can_fallback = !cancel_t.load(Ordering::Relaxed)
                 && is_retryable_fallback_error(primary_err)
                 && completed_turns.load(Ordering::Relaxed) == 0
                 && !emitted_assistant_text.load(Ordering::Relaxed)
@@ -10269,15 +10316,36 @@ pub(crate) fn start_engine_run_inner(
                     .unwrap_or(false);
             if can_fallback {
                 let open_breakers = open_breaker_ids();
-                if let Some((fb_provider, fb_model)) =
+                let picked = if is_free_selection {
+                    choose_free_fallback_provider(&provider, &open_breakers, |cand, cand_model| {
+                        if cand == "kilocode-api" && cand_model == "kilo-auto/free" {
+                            return true;
+                        }
+                        if cand == "ollama-local" {
+                            if let Ok(addr) = "127.0.0.1:11434".parse::<std::net::SocketAddr>() {
+                                return std::net::TcpStream::connect_timeout(
+                                    &addr,
+                                    Duration::from_millis(150),
+                                )
+                                .is_ok();
+                            }
+                            return false;
+                        }
+                        resolve_provider_secret(cand, None).0.is_some()
+                    })
+                } else {
                     choose_fallback_provider(&provider, &open_breakers, |cand| {
                         resolve_provider_secret(cand, None).0.is_some()
                     })
-                {
+                };
+                if let Some((fb_provider, fb_model)) = picked {
                     if let Ok((fb_protocol, fb_base_url)) = resolve_engine_provider(fb_provider) {
                         let (fb_secret, fb_expected_key_label, _) =
                             resolve_provider_secret(fb_provider, None);
-                        if fb_secret.is_some() || is_local_endpoint(&fb_base_url) {
+                        if fb_secret.is_some()
+                            || is_local_endpoint(&fb_base_url)
+                            || is_kilo_auto_free(&fb_base_url, fb_model)
+                        {
                             if let Ok(fb_is_probe) =
                                 try_acquire_breaker_slot(fb_provider, Some(120_000))
                             {
@@ -16231,5 +16299,33 @@ mod tests {
         assert!(snap.tool_calls[1].output.starts_with("[unchanged since earlier read_file"));
         assert!(snap.tool_calls[2].output.contains("beta line"));
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn choose_free_fallback_provider_stays_zero_cost_and_skips_failed_and_open_breakers() {
+        let picked = choose_free_fallback_provider("kilocode-api", &[], |cand, _mdl| {
+            cand == "openrouter-api"
+        });
+        assert_eq!(picked, Some(("openrouter-api", "openrouter/free")));
+
+        let breakers = vec!["openrouter-api".to_string()];
+        let picked_with_breaker =
+            choose_free_fallback_provider("kilocode-api", &breakers, |cand, _mdl| {
+                cand == "openrouter-api"
+            });
+        assert_eq!(picked_with_breaker, None);
+
+        let local_picked =
+            choose_free_fallback_provider("kilocode-api", &breakers, |cand, _mdl| {
+                cand == "ollama-local"
+            });
+        assert_eq!(local_picked, Some(("ollama-local", "qwen2.5-coder:7b")));
+    }
+
+    #[test]
+    fn free_model_coding_discipline_is_non_empty_and_actionable() {
+        assert!(FREE_MODEL_CODING_DISCIPLINE.contains("read_file"));
+        assert!(FREE_MODEL_CODING_DISCIPLINE.contains("Auto-diagnostics"));
+        assert!(FREE_MODEL_CODING_DISCIPLINE.contains("Verify"));
     }
 }
