@@ -302,6 +302,29 @@ export interface RemoteModelItem {
   free: boolean;
 }
 
+export interface FetchedModelsResult {
+  models: RemoteModelItem[];
+  error: string;
+  notice: string;
+}
+
+export async function fetchProviderModels(
+  invokeFn: (cmd: string, args?: unknown) => Promise<unknown>,
+): Promise<FetchedModelsResult> {
+  try {
+    const result = await invokeFn('providers_fetch_models');
+    const models = Array.isArray(result) ? (result as RemoteModelItem[]) : [];
+    return {
+      models,
+      error: '',
+      notice: models.length > 0 ? `Loaded ${models.length} models from providers` : '',
+    };
+  } catch (reason) {
+    const message = reason instanceof Error && reason.message.trim() ? reason.message.trim() : String(reason ?? '').trim() || 'Failed to fetch provider models';
+    return { models: [], error: message, notice: '' };
+  }
+}
+
 export interface ProviderCatalogStatus {
   providerId: string;
   providerLabel: string;

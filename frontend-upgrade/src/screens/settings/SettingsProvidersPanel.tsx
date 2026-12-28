@@ -6,9 +6,12 @@ import { PROVIDERS_CHANGED_EVENT } from '../../connectProviderLogic';
 import {
   PREVIEW_PROVIDERS,
   groupProviders,
+  groupModelsByProvider,
+  fetchProviderModels,
   methodBadgeLabel,
   type ProviderAuthMethod,
   type ProviderStatus,
+  type RemoteModelItem,
 } from '../../providersCatalog';
 
 interface ProviderProbeResult {
@@ -26,9 +29,14 @@ export default function SettingsProvidersPanel() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
-  const [probeNotes, setProbeNotes] = useState<Record<string, { ok: boolean; text: string }>>({});
-  const [showAdd, setShowAdd] = useState(false);
-  const [showQuickConnect, setShowQuickConnect] = useState(false);
+const [probeNotes, setProbeNotes] = useState<Record<string, { ok: boolean; text: string }>>({});
+const [showAdd, setShowAdd] = useState(false);
+const [showQuickConnect, setShowQuickConnect] = useState(false);
+
+const [models, setModels] = useState<RemoteModelItem[]>([]);
+const [modelsLoading, setModelsLoading] = useState(false);
+const [modelsError, setModelsError] = useState('');
+const [modelsNotice, setModelsNotice] = useState('');
 
   const [newId, setNewId] = useState('');
   const [newLabel, setNewLabel] = useState('');
@@ -107,6 +115,21 @@ export default function SettingsProvidersPanel() {
       setProbeNotes((prev) => ({ ...prev, [item.id]: { ok: false, text: String(reason) } }));
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function refreshModels() {
+    if (!available) return;
+    setModelsLoading(true);
+    setModelsError('');
+    setModelsNotice('');
+    try {
+      const result = await fetchProviderModels(invoke as (cmd: string, args?: unknown) => Promise<unknown>);
+      setModels(result.models);
+      if (result.error) setModelsError(result.error);
+      if (result.notice) setModelsNotice(result.notice);
+    } finally {
+      setModelsLoading(false);
     }
   }
 
@@ -337,6 +360,18 @@ export default function SettingsProvidersPanel() {
               >
                 Refresh
               </button>
+              {available && (
+                <>
+                  <button
+                    type="button"
+                    className="sp-btn"
+                    disabled={modelsLoading || busyId !== null}
+                    onClick={() => void refreshModels()}
+                  >
+                    Refresh Models
+                  </button>
+                </>
+              )}
             </>
           )}
         </div>
@@ -360,6 +395,48 @@ export default function SettingsProvidersPanel() {
       {notice && (
         <div className="sp-inline-pad">
           <div className="sp-banner sp-banner--success" role="status">{notice}</div>
+        </div>
+      )}
+
+      {modelsLoading && (
+        <div className="sp-inline-pad">
+          <LoadingSkeleton label="Loading models" count={6} variant="row" />
+        </div>
+      )}
+
+      {modelsError && (
+        <div className="sp-inline-pad">
+          <div className="sp-banner sp-banner--error" role="alert">{modelsError}</div>
+        </div>
+      )}
+
+      {modelsNotice && (
+        <div className="sp-inline-pad">
+          <div className="sp-banner sp-banner--success" role="status">{modelsNotice}</div>
+        </div>
+      )}
+
+      {available && models.length > 0 && (
+        <div className="sp-inline-pad">
+          <strong>Live models ({models.length})</strong>
+          {groupModelsByProvider(models).map(
+            ({ providerId, providerLabel, models: providerModels }) => (
+              <div key={providerId} className="sp-model-block">
+                <div className="sp-model-header">
+                  <strong>{providerLabel || providerId}</strong>
+                  <span className="sp-model-count">{providerModels.length} models</span>
+                </div>
+                <ul className="sp-model-list">
+                  {providerModels.map((model) => (
+                    <li key={model.id} className="sp-model-item">
+                      <span className="sp-model-name">{model.name}</span>
+                      <span className="sp-model-free">{model.free ? 'Free' : ''}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ),
+          )}
         </div>
       )}
 
