@@ -35,6 +35,7 @@ import { modelAuthMode, modelLogo } from '../modelPresentation';
 import { groupPickerModels, type ModelAuthMode } from '../modelIdentity';
 import { RECENT_MODELS_STORAGE_KEY } from '../lastModel';
 import { parsePromptToken, type PromptToken } from '../promptTokens';
+import { capabilityChips, fetchProviderCapabilities, type ProviderCapabilities } from '../providersCapabilities';
 import {
   groupAutocompleteRows,
   matchRepoFiles,
@@ -343,6 +344,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const modelOptionRef = useRef<HTMLButtonElement>(null);
   const [modelOpen, setModelOpen] = useState(false);
   const [modelSearch, setModelSearch] = useState('');
+  const [capabilities, setCapabilities] = useState<Record<string, ProviderCapabilities>>({});
   const [modelMode, setModelMode] = useState<ModelAuthMode>('api');
   const [modelProviderId, setModelProviderId] = useState<string>();
   const [activeModelIndex, setActiveModelIndex] = useState<number>();
@@ -355,6 +357,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
       return [];
     }
   });
+  useEffect(() => {
+    void fetchProviderCapabilities().then(setCapabilities);
+  }, []);
   const [effortOpen, setEffortOpen] = useState(false);
   const model: PromptBarModel | undefined = models.find(m => m.key === modelKey) ?? (modelKey ? models[0] : { key: '', name: 'Select a model' });
   const selectedModelLogo = model && modelLogo(model.key, model.name, model.group);
@@ -1056,6 +1061,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   <div className="prompt-bar__providers" role="radiogroup" aria-label="Model providers">
                     {modelGroups.map(group => {
                       const logo = modelLogo(group.brand, group.label);
+                      const cap = capabilities[group.brand?.toLowerCase()];
+                      const chips = cap ? capabilityChips(cap) : [];
                       return (
                         <label key={group.id} className="prompt-bar__provider" title={group.label}>
                           <input type="radio" name={`${menuId}-providers`} checked={group.id === modelGroup?.id}
@@ -1064,6 +1071,13 @@ const PromptBar: React.FC<PromptBarProps> = ({
                             {logo ? <img className="prompt-bar__brand-mark" src={logo} alt="" /> : group.label.charAt(0).toUpperCase()}
                           </span>
                           <span className="prompt-bar__row-name">{group.label}</span>
+                          {chips.length > 0 && (
+                            <span className="prompt-bar__cap-chips">
+                              {chips.map((chip: string, i: number) => (
+                                <span key={chip} className="prompt-bar__cap-chip">{chip}</span>
+                              ))}
+                            </span>
+                          )}
                         </label>
                       );
                     })}

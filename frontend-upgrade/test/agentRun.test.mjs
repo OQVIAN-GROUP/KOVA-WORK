@@ -171,3 +171,29 @@ test('polling backs off only after repeated unchanged snapshots', async () => {
   assert.equal(runPollDelay(2), 400);
   assert.equal(runPollDelay(3), 1000);
 });
+
+test('KovaWorkRun renders live CLI activity from AgentRunPoll.activity and clears it on terminal states', () => {
+  const source = readFileSync(new URL('../src/KovaWorkRun.tsx', import.meta.url), 'utf8');
+  // RunPoll type includes activity field matching AgentRunPoll contract
+  assert.match(source, /activity\?: string \| null;/);
+  // Poll handler wires activity onto the running turn
+  assert.match(
+    source,
+    /const nextActivity = typeof res\.activity === 'string' && res\.activity\.trim\(\)\.length > 0 \? res\.activity : null;/,
+  );
+  assert.match(source, /\{ \.\.\.t, activity: nextActivity \}/);
+  // Cleared on done/error/cancel transitions
+  assert.match(
+    source,
+    /status: nextError \? 'error' : 'done', error: nextError, durationMs: t\.startedAt \? Math\.max\(1, Date\.now\(\) - t\.startedAt\) : undefined, activity: undefined/,
+  );
+  assert.match(
+    source,
+    /status: 'error', error: String\(reason\), activity: undefined/,
+  );
+  // Rendered inline during running turns, preferred over tool-based activity
+  assert.match(
+    source,
+    /if \(typeof turn\.activity === 'string' && turn\.activity\.trim\(\)\.length > 0\) \{\s*return turn\.activity;/,
+  );
+});

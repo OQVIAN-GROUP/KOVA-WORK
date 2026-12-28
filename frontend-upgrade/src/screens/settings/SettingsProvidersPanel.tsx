@@ -3,12 +3,16 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { LoadingSkeleton } from '../../UiStates';
 import ConnectProviderModal from '../../components/ConnectProviderModal';
 import { PROVIDERS_CHANGED_EVENT } from '../../connectProviderLogic';
+import { capabilityChips, fetchProviderCapabilities, type ProviderCapabilities } from '../../providersCapabilities';
 import {
   PREVIEW_PROVIDERS,
   groupProviders,
+  groupModelsByProvider,
+  fetchProviderModels,
   methodBadgeLabel,
   type ProviderAuthMethod,
   type ProviderStatus,
+  type RemoteModelItem,
 } from '../../providersCatalog';
 import {
   fetchLocalDiscoveredModels,
@@ -26,6 +30,7 @@ interface ProviderProbeResult {
 export default function SettingsProvidersPanel() {
   const available = isTauri();
   const [providers, setProviders] = useState<ProviderStatus[]>(available ? [] : PREVIEW_PROVIDERS);
+  const [capabilities, setCapabilities] = useState<Record<string, ProviderCapabilities>>({});
   const [loading, setLoading] = useState(available);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -34,6 +39,10 @@ export default function SettingsProvidersPanel() {
   const [probeNotes, setProbeNotes] = useState<Record<string, { ok: boolean; text: string }>>({});
   const [showAdd, setShowAdd] = useState(false);
   const [showQuickConnect, setShowQuickConnect] = useState(false);
+  const [models, setModels] = useState<RemoteModelItem[]>([]);
+  const [modelsLoading, setModelsLoading] = useState(false);
+  const [modelsError, setModelsError] = useState('');
+  const [modelsNotice, setModelsNotice] = useState('');
   const [newId, setNewId] = useState('');
   const [newLabel, setNewLabel] = useState('');
   const [newMethod, setNewMethod] = useState<ProviderAuthMethod>('api_key');
@@ -75,8 +84,15 @@ export default function SettingsProvidersPanel() {
   }
 
   useEffect(() => {
-    if (available) void loadLocalDiscovery();
-  }, [available, loadLocalDiscovery]);
+    if (available) {
+      void loadProviders();
+      void loadLocalDiscovery();
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [available, loadProviders]);
+  useEffect(() => {
+    void fetchProviderCapabilities().then(setCapabilities);
+  }, []);
 
   function replaceProvider(updated: ProviderStatus) {
     setProviders((prev) => {
@@ -130,6 +146,21 @@ export default function SettingsProvidersPanel() {
       setProbeNotes((prev) => ({ ...prev, [item.id]: { ok: false, text: String(reason) } }));
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function refreshModels() {
+    if (!available) return;
+    setModelsLoading(true);
+    setModelsError('');
+    setModelsNotice('');
+    try {
+      const result = await fetchProviderModels(invoke as (cmd: string, args?: unknown) => Promise<unknown>);
+      setModels(result.models);
+      if (result.error) setModelsError(result.error);
+      if (result.notice) setModelsNotice(result.notice);
+    } finally {
+      setModelsLoading(false);
     }
   }
 
@@ -242,6 +273,11 @@ export default function SettingsProvidersPanel() {
                     <span className="sp-row-title">{item.label}</span>
                     <span className={tagClass}>{tagLabel}</span>
                     <span className="sp-status-tag sp-status-tag--off">{methodBadgeLabel(item.authMethod)}</span>
+                    <span className="sp-control-inline-cap-chips">
+                      {capabilities[item.id.toLowerCase()] ? capabilityChips(capabilities[item.id.toLowerCase()]).map((chip: string) => (
+                        <span key={chip} className="sp-cap-chip">{chip}</span>
+                      )) : null}
+                    </span>
                   </div>
                   <p className="sp-row-desc">
                     {probe ? probe.text : item.statusSummary}
@@ -360,6 +396,18 @@ export default function SettingsProvidersPanel() {
               >
                 Refresh
               </button>
+              {available && (
+                <>
+                  <button
+                    type="button"
+                    className="sp-btn"
+                    disabled={modelsLoading || busyId !== null}
+                    onClick={() => void refreshModels()}
+                  >
+                    Refresh Models
+                  </button>
+                </>
+              )}
             </>
           )}
         </div>
@@ -383,6 +431,48 @@ export default function SettingsProvidersPanel() {
       {notice && (
         <div className="sp-inline-pad">
           <div className="sp-banner sp-banner--success" role="status">{notice}</div>
+        </div>
+      )}
+
+      {modelsLoading && (
+        <div className="sp-inline-pad">
+          <LoadingSkeleton label="Loading models" count={6} variant="row" />
+        </div>
+      )}
+
+      {modelsError && (
+        <div className="sp-inline-pad">
+          <div className="sp-banner sp-banner--error" role="alert">{modelsError}</div>
+        </div>
+      )}
+
+      {modelsNotice && (
+        <div className="sp-inline-pad">
+          <div className="sp-banner sp-banner--success" role="status">{modelsNotice}</div>
+        </div>
+      )}
+
+      {available && models.length > 0 && (
+        <div className="sp-inline-pad">
+          <strong>Live models ({models.length})</strong>
+          {groupModelsByProvider(models).map(
+            ({ providerId, providerLabel, models: providerModels }) => (
+              <div key={providerId} className="sp-model-block">
+                <div className="sp-model-header">
+                  <strong>{providerLabel || providerId}</strong>
+                  <span className="sp-model-count">{providerModels.length} models</span>
+                </div>
+                <ul className="sp-model-list">
+                  {providerModels.map((model) => (
+                    <li key={model.id} className="sp-model-item">
+                      <span className="sp-model-name">{model.name}</span>
+                      <span className="sp-model-free">{model.free ? 'Free' : ''}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ),
+          )}
         </div>
       )}
 

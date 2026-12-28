@@ -26,13 +26,14 @@ export function toolActivityLabel({ name, running, changed }: ToolActivity, sear
   return { label: running ? present : past, icon };
 }
 
-export function runClock(timestamp?: number) {
+export function runClock(timestamp?: number, includeDate = false) {
   if (timestamp === undefined || !Number.isFinite(timestamp) || timestamp <= 0) return null;
   const date = new Date(timestamp);
   if (!Number.isFinite(date.getTime())) return null;
   return {
     dateTime: date.toISOString(),
-    label: date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    label: (includeDate ? date.toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) + ' · ' : '')
+      + date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
   };
 }
 

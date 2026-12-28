@@ -4,6 +4,9 @@ import { approvalShortcut, compactRunDuration, completedAt, isPlainRunShortcut, 
 
 test('timeline uses known timestamps and never substitutes a live clock for missing history', () => {
   const start = Date.UTC(2026, 11, 28, 4, 16);
+  const localDate = new Date(start).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+  assert.equal(runClock(start, true)?.label, `${localDate} · ${runClock(start)?.label}`);
+  assert.equal(runClock(undefined, true), null);
   assert.equal(runClock(start)?.dateTime, '2026-12-28T04:16:00.000Z');
   assert.equal(runClock(completedAt(start, 60_000))?.dateTime, '2026-12-28T04:17:00.000Z');
   assert.equal(runClock(completedAt(start)), null);

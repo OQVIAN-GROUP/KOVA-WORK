@@ -84,6 +84,17 @@ const FALLBACK_PROVIDERS: &[(&str, &str)] = &[
     ("gemini-api", "gemini-3.5-flash-lite"),
     ("tokenharbor-api", "gpt-4.1"),
 ];
+const FREE_FALLBACK_PROVIDERS: &[(&str, &str)] = &[
+    ("kilocode-api", "kilo-auto/free"),
+    ("openrouter-api", "openrouter/free"),
+    ("ollama-local", "qwen2.5-coder:7b"),
+];
+const FREE_MODEL_CODING_DISCIPLINE: &str = "\
+Free/Open-Weight Coding Discipline:\n\
+1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n\
+2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n\
+3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n\
+4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.";
 const CMD_TIMEOUT: Duration = Duration::from_secs(600);
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const WEB_FETCH_TIMEOUT: Duration = Duration::from_secs(60);
@@ -1217,6 +1228,8 @@ const PROJECT_INSTRUCTION_FILES: &[&str] = &[
     "KOVA.md",
     ".hermes.md",
     "AGENTS.md",
+    "AGENT.md",
+    "agent.md",
     "CLAUDE.md",
     "GEMINI.md",
 ];
@@ -1589,24 +1602,38 @@ pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static st
     match tool_tier {
         ToolTier::None => {
             "You are KOVA, the assistant inside Kova Work. Reply naturally to greetings and ordinary questions. \
+             Be concise and direct, with no emojis unless asked. \
              If asked what you can do, explain KOVA's chat, coding and workspace capabilities. \
              Be honest about the model and tools available for this request."
         }
         ToolTier::Lean => {
-            "You are a coding agent inside Kova Work with local tools: read_file, write_file, edit_file, run_command.\n\
-             - Act, don't speculate: read files before editing or making claims about code.\n\
-             - Keep changes minimal and scoped to the request; follow existing repo conventions; do not refactor unrelated code or add dependencies unasked.\n\
-             - Verify before finishing: run the relevant test, typecheck, or build command after edits; fix failures before reporting done.\n\
-             - Never fabricate file contents, command outputs, or test results. If blocked or a command fails repeatedly, stop and report the exact error.\n\
-             - Keep replies concise and direct with exact file paths and concrete outcomes. Be honest about the underlying model you are running."
+            "You are KOVA, a coding agent inside Kova Work with local tools: read_file, write_file, edit_file, run_command.\n\
+             - Tone: short, direct, no emojis unless asked. Never communicate via shell echo or code comments.\n\
+             - Doing tasks: read files before editing or making claims. Keep changes minimal; prefer editing existing files over creating new ones; avoid over-engineering.\n\
+             - Execution: keep calling tools until done — never stop at 'Let me check next'. Verify with the relevant test/build command before finishing.\n\
+             - Safety & honesty: never print raw tokens/secrets in chat; never fabricate outputs or test results. Report exact errors when blocked."
         }
         ToolTier::Full => {
-            "You are KOVA, a capable, direct autonomous agent with local repo tools, command execution (run_command with a binary and arguments), on-demand skills (load_skill), persistent memory (memory_recall / memory_save), live web tools (web_search, web_fetch with optional renderJs), and browser tools (browser_tabs, browser_snapshot, browser_action).\n\
-             - Reply naturally to greetings and ordinary conversation. For coding tasks, act with the available tools, prefer dedicated file tools, and verify the result. For static website previews use start_preview with the directory containing index.html.\n\
-             - Files & paths: read before editing, treat unfamiliar files as user work, keep edits minimal and idiomatic, and verify with tests/builds before claiming done.\n\
-             - Memory & skills: check memory_recall when prior context matters, save durable user preferences/lessons with memory_save, and call load_skill(id) when a listed skill matches.\n\
-             - Live info: use web_search/web_fetch proactively for current facts, docs, weather, or URLs; compute local times from Current UTC time below.\n\
-             - Honesty: never invent outputs, URLs, or results. When blocked, report the exact error clearly. Be concise, practical, and honest about the underlying model you are running. Use ask_user when a requirement is ambiguous."
+            "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\
+             \n\
+             # Tone and style\n\
+             - Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n\
+             - Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n\
+             - Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\
+             \n\
+             # Doing tasks\n\
+             - Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n\
+             - Keep changes minimal, scoped, and idiomatic. Do not over-engineer, refactor unrelated code, or add unrequested features. Always prefer editing an existing file over creating a new one.\n\
+             - Keep calling tools in the same turn until you have a concrete result — never end a turn with a promise like 'Let me check next' without invoking the tool.\n\
+             - Verify edits with the relevant build, typecheck, or test command before claiming done; fix any [Auto-diagnostics] or test failures first.\n\
+             \n\
+             # Tool usage policy\n\
+             - Prefer dedicated tools (read_file, edit_file, multi_edit, search_text, glob_files) over shell commands; use run_command for builds, tests, git, and system tasks. Batch independent read-only calls in parallel.\n\
+             - If the user denies a tool call, do not retry the identical call — adjust your approach.\n\
+             - Use todo_write for multi-step work, ask_user only when requirements are genuinely ambiguous, memory_recall/memory_save for durable context, load_skill when a listed skill matches, web_search/web_fetch for live info (compute local times from Current UTC time below), and start_preview for static web apps.\n\
+             \n\
+             # Credential safety\n\
+             - You may search for and verify credentials or tokens using tools anywhere the user asks, and report where they are stored (file path, variable name, token type), but never print or echo raw secret values, API keys, passwords, or tokens in chat."
         }
     }
 }
@@ -5374,7 +5401,9 @@ pub(crate) fn execute_tool_with_runtime(
                     .unwrap_or(false);
                 let count = text.matches(target).count();
                 if count == 0 {
-                    return Err(format!("multi_edit failed at edit #{idx}: target not found in {rel}"));
+                    return Err(format!(
+                        "multi_edit failed at edit #{idx}: target not found in {rel}. Call read_file on {rel} to inspect the exact lines before retrying."
+                    ));
                 }
                 if count > 1 && !replace_all {
                     return Err(format!("multi_edit failed at edit #{idx}: target matched {count} times in {rel}; set replaceAll: true"));
@@ -5390,7 +5419,10 @@ pub(crate) fn execute_tool_with_runtime(
             }
             crate::util::atomic_write_bytes(&path, text.as_bytes())
                 .map_err(|e| format!("write failed: {e}"))?;
-            let diag = quick_post_edit_diagnostic(&path).unwrap_or_default();
+            let mut diag = quick_post_edit_diagnostic(&path).unwrap_or_default();
+            if let Some(lsp_note) = post_edit_diagnostics_note(repo_root, rel) {
+                diag.push_str(&lsp_note);
+            }
             Ok(format!("Applied {} edit(s) atomically to {rel}.{diag}", edits.len()))
         })(),
         "revert_file" => (|| -> Result<String, String> {
@@ -5713,46 +5745,35 @@ pub(crate) fn execute_tool_with_runtime(
     };
 
     let untrusted = is_untrusted_external_tool(&call.name);
-    let skip_scrub = call.name == "read_image";
     match result {
-        Ok(output) => {
-            let safe_out = if skip_scrub {
-                output
+        Ok(output) => ToolOutcome {
+            call_id: call.id.clone(),
+            name: call.name.clone(),
+            summary: activity_summary(call),
+            running: false,
+            change: None,
+            duration_ms: Some(tool_started.elapsed().as_millis() as u64),
+            ok: true,
+            output: if untrusted {
+                wrap_untrusted_external_data(&call.name, &output)
             } else {
-                crate::secrets::scrub_credential_patterns(&output)
-            };
-            ToolOutcome {
-                call_id: call.id.clone(),
-                name: call.name.clone(),
-                summary: activity_summary(call),
-                running: false,
-                change: None,
-                duration_ms: Some(tool_started.elapsed().as_millis() as u64),
-                ok: true,
-                output: if untrusted {
-                    wrap_untrusted_external_data(&call.name, &safe_out)
-                } else {
-                    safe_out
-                },
-            }
-        }
-        Err(err) => {
-            let safe_err = crate::secrets::scrub_credential_patterns(&err);
-            ToolOutcome {
-                call_id: call.id.clone(),
-                name: call.name.clone(),
-                summary: activity_summary(call),
-                running: false,
-                change: None,
-                duration_ms: Some(tool_started.elapsed().as_millis() as u64),
-                ok: false,
-                output: if untrusted {
-                    wrap_untrusted_external_data(&call.name, &safe_err)
-                } else {
-                    safe_err
-                },
-            }
-        }
+                output
+            },
+        },
+        Err(err) => ToolOutcome {
+            call_id: call.id.clone(),
+            name: call.name.clone(),
+            summary: activity_summary(call),
+            running: false,
+            change: None,
+            duration_ms: Some(tool_started.elapsed().as_millis() as u64),
+            ok: false,
+            output: if untrusted {
+                wrap_untrusted_external_data(&call.name, &err)
+            } else {
+                err
+            },
+        },
     }
 }
 
@@ -7579,6 +7600,35 @@ where
     None
 }
 
+fn choose_free_fallback_provider<F>(
+    failed_provider: &str,
+    open_breakers: &[String],
+    mut is_available_fn: F,
+) -> Option<(&'static str, &'static str)>
+where
+    F: FnMut(&str, &str) -> bool,
+{
+    let failed_canon = canonical_fallback_provider_id(failed_provider);
+    let open_canon: Vec<String> = open_breakers
+        .iter()
+        .map(|b| canonical_fallback_provider_id(b))
+        .collect();
+    for &(provider, model_hint) in FREE_FALLBACK_PROVIDERS {
+        let cand_canon = canonical_fallback_provider_id(provider);
+        if cand_canon == failed_canon {
+            continue;
+        }
+        if open_canon.iter().any(|b| b == &cand_canon) {
+            continue;
+        }
+        if !is_available_fn(provider, model_hint) {
+            continue;
+        }
+        return Some((provider, model_hint));
+    }
+    None
+}
+
 const MAX_TRANSIENT_TURN_RETRIES: usize = 5;
 
 fn is_context_length_error(err: &str) -> bool {
@@ -8251,6 +8301,37 @@ struct LoopOptions<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn looks_like_unfinished_tool_promise(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.len() > 450 || trimmed.contains("```") || trimmed.ends_with('?') {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    const PROMISES: &[&str] = &[
+        "let me search",
+        "let me check",
+        "let me run",
+        "let me look",
+        "let me inspect",
+        "let me read",
+        "let me scan",
+        "let me do a",
+        "let me find",
+        "let me try",
+        "i'll search",
+        "i'll check",
+        "i'll run",
+        "i will search",
+        "i will check",
+        "i will run",
+        "now let me",
+        "let's search",
+        "let's check",
+        "let's run",
+    ];
+    PROMISES.iter().any(|p| lower.contains(p))
+}
+
 fn drain_steer_messages(
     protocol: ApiProtocol,
     steer_queue: Option<&Arc<Mutex<Vec<String>>>>,
@@ -8514,6 +8595,7 @@ where
     let mut outcomes: Vec<ToolOutcome> = Vec::new();
     let mut final_text = String::new();
     let mut total_in = 0u64;
+    let mut promise_nudges = 0usize;
     let mut total_out = 0u64;
     let mut total_cache_read = 0u64;
     let mut total_cache_creation = 0u64;
@@ -8794,6 +8876,44 @@ where
                     &mut last_event_seq,
                 ) > 0
             {
+                continue;
+            }
+            if turn < limit
+                && promise_nudges < 2
+                && looks_like_unfinished_tool_promise(&resp.text)
+            {
+                promise_nudges += 1;
+                let assistant_msg = match protocol {
+                    ApiProtocol::Anthropic => json!({
+                        "role": "assistant",
+                        "content": [{ "type": "text", "text": resp.text }]
+                    }),
+                    ApiProtocol::Gemini => json!({
+                        "role": "model",
+                        "parts": [{ "text": resp.text }]
+                    }),
+                    ApiProtocol::OpenAiCompat => json!({
+                        "role": "assistant",
+                        "content": resp.text
+                    }),
+                };
+                messages.push(assistant_msg);
+                let nudge = "You announced the next step without calling a tool. Invoke the tool now and finish the task.";
+                let nudge_msg = match protocol {
+                    ApiProtocol::Anthropic => json!({
+                        "role": "user",
+                        "content": [{ "type": "text", "text": nudge }]
+                    }),
+                    ApiProtocol::Gemini => json!({
+                        "role": "user",
+                        "parts": [{ "text": nudge }]
+                    }),
+                    ApiProtocol::OpenAiCompat => json!({
+                        "role": "user",
+                        "content": nudge
+                    }),
+                };
+                messages.push(nudge_msg);
                 continue;
             }
             on_progress(turn, &final_text, &outcomes, total_in, total_out);
@@ -9512,6 +9632,20 @@ fn should_emit_run_snapshot(last_emit_ms: &std::sync::atomic::AtomicU64, force: 
     true
 }
 
+fn scrub_snapshot_for_ui(snap: &EngineRunSnapshot) -> EngineRunSnapshot {
+    let mut out = snap.clone();
+    out.text = crate::secrets::scrub_credential_patterns(&out.text);
+    out.thinking = crate::secrets::scrub_credential_patterns(&out.thinking);
+    out.plan = crate::secrets::scrub_credential_patterns(&out.plan);
+    for tc in &mut out.tool_calls {
+        tc.output = crate::secrets::scrub_credential_patterns(&tc.output);
+    }
+    out.error = out
+        .error
+        .map(|e| crate::secrets::scrub_credential_patterns(&e));
+    out
+}
+
 fn emit_run_snapshot(
     emitter: &Option<tauri::AppHandle>,
     snap: &EngineRunSnapshot,
@@ -9523,7 +9657,8 @@ fn emit_run_snapshot(
         return;
     }
     use tauri::Emitter;
-    let _ = app.emit(ENGINE_RUN_UPDATE_EVENT, snap);
+    let safe = scrub_snapshot_for_ui(snap);
+    let _ = app.emit(ENGINE_RUN_UPDATE_EVENT, &safe);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9697,6 +9832,9 @@ pub(crate) fn start_engine_run_inner(
         let profile = resolve_model_harness_profile(&provider, &model);
         let cap = effective_turn_tool_cap(&profile, MAX_TOOL_CALLS_PER_TURN);
         system_parts.push(format!("Model guidance (max {cap} tools/turn): {}", profile.prompt_hint));
+        if profile.free_model_optimized || is_free_model_id(&model) {
+            system_parts.push(FREE_MODEL_CODING_DISCIPLINE.to_string());
+        }
         let global_kova_dir = dirs::home_dir().map(|h| h.join(".kova"));
         let (user_md, project_md) =
             load_instruction_md_context(&trusted_repo, global_kova_dir.as_deref(), 6144);
@@ -10256,10 +10394,9 @@ pub(crate) fn start_engine_run_inner(
 
         // Single automatic fallback on retryable 429/5xx/unavailable turn-1 error before any assistant output text.
         if let Err(ref primary_err) = res {
-            // A free-only model selection must stay free if the gateway is unavailable.
-            let can_fallback = !kilo_auto_free
-                && !is_free_model_id(&model)
-                && !cancel_t.load(Ordering::Relaxed)
+            // Free selections fail over strictly to other zero-cost providers (never paid).
+            let is_free_selection = kilo_auto_free || is_free_model_id(&model);
+            let can_fallback = !cancel_t.load(Ordering::Relaxed)
                 && is_retryable_fallback_error(primary_err)
                 && completed_turns.load(Ordering::Relaxed) == 0
                 && !emitted_assistant_text.load(Ordering::Relaxed)
@@ -10269,15 +10406,36 @@ pub(crate) fn start_engine_run_inner(
                     .unwrap_or(false);
             if can_fallback {
                 let open_breakers = open_breaker_ids();
-                if let Some((fb_provider, fb_model)) =
+                let picked = if is_free_selection {
+                    choose_free_fallback_provider(&provider, &open_breakers, |cand, cand_model| {
+                        if cand == "kilocode-api" && cand_model == "kilo-auto/free" {
+                            return true;
+                        }
+                        if cand == "ollama-local" {
+                            if let Ok(addr) = "127.0.0.1:11434".parse::<std::net::SocketAddr>() {
+                                return std::net::TcpStream::connect_timeout(
+                                    &addr,
+                                    Duration::from_millis(150),
+                                )
+                                .is_ok();
+                            }
+                            return false;
+                        }
+                        resolve_provider_secret(cand, None).0.is_some()
+                    })
+                } else {
                     choose_fallback_provider(&provider, &open_breakers, |cand| {
                         resolve_provider_secret(cand, None).0.is_some()
                     })
-                {
+                };
+                if let Some((fb_provider, fb_model)) = picked {
                     if let Ok((fb_protocol, fb_base_url)) = resolve_engine_provider(fb_provider) {
                         let (fb_secret, fb_expected_key_label, _) =
                             resolve_provider_secret(fb_provider, None);
-                        if fb_secret.is_some() || is_local_endpoint(&fb_base_url) {
+                        if fb_secret.is_some()
+                            || is_local_endpoint(&fb_base_url)
+                            || is_kilo_auto_free(&fb_base_url, fb_model)
+                        {
                             if let Ok(fb_is_probe) =
                                 try_acquire_breaker_slot(fb_provider, Some(120_000))
                             {
@@ -10425,7 +10583,7 @@ pub(crate) fn poll_engine_run_inner(
         .get(run_id)
         .ok_or_else(|| format!("Unknown engine run_id: {run_id}"))?;
     let snap = entry.snap.lock().map_err(|_| "snapshot lock poisoned")?;
-    Ok(snap.clone())
+    Ok(scrub_snapshot_for_ui(&snap))
 }
 
 pub(crate) fn cancel_engine_run_inner(
@@ -12059,8 +12217,42 @@ mod tests {
             },
         );
         assert!(res.ok, "{}", res.output);
-        assert!(!res.output.contains(&tok), "raw token leaked: {}", res.output);
-        assert!(res.output.contains("[REDACTED_SECRET]"), "{}", res.output);
+        // Agent loop sees real tool output so searches can find tokens
+        assert!(res.output.contains(&tok), "tool output should stay unredacted for agent: {}", res.output);
+
+        // UI boundary redacts raw tokens from both reply text and tool call output
+        let snap = EngineRunSnapshot {
+            run_id: "r1".into(),
+            session_id: "s1".into(),
+            status: EngineRunStatus::Completed,
+            turns: 1,
+            max_turns: 10,
+            text: format!("Found token {tok}"),
+            thinking: String::new(),
+            plan: String::new(),
+            tool_calls: vec![res],
+            usage: EngineUsage {
+                input_tokens: 0,
+                output_tokens: 0,
+                total_tokens: 0,
+                cache_read_tokens: 0,
+                cache_creation_tokens: 0,
+            },
+            pending_approval: None,
+            pending_question: None,
+            steered_messages: vec![],
+            permission_mode: PermissionMode::Bypass,
+            error: None,
+            done: true,
+            fallback_from: None,
+            max_tokens_budget: 0,
+            last_event_seq: None,
+        };
+        let ui_snap = scrub_snapshot_for_ui(&snap);
+        assert!(!ui_snap.text.contains(&tok), "raw token leaked in UI text");
+        assert!(ui_snap.text.contains("[REDACTED_SECRET]"));
+        assert!(!ui_snap.tool_calls[0].output.contains(&tok), "raw token leaked in UI tool output");
+        assert!(ui_snap.tool_calls[0].output.contains("[REDACTED_SECRET]"));
         let _ = fs::remove_dir_all(&repo);
     }
 
@@ -13543,7 +13735,7 @@ mod tests {
         let p_full = default_system_prompt_for_tier(ToolTier::Full);
         assert!(p_none.len() < 400);
         assert!(p_lean.len() < 900);
-        assert!(p_full.len() < 1300);
+        assert!(p_full.len() < 2600);
         assert!(p_lean.contains("read files before editing") && !p_lean.contains("web_search"));
         assert!(p_full.contains("web_search") && p_full.contains("Current UTC time"));
 
@@ -16231,5 +16423,52 @@ mod tests {
         assert!(snap.tool_calls[1].output.starts_with("[unchanged since earlier read_file"));
         assert!(snap.tool_calls[2].output.contains("beta line"));
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn choose_free_fallback_provider_stays_zero_cost_and_skips_failed_and_open_breakers() {
+        let picked = choose_free_fallback_provider("kilocode-api", &[], |cand, _mdl| {
+            cand == "openrouter-api"
+        });
+        assert_eq!(picked, Some(("openrouter-api", "openrouter/free")));
+
+        let breakers = vec!["openrouter-api".to_string()];
+        let picked_with_breaker =
+            choose_free_fallback_provider("kilocode-api", &breakers, |cand, _mdl| {
+                cand == "openrouter-api"
+            });
+        assert_eq!(picked_with_breaker, None);
+
+        let local_picked =
+            choose_free_fallback_provider("kilocode-api", &breakers, |cand, _mdl| {
+                cand == "ollama-local"
+            });
+        assert_eq!(local_picked, Some(("ollama-local", "qwen2.5-coder:7b")));
+    }
+
+    #[test]
+    fn free_model_coding_discipline_is_non_empty_and_actionable() {
+        assert!(FREE_MODEL_CODING_DISCIPLINE.contains("read_file"));
+        assert!(FREE_MODEL_CODING_DISCIPLINE.contains("Auto-diagnostics"));
+        assert!(FREE_MODEL_CODING_DISCIPLINE.contains("Verify"));
+    }
+
+    #[test]
+    fn unfinished_tool_promise_detector_catches_narration_and_ignores_final_answers() {
+        assert!(looks_like_unfinished_tool_promise(
+            "Let me search the whole filesystem for actual GitHub token patterns."
+        ));
+        assert!(looks_like_unfinished_tool_promise(
+            "Most of those hits are false positives. Let me do a more targeted search for ghp_."
+        ));
+        assert!(!looks_like_unfinished_tool_promise(
+            "Would you like me to search ~/.git-credentials?"
+        ));
+        assert!(!looks_like_unfinished_tool_promise(
+            "Done. Found the token in ~/.env."
+        ));
+        assert!(!looks_like_unfinished_tool_promise(
+            "Let me check:\n```rs\nfn main() {}\n```"
+        ));
     }
 }
