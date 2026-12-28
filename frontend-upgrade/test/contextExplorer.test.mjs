@@ -2,20 +2,32 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CONTEXT_MAX_SYNTAX_CHARS,
+  MALFORMED_FUNCTION_EDGES,
   MALFORMED_OUTLINE,
   MALFORMED_RELATED_FILES,
+  MALFORMED_REPO_MAP,
+  MALFORMED_SLICE,
+  MALFORMED_SYMBOLS,
   MALFORMED_SYNTAX,
   formatSavedPct,
+  groupFunctionEdges,
   normalizeExtension,
   outlineLines,
+  parseFunctionEdges,
   parseOutline,
   parseRelatedFiles,
+  parseRepoMap,
+  parseSlice,
+  parseSymbolHits,
   parseSyntaxCheck,
   previewSyntaxLines,
+  repoMapLines,
   sanitizeContextError,
+  sliceWindowForLine,
   syntaxErrorLines,
   validateRelativePath,
   validateRepoCwd,
+  validateSymbolQuery,
   validateSyntaxContent,
 } from '../src/contextExplorer.ts';
 
@@ -170,4 +182,96 @@ test('syntax preview is bounded and marks only requested lines', () => {
 test('malformed context errors also redact host paths', () => {
   const message = sanitizeContextError('Malformed response from /home/user/private/file.rs');
   assert.equal(message, 'Malformed response from [path]');
+});
+
+test('repo map parsing and helpers', () => {
+  const mapPayload = {
+    filesScanned: 247,
+    bytes: 128456,
+    truncated: false,
+    cached: false,
+    map: 'L1: func1()\nL10: func2()\nL42: func3()',
+  };
+  const parsed = parseRepoMap(mapPayload);
+  assert.deepEqual(parsed, {
+    filesScanned: 247,
+    bytes: 128456,
+    truncated: false,
+    cached: false,
+    map: 'L1: func1()\nL10: func2()\nL42: func3()',
+  });
+  assert.equal(repoMapLines('L1: a\nL2: b').length, 2);
+  const lines = repoMapLines('L1: a\n\nL2: b');
+  assert.equal(lines.length, 2);
+});
+
+test('symbol search parsing and helpers', () => {
+  const hitsPayload = [
+    { file: 'src/lib.rs', line: 5, signature: 'pub fn resolve' },
+    { file: 'src/main.rs', line: 12, signature: 'pub fn main' },
+  ];
+  const parsed = parseSymbolHits(hitsPayload);
+  assert.deepEqual(parsed, [
+    { file: 'src/lib.rs', line: 5, signature: 'pub fn resolve' },
+    { file: 'src/main.rs', line: 12, signature: 'pub fn main' },
+  ]);
+  assert.deepEqual(parseSymbolHits([]), []);
+  assert.throws(() => parseSymbolHits([{ file: '../escape.rs', line: 1, signature: 'x' }]), new RegExp(MALFORMED_SYMBOLS.slice(0, 20)));
+});
+
+test('function edges parsing and helpers', () => {
+  const edgesPayload = [
+    { caller: 'fn_a', callee: 'fn_b', file: 'src/scheduler.rs', line: 15 },
+    { caller: 'fn_a', callee: 'fn_c', file: 'src/scheduler.rs', line: 28 },
+  ];
+  const parsed = parseFunctionEdges(edgesPayload);
+  assert.deepEqual(parsed, edgesPayload);
+  assert.deepEqual(parseFunctionEdges([]), []);
+  const grouped = groupFunctionEdges(parsed);
+  assert.equal(grouped.length, 1);
+  assert.equal(grouped[0].caller, 'fn_a');
+  assert.equal(grouped[0].callees.length, 2);
+  assert.throws(() => parseFunctionEdges([{ caller: '', callee: 'fn_b', file: 'x', line: 1 }]), new RegExp(MALFORMED_FUNCTION_EDGES.slice(0, 20)));
+  assert.throws(() => parseFunctionEdges([{ caller: 'fn_a', callee: 'fn_b', file: '../escape.rs', line: 1 }]), new RegExp(MALFORMED_FUNCTION_EDGES.slice(0, 20)));
+});
+
+test('code slice parsing and helpers', () => {
+  const slicePayload = {
+    path: 'src/context.rs',
+    startLine: 5,
+    endLine: 12,
+    totalLines: 47,
+    content: 'fn main() {\\n    resolve();\\n    render();\\n}',
+  };
+  const parsed = parseSlice(slicePayload);
+  assert.deepEqual(parsed, slicePayload);
+  const window = sliceWindowForLine(10, 47, 10);
+  assert.equal(window.startLine, 1);
+  assert.equal(window.endLine, 20);
+  const window2 = sliceWindowForLine(1, 47, 10);
+  assert.equal(window2.startLine, 1);
+  assert.equal(window2.endLine, 11);
+  assert.throws(() => parseSlice({}), new RegExp(MALFORMED_SLICE.slice(0, 20)));
+});
+
+test('slice window line clamping', () => {
+  const oneLine = sliceWindowForLine(1, 1, 5);
+  assert.equal(oneLine.startLine, 1);
+  assert.equal(oneLine.endLine, 1);
+  const beyondTotal = sliceWindowForLine(100, 10, 5);
+  assert.equal(beyondTotal.startLine, 5);
+  assert.equal(beyondTotal.endLine, 10);
+});
+
+test('malformed new context payloads', () => {
+  assert.throws(() => parseRepoMap(null), new RegExp(MALFORMED_REPO_MAP.slice(0, 20)));
+  assert.throws(() => parseRepoMap([]), new RegExp(MALFORMED_REPO_MAP.slice(0, 20)));
+  assert.throws(() => parseSymbolHits(null), new RegExp(MALFORMED_SYMBOLS.slice(0, 20)));
+  assert.throws(() => parseFunctionEdges(null), new RegExp(MALFORMED_FUNCTION_EDGES.slice(0, 20)));
+  assert.throws(() => parseSlice(null), new RegExp(MALFORMED_SLICE.slice(0, 20)));
+  assert.throws(() => parseSlice([]), new RegExp(MALFORMED_SLICE.slice(0, 20)));
+  assert.deepEqual(parseSymbolHits([]), []);
+  assert.deepEqual(parseFunctionEdges([]), []);
+  assert.throws(() => validateSymbolQuery(''), /symbol name/i);
+  assert.equal(validateSymbolQuery('  foo  '), 'foo');
 });

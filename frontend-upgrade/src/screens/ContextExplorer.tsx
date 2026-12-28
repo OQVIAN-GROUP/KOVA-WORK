@@ -4,19 +4,35 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import {
   CONTEXT_MAX_SYNTAX_CHARS,
   formatSavedPct,
+  groupFunctionEdges,
   normalizeExtension,
   outlineLines,
+  parseFunctionEdges,
   parseOutline,
   parseRelatedFiles,
+  parseRepoMap,
+  parseSlice,
+  parseSymbolHits,
   parseSyntaxCheck,
   previewSyntaxLines,
+  repoMapLines,
   sanitizeContextError,
+  sliceWindowForLine,
   syntaxErrorLines,
   validateRelativePath,
   validateRepoCwd,
+  validateSymbolQuery,
   validateSyntaxContent,
 } from '../contextExplorer';
-import type { OutlineResult, RelatedFilesResult, SyntaxCheckResult } from '../contextExplorer';
+import type {
+  FunctionEdge,
+  OutlineResult,
+  RelatedFilesResult,
+  RepoMapResult,
+  SliceResult,
+  SymbolHit,
+  SyntaxCheckResult,
+} from '../contextExplorer';
 import {
   FS_DIR_DISPLAY_LIMIT,
   parseConfigObject,
@@ -39,15 +55,18 @@ import './ops.css';
 import './ops-v1.css';
 import './contextExplorer.css';
 
-type TabId = 'graph' | 'outline' | 'syntax' | 'preview' | 'diagnostics' | 'files';
+type TabId = 'graph' | 'outline' | 'syntax' | 'preview' | 'diagnostics' | 'files' | 'map' | 'symbols' | 'edges';
 
-const TABS: { id: TabId; label: string; icon: 'layers' | 'file-text' | 'check-square' }[] = [
+const TABS: { id: TabId; label: string; icon: 'layers' | 'file-text' | 'check-square' | 'search' }[] = [
   { id: 'graph', label: 'Dependency graph', icon: 'layers' },
   { id: 'outline', label: 'Structural outline', icon: 'file-text' },
   { id: 'syntax', label: 'Syntax gate', icon: 'check-square' },
   { id: 'preview', label: 'Project context', icon: 'file-text' },
   { id: 'diagnostics', label: 'Compiler diagnostics', icon: 'check-square' },
   { id: 'files', label: 'Files & config', icon: 'file-text' },
+  { id: 'map', label: 'Repo map', icon: 'layers' },
+  { id: 'symbols', label: 'Symbol search', icon: 'search' },
+  { id: 'edges', label: 'Call graph', icon: 'layers' },
 ];
 
 const EXTENSIONS = ['rs', 'ts', 'tsx', 'js', 'jsx', 'py', 'json'];
@@ -790,6 +809,514 @@ function FilesConfigPanel() {
   </div>;
 }
 
+function SlicePreviewView({ path, startLine, endLine, repoCwd }: {
+  path: string;
+  startLine: number;
+  endLine: number;
+  repoCwd: string;
+}) {
+  const [result, setResult] = useState<SliceResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const gate = useRef(createRequestGate());
+
+  useEffect(() => () => { gate.current.invalidate(); }, []);
+
+  useEffect(() => {
+    let active = true;
+    const token = gate.current.next();
+    setLoading(true);
+    setError('');
+    setResult(null);
+    void (async () => {
+      try {
+        const raw = await invoke<unknown>('ox_read_slice', {
+          path,
+          startLine,
+          endLine,
+          repoCwd: repoCwd || undefined,
+        });
+        if (!active || !gate.current.isCurrent(token)) return;
+        setResult(parseSlice(raw));
+      } catch (reason) {
+        if (!active || !gate.current.isCurrent(token)) return;
+        setError(sanitizeContextError(reason));
+      } finally {
+        if (active && gate.current.isCurrent(token)) setLoading(false);
+      }
+    })();
+    return () => { active = false; };
+  }, [path, startLine, endLine, repoCwd, attempt]);
+
+  return (
+    <section className="kova-ops-panel" aria-labelledby="ctx-slice-heading">
+      <div className="kova-ops-head">
+        <div>
+          <h3 id="ctx-slice-heading">Code slice · <code>{path}</code></h3>
+          <p className="ops-hint">
+            Lines {startLine}–{endLine} via <code>ox_read_slice</code>
+            {result ? ` · file has ${result.totalLines} total line${result.totalLines === 1 ? '' : 's'}` : ''}.
+          </p>
+        </div>
+        {result && <span className="kova-ops-badge" data-state="ok">{result.endLine - result.startLine + 1} lines</span>}
+      </div>
+      {loading && <LoadingSkeleton label="Reading code slice…" count={3} variant="row" />}
+      <ContextError message={error} onRetry={() => setAttempt(attempt + 1)} busy={loading} />
+      {result && (result.content.trim() ? (
+        <div className="ctx-code" role="region" aria-label={`Code slice for ${path}`} tabIndex={0}>
+          {result.content.split(/\r?\n/).map((line, index) => {
+            const lineNumber = result.startLine + index;
+            return (
+              <div key={lineNumber} className="ctx-code-line">
+                <span className="ctx-line-no" aria-hidden="true">{lineNumber}</span>
+                <code>{line || ' '}</code>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <EmptyState
+          title="No slice content"
+          description={`Lines ${startLine}–${endLine} are empty in ${path}.`}
+        />
+      ))}
+    </section>
+  );
+}
+
+function RepoMapPanel() {
+  const [repoCwd, setRepoCwd] = useState('');
+  const [result, setResult] = useState<RepoMapResult | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [formError, setFormError] = useState('');
+  const gate = useRef(createRequestGate());
+
+  useEffect(() => () => { gate.current.invalidate(); }, []);
+
+  async function analyze() {
+    if (loading) return;
+    let cleanRepo: string | null;
+    try {
+      cleanRepo = validateRepoCwd(repoCwd);
+    } catch (reason) {
+      setFormError(sanitizeContextError(reason));
+      return;
+    }
+    const token = gate.current.next();
+    setLoading(true);
+    setError('');
+    setFormError('');
+    setResult(null);
+    try {
+      const raw = await invoke<unknown>('ox_repo_map', { repoCwd: cleanRepo });
+      if (!gate.current.isCurrent(token)) return;
+      setResult(parseRepoMap(raw));
+    } catch (reason) {
+      if (!gate.current.isCurrent(token)) return;
+      setError(sanitizeContextError(reason));
+    } finally {
+      if (gate.current.isCurrent(token)) setLoading(false);
+    }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void analyze();
+  }
+
+  const lines = result ? repoMapLines(result.map) : [];
+
+  return (
+    <div className="ctx-panel">
+      <form className="kova-ops-panel ctx-form" onSubmit={submit} noValidate>
+        <div className="kova-ops-head">
+          <div>
+            <h2>Repo map</h2>
+            <p className="ops-hint">
+              Deterministic file list with top-level symbols via <code>ox_repo_map</code>. Cached across runs; byte-stable for prompt caching.
+            </p>
+          </div>
+        </div>
+        <div className="kova-ops-field">
+          <label htmlFor="ctx-map-repo">Repository root (optional)</label>
+          <input
+            id="ctx-map-repo"
+            value={repoCwd}
+            disabled={loading}
+            onChange={(event) => { setRepoCwd(event.target.value); setFormError(''); }}
+            placeholder="Backend working directory"
+            autoComplete="off"
+            spellCheck={false}
+          />
+        </div>
+        <div className="kova-ops-row">
+          <button type="submit" className="ops-btn ctx-primary" disabled={loading}>
+            <Icon name="layers" size={15} />
+            {loading ? 'Scanning…' : 'Generate repo map'}
+          </button>
+          <span className="ops-hint">Scans source files (rs, ts/tsx, js/jsx, py, toml, json); output is capped at 256 KB.</span>
+        </div>
+        <FormError message={formError} />
+      </form>
+
+      {loading && <LoadingSkeleton label="Scanning repository files and symbols…" count={4} variant="row" />}
+      <ContextError message={error} onRetry={() => void analyze()} busy={loading} />
+
+      {result && (
+        <section className="kova-ops-panel" aria-labelledby="ctx-map-result">
+          <div className="kova-ops-head">
+            <div>
+              <h3 id="ctx-map-result">Repository map</h3>
+              <p className="ops-hint">Files with top-level symbols, ready to paste into a prompt.</p>
+            </div>
+            <span className="kova-ops-badge" data-state={result.truncated ? 'open' : 'ok'}>
+              {result.cached ? 'Cached' : 'Fresh'}{result.truncated ? ' · truncated' : ''}
+            </span>
+          </div>
+          <div className="ctx-stats" aria-label="Repo map statistics">
+            <div><small>Files scanned</small><strong>{result.filesScanned}</strong></div>
+            <div><small>Map size</small><strong>{formatBytes(result.bytes)}</strong></div>
+            <div><small>Map lines</small><strong>{lines.length}</strong></div>
+            <div><small>Truncated</small><strong>{result.truncated ? 'yes' : 'no'}</strong></div>
+          </div>
+          {lines.length ? (
+            <div className="ctx-code" role="region" aria-label="Repository map output" tabIndex={0}>
+              {lines.map((line) => (
+                <div key={line} className="ctx-code-line"><code>{line}</code></div>
+              ))}
+            </div>
+          ) : (
+            <EmptyState
+              title="No source files found"
+              description="No supported source files were found in the repository root."
+            />
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
+
+function SymbolSearchPanel() {
+  const [query, setQuery] = useState('');
+  const [repoCwd, setRepoCwd] = useState('');
+  const [hits, setHits] = useState<SymbolHit[] | null>(null);
+  const [preview, setPreview] = useState<SymbolHit | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [formError, setFormError] = useState('');
+  const gate = useRef(createRequestGate());
+
+  useEffect(() => () => { gate.current.invalidate(); }, []);
+
+  async function search() {
+    if (loading) return;
+    let cleanQuery: string;
+    let cleanRepo: string | null;
+    try {
+      cleanQuery = validateSymbolQuery(query);
+      cleanRepo = validateRepoCwd(repoCwd);
+    } catch (reason) {
+      setFormError(sanitizeContextError(reason));
+      return;
+    }
+    const token = gate.current.next();
+    setLoading(true);
+    setError('');
+    setFormError('');
+    setHits(null);
+    setPreview(null);
+    try {
+      const raw = await invoke<unknown>('ox_symbol_search', { query: cleanQuery, repoCwd: cleanRepo });
+      if (!gate.current.isCurrent(token)) return;
+      setHits(parseSymbolHits(raw));
+    } catch (reason) {
+      if (!gate.current.isCurrent(token)) return;
+      setError(sanitizeContextError(reason));
+    } finally {
+      if (gate.current.isCurrent(token)) setLoading(false);
+    }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void search();
+  }
+
+  function openPreview(hit: SymbolHit) {
+    setPreview(prev => (prev && prev.file === hit.file && prev.line === hit.line ? null : hit));
+  }
+
+  return (
+    <div className="ctx-panel">
+      <form className="kova-ops-panel ctx-form" onSubmit={submit} noValidate>
+        <div className="kova-ops-head">
+          <div>
+            <h2>Symbol search</h2>
+            <p className="ops-hint">
+              Bounded search for function/type/class definitions via <code>ox_symbol_search</code>. Click a hit to preview its code slice.
+            </p>
+          </div>
+        </div>
+        <div className="ctx-fields">
+          <div className="kova-ops-field ctx-field--wide">
+            <label htmlFor="ctx-symbols-query">Symbol query</label>
+            <input
+              id="ctx-symbols-query"
+              value={query}
+              disabled={loading}
+              onChange={(event) => { setQuery(event.target.value); setFormError(''); }}
+              placeholder="resolve_repo · ox_read_slice · render"
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={Boolean(formError)}
+              aria-describedby={formError ? 'ctx-symbols-error' : undefined}
+            />
+          </div>
+          <div className="kova-ops-field">
+            <label htmlFor="ctx-symbols-repo">Repository root (optional)</label>
+            <input
+              id="ctx-symbols-repo"
+              value={repoCwd}
+              disabled={loading}
+              onChange={(event) => { setRepoCwd(event.target.value); setFormError(''); }}
+              placeholder="Backend working directory"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </div>
+        </div>
+        <div className="kova-ops-row">
+          <button type="submit" className="ops-btn ctx-primary" disabled={loading || !query.trim()}>
+            <Icon name="search" size={15} />
+            {loading ? 'Searching…' : 'Search symbols'}
+          </button>
+          <span className="ops-hint">Case-insensitive substring match on signatures; capped at 500 hits.</span>
+        </div>
+        <div id="ctx-symbols-error"><FormError message={formError} /></div>
+      </form>
+
+      {loading && <LoadingSkeleton label="Indexing symbols and searching…" count={4} variant="row" />}
+      <ContextError message={error} onRetry={() => void search()} busy={loading} />
+
+      {hits && (
+        <section className="kova-ops-panel" aria-labelledby="ctx-symbols-result">
+          <div className="kova-ops-head">
+            <div>
+              <h3 id="ctx-symbols-result">Symbol hits for <code>{query.trim()}</code></h3>
+              <p className="ops-hint">Click a hit to toggle a code slice preview around that line.</p>
+            </div>
+            <span className="kova-ops-badge" data-state={hits.length ? 'ok' : 'open'}>
+              {hits.length} hit{hits.length === 1 ? '' : 's'}
+            </span>
+          </div>
+          {hits.length ? (
+            <ul className="ctx-issue-list" aria-label="Symbol search hits">
+              {hits.map((hit, index) => (
+                <li key={`${hit.file}-${hit.line}-${index}`}>
+                  <button
+                    type="button"
+                    className="ctx-hit-row"
+                    onClick={() => openPreview(hit)}
+                    aria-expanded={Boolean(preview && preview.file === hit.file && preview.line === hit.line)}
+                  >
+                    <span className="ctx-line-chip">Line {hit.line}</span>
+                    <code>{hit.file}</code>
+                    <span className="ctx-hit-signature">{hit.signature}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <EmptyState
+              title="No symbols found"
+              description={`No definitions matched “${query.trim()}”. Try a different name or check the repository root.`}
+            />
+          )}
+        </section>
+      )}
+
+      {preview && (() => {
+        const window = sliceWindowForLine(preview.line, preview.line + 20, 10);
+        return (
+          <SlicePreviewView
+            path={preview.file}
+            startLine={window.startLine}
+            endLine={window.endLine}
+            repoCwd={repoCwd.trim()}
+          />
+        );
+      })()}
+    </div>
+  );
+}
+
+function CallGraphPanel() {
+  const [repoCwd, setRepoCwd] = useState('');
+  const [path, setPath] = useState('');
+  const [edges, setEdges] = useState<FunctionEdge[] | null>(null);
+  const [preview, setPreview] = useState<FunctionEdge | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [formError, setFormError] = useState('');
+  const gate = useRef(createRequestGate());
+
+  useEffect(() => () => { gate.current.invalidate(); }, []);
+
+  async function analyze() {
+    if (loading) return;
+    let cleanPath: string;
+    let cleanRepo: string | null;
+    try {
+      cleanPath = validateRelativePath(path);
+      cleanRepo = validateRepoCwd(repoCwd);
+    } catch (reason) {
+      setFormError(sanitizeContextError(reason));
+      return;
+    }
+    const token = gate.current.next();
+    setLoading(true);
+    setError('');
+    setFormError('');
+    setEdges(null);
+    setPreview(null);
+    try {
+      const raw = await invoke<unknown>('ox_function_edges', { path: cleanPath, repoCwd: cleanRepo });
+      if (!gate.current.isCurrent(token)) return;
+      setEdges(parseFunctionEdges(raw));
+    } catch (reason) {
+      if (!gate.current.isCurrent(token)) return;
+      setError(sanitizeContextError(reason));
+    } finally {
+      if (gate.current.isCurrent(token)) setLoading(false);
+    }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void analyze();
+  }
+
+  const grouped = edges ? groupFunctionEdges(edges) : [];
+
+  return (
+    <div className="ctx-panel">
+      <form className="kova-ops-panel ctx-form" onSubmit={submit} noValidate>
+        <div className="kova-ops-head">
+          <div>
+            <h2>Function call edges</h2>
+            <p className="ops-hint">
+              Caller → callee edges within one source file via <code>ox_function_edges</code>. Click an edge to preview the call site.
+            </p>
+          </div>
+        </div>
+        <div className="ctx-fields">
+          <div className="kova-ops-field ctx-field--wide">
+            <label htmlFor="ctx-edges-path">Source file path (relative)</label>
+            <input
+              id="ctx-edges-path"
+              value={path}
+              disabled={loading}
+              onChange={(event) => { setPath(event.target.value); setFormError(''); }}
+              placeholder="src-tauri/src/context.rs"
+              autoComplete="off"
+              spellCheck={false}
+              aria-invalid={Boolean(formError)}
+              aria-describedby={formError ? 'ctx-edges-error' : undefined}
+            />
+          </div>
+          <div className="kova-ops-field">
+            <label htmlFor="ctx-edges-repo">Repository root (optional)</label>
+            <input
+              id="ctx-edges-repo"
+              value={repoCwd}
+              disabled={loading}
+              onChange={(event) => { setRepoCwd(event.target.value); setFormError(''); }}
+              placeholder="Backend working directory"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </div>
+        </div>
+        <div className="kova-ops-row">
+          <button type="submit" className="ops-btn ctx-primary" disabled={loading || !path.trim()}>
+            <Icon name="layers" size={15} />
+            {loading ? 'Tracing calls…' : 'Trace call edges'}
+          </button>
+          <span className="ops-hint">Tracks intra-file caller → callee pairs (up to 64 edges) for change-impact scoping.</span>
+        </div>
+        <div id="ctx-edges-error"><FormError message={formError} /></div>
+      </form>
+
+      {loading && <LoadingSkeleton label="Extracting function call edges…" count={4} variant="row" />}
+      <ContextError message={error} onRetry={() => void analyze()} busy={loading} />
+
+      {edges && (
+        <section className="kova-ops-panel" aria-labelledby="ctx-edges-result">
+          <div className="kova-ops-head">
+            <div>
+              <h3 id="ctx-edges-result">Call graph for <code>{path.trim()}</code></h3>
+              <p className="ops-hint">Click an edge to toggle a code slice preview of the call site.</p>
+            </div>
+            <span className="kova-ops-badge" data-state={edges.length ? 'ok' : 'open'}>
+              {edges.length} edge{edges.length === 1 ? '' : 's'}
+            </span>
+          </div>
+          {grouped.length ? (
+            <ul className="ctx-issue-list" aria-label="Function call edges grouped by caller">
+              {grouped.map(group => (
+                <li key={group.caller}>
+                  <div className="ctx-edge-group">
+                    <strong><code>{group.caller}</code> calls {group.callees.length} function{group.callees.length === 1 ? '' : 's'}:</strong>
+                    <ul className="ctx-edge-list">
+                      {group.callees.map((edge, index) => {
+                        const active = Boolean(preview && preview.caller === edge.caller && preview.callee === edge.callee && preview.line === edge.line);
+                        return (
+                          <li key={`${edge.caller}-${edge.callee}-${edge.line}-${index}`}>
+                            <button
+                              type="button"
+                              className="ctx-hit-row"
+                              onClick={() => setPreview(active ? null : edge)}
+                              aria-expanded={active}
+                            >
+                              <span className="ctx-line-chip">Line {edge.line}</span>
+                              <span className="ctx-edge-arrow" aria-hidden="true">→</span>
+                              <code>{edge.callee}</code>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <EmptyState
+              title="No call edges found"
+              description="No intra-file caller → callee pairs were detected in this file."
+            />
+          )}
+        </section>
+      )}
+
+      {preview && (() => {
+        const window = sliceWindowForLine(preview.line, preview.line + 20, 10);
+        return (
+          <SlicePreviewView
+            path={path.trim()}
+            startLine={window.startLine}
+            endLine={window.endLine}
+            repoCwd={repoCwd.trim()}
+          />
+        );
+      })()}
+    </div>
+  );
+}
+
 export default function ContextExplorer() {
   const available = isTauri();
   const [tab, setTab] = useState<TabId>('graph');
@@ -857,6 +1384,9 @@ export default function ContextExplorer() {
             {tab === 'preview' && <ContextPreviewPanel />}
             {tab === 'diagnostics' && <LspDiagnosticsPanel />}
             {tab === 'files' && <FilesConfigPanel />}
+            {tab === 'map' && <RepoMapPanel />}
+            {tab === 'symbols' && <SymbolSearchPanel />}
+            {tab === 'edges' && <CallGraphPanel />}
           </div>
         </>
       )}
