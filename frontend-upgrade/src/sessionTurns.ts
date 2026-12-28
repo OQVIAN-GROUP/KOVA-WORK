@@ -62,9 +62,11 @@ function sanitizeToolCalls(raw: unknown): SavedTurn['toolCalls'] {
   )).map(tc => {
     const t = tc as Record<string, unknown>;
     const change = t.change && typeof t.change === 'object' ? t.change as Record<string, unknown> : null;
-    const todos = t.todos && Array.isArray(t.todos) ? t.todos.slice(0, MAX_SAVED_TOOL_CALLS).map(item => ({
-      id: String(item.id).slice(0, 80),
-      content: String(item.content).slice(0, 500),
+    const todos = t.todos && Array.isArray(t.todos) ? t.todos.slice(0, MAX_SAVED_TOOL_CALLS).filter((item): item is Record<string, unknown> => (
+      item !== null && typeof item === 'object' && !Array.isArray(item)
+    )).map(item => ({
+      id: typeof item.id === 'string' ? item.id.slice(0, 80) : '',
+      content: typeof item.content === 'string' ? item.content.slice(0, 500) : '',
       status: (item.status === 'in_progress' || item.status === 'completed' ? item.status : 'pending') as 'pending' | 'in_progress' | 'completed',
     })) : undefined;
     return {

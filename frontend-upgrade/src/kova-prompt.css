@@ -871,8 +871,6 @@
   gap: 6px;
   margin: 2px 0;
 }
-.kova-todo-list .kova-todo-item .kova-todo-icon {}
-
 /* Inline edit user prompt */
 .kova-inline-edit {
   width: min(100%, 620px);
