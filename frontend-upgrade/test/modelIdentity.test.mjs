@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { groupPickerModels, modelAuthMode, modelLogoName, modelGroupLabel } from '../src/modelIdentity.ts';
+import { groupPickerModels, modelAuthMode, modelLogoName, modelGroupLabel, recentPickerKeys, rememberPickerKey } from '../src/modelIdentity.ts';
 
 test('models are grouped by their provider in each access section', () => {
   assert.equal(modelGroupLabel('codex-sub', 'Codex (Subscription)', 'Subscriptions'), 'ChatGPT / Codex');
@@ -44,4 +44,23 @@ test('picker unifies live and fallback rows and searches only the selected acces
   assert.deepEqual(groupPickerModels(models, 'subscription', 'free'), []);
   assert.deepEqual(groupPickerModels(models, 'api', 'openrouter api')[0].models, [gateway, fallback]);
   assert.deepEqual(groupPickerModels(models, 'api', 'gpt')[0].models, [gateway]);
+});
+
+test('recent choices retain four models per access method across catalog refreshes', () => {
+  const models = [
+    ...Array.from({ length: 5 }, (_, i) => ({ key: `codex-sub::${i}` })),
+    ...Array.from({ length: 5 }, (_, i) => ({ key: `openai-api::${i}` })),
+    { key: 'custom', group: 'Subscriptions' },
+  ];
+  const keys = models.slice(0, 10).map(model => model.key).reduce(
+    (recent, key) => rememberPickerKey(key, recent, models), [],
+  );
+  assert.deepEqual(recentPickerKeys(keys, models, 'subscription'), [
+    'codex-sub::4', 'codex-sub::3', 'codex-sub::2', 'codex-sub::1',
+  ]);
+  assert.deepEqual(recentPickerKeys(keys, models, 'api'), [
+    'openai-api::4', 'openai-api::3', 'openai-api::2', 'openai-api::1',
+  ]);
+  assert.equal(rememberPickerKey('custom', keys, models).length, 8);
+  assert.equal(recentPickerKeys(keys, [], 'subscription').length, 4);
 });

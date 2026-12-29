@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_LAST_MODEL,
   isOpenCodeFreeModel,
+  effortGuidance,
+  KOVA_EFFORT_LEVELS,
+  resolveModelEffort,
+  withEffortGuidance,
   LAST_MODEL_STORAGE_KEY,
   RECENT_MODELS_STORAGE_KEY,
   loadLastModel,
@@ -11,6 +15,23 @@ import {
   saveLastModel,
   selectionFromPromptModel,
 } from '../src/lastModel.ts';
+
+test('effort uses native controls only for supported models and guides other routes', () => {
+  const levels = ['Low', 'Medium', 'High', 'Extra High', 'Max', 'Ultra'];
+  assert.deepEqual(KOVA_EFFORT_LEVELS, levels);
+  for (const level of levels) {
+    const resolved = resolveModelEffort('kilocode-api::z-ai/glm-5.3:free', level);
+    assert.equal(resolved.nativeEffort, null);
+    assert.match(resolved.guidance, /^KOVA effort guidance/);
+    assert.equal(withEffortGuidance('Original prompt', level), `${resolved.guidance}\n\nOriginal prompt`);
+  }
+  assert.deepEqual(resolveModelEffort('openai-api::gpt-5', 'High'), { nativeEffort: 'high', guidance: '' });
+  assert.deepEqual(resolveModelEffort('anthropic-api::claude-opus-4-6', 'Max'), { nativeEffort: 'max', guidance: '' });
+  assert.equal(resolveModelEffort('openai-api::gpt-5', 'Ultra').nativeEffort, null);
+  assert.equal(effortGuidance('unknown'), '');
+  assert.equal(effortGuidance('__proto__'), '');
+  assert.equal(withEffortGuidance('Original prompt'), 'Original prompt');
+});
 
 test('OpenCode free models route through the OpenCode CLI only', () => {
   assert.equal(isOpenCodeFreeModel('opencode-sub', 'opencode/big-pickle'), true);

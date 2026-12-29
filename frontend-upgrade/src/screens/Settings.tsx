@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
-import { Icon } from './work-icons';
+import { Icon, IconTile } from './work-icons';
 import MagicBento from '../components/MagicBento';
 import WorkspaceBundle from './WorkspaceBundle';
 import { ModelRouterPanel } from './settings/SettingsModelsPanels';
@@ -1160,7 +1160,7 @@ export default function Settings({
                     items={SETTINGS_SECTIONS.filter(item => ['appearance', 'models', 'workspaces'].includes(item.id)).map(item => ({
                       id: item.id, title: item.label, onClick: () => selectSection(item.id),
                       content: <div className="sp-shortcut">
-                        <Icon name={item.icon} size={21} />
+                        <IconTile name={item.icon} variant="elevated" size="sm" />
                         <strong>{item.label}</strong>
                         <span>{item.id === 'appearance' ? 'Theme and reading comfort' : item.id === 'models' ? 'Providers and sign-in' : 'Startup preferences'}</span>
                       </div>,

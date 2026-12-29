@@ -6,10 +6,21 @@ import {
   DEFAULT_TURN_HEIGHT,
   THREAD_VIRTUAL_OVERSCAN,
   THREAD_VIRTUALIZE_THRESHOLD,
+  cacheTurnData,
   computeVirtualWindow,
   estimateTurnHeight,
 } from '../src/threadVirtualization.ts';
 import viteConfig from '../vite.config.js';
+
+test('derived turn data is reused until the turn is replaced', () => {
+  let calls = 0;
+  const derive = cacheTurnData(turn => { calls += 1; return turn.output.length; });
+  const turn = { output: 'hello' };
+  assert.equal(derive(turn), 5);
+  assert.equal(derive(turn), 5);
+  assert.equal(derive({ ...turn, output: 'hello world' }), 11);
+  assert.equal(calls, 2);
+});
 
 test('computeVirtualWindow handles an empty thread', () => {
   assert.deepEqual(computeVirtualWindow({ heights: [], scrollTop: 0, viewportHeight: 500 }), {

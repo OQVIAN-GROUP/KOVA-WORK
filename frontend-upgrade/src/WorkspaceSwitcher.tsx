@@ -26,6 +26,7 @@ export default function WorkspaceSwitcher({ onChange }: { onChange: (workspace: 
   const [menuOpen, setMenuOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     void controller.loadList();
@@ -34,6 +35,9 @@ export default function WorkspaceSwitcher({ onChange }: { onChange: (workspace: 
 
   useEffect(() => {
     if (!menuOpen) return;
+    const menuItems = () => Array.from(menuRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []);
+    const items = menuItems();
+    (items.find(item => item.getAttribute('aria-checked') === 'true') ?? items[0])?.focus();
     const onDown = (event: MouseEvent) => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) setMenuOpen(false);
     };
@@ -41,6 +45,16 @@ export default function WorkspaceSwitcher({ onChange }: { onChange: (workspace: 
       if (event.key === 'Escape') {
         setMenuOpen(false);
         triggerRef.current?.focus();
+      } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+        const buttons = menuItems();
+        if (!buttons.length) return;
+        event.preventDefault();
+        const index = buttons.findIndex(button => button === document.activeElement);
+        const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
+          : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[next]?.focus();
+      } else if (event.key === 'Tab') {
+        setMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onDown);
@@ -78,7 +92,7 @@ export default function WorkspaceSwitcher({ onChange }: { onChange: (workspace: 
     </button>
 
     {menuOpen && (
-      <div className="ws-menu" role="menu" aria-label="Switch workspace">
+      <div ref={menuRef} className="ws-menu" role="menu" aria-label="Switch workspace">
         <div className="ws-menu-label">Workspaces</div>
         {workspaces.map(workspace => {
           const isCurrent = state.snapshot?.activeId === workspace.id;
@@ -92,6 +106,7 @@ export default function WorkspaceSwitcher({ onChange }: { onChange: (workspace: 
               disabled={state.busy}
               onClick={() => {
                 setMenuOpen(false);
+                triggerRef.current?.focus();
                 if (!isCurrent) void controller.change('workspace_switch', { id: workspace.id });
               }}
             >

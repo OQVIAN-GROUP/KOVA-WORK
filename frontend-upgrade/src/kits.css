@@ -408,3 +408,14 @@
   color: var(--muted);
   user-select: none;
 }
+
+.kits-pane { container-type: inline-size; }
+.kits-bar { flex-wrap: wrap; }
+.kits-bar-right { flex-wrap: wrap; }
+.kits-copy-status { margin: 4px 10px; font-size: 12px; color: var(--muted); }
+@container (max-width: 440px) {
+  .kits-bar-left { flex-basis: 100%; }
+  .kits-bar-right { width: 100%; }
+  .kits-meta { white-space: normal; }
+  .kits-seg-btn { min-height: 32px; }
+}

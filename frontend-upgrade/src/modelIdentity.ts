@@ -2,6 +2,24 @@ import { isOpenCodeFreeModel } from './lastModel.ts';
 
 export type ModelAuthMode = 'subscription' | 'api';
 
+type PickerIdentity = { key: string; group?: string; execution?: string };
+
+export function recentPickerKeys(keys: readonly string[], models: readonly PickerIdentity[], mode: ModelAuthMode) {
+  return keys.filter(key => {
+    const model = models.find(row => row.key === key);
+    return modelAuthMode(key, model?.group, model?.execution) === mode;
+  }).slice(0, 4);
+}
+
+export function rememberPickerKey(key: string, keys: readonly string[], models: readonly PickerIdentity[]) {
+  const ordered = [key, ...keys.filter(item => item !== key)];
+  const retained = new Set([
+    ...recentPickerKeys(ordered, models, 'subscription'),
+    ...recentPickerKeys(ordered, models, 'api'),
+  ]);
+  return ordered.filter(item => retained.has(item));
+}
+
 export function modelAuthMode(key: string, group?: string, execution?: string): ModelAuthMode {
   const [provider, model = ''] = key.toLowerCase().split('::');
   if (execution === 'direct' || isOpenCodeFreeModel(provider, model)) return 'api';

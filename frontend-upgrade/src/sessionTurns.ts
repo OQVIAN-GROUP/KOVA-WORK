@@ -13,6 +13,7 @@ export type SavedTurn = {
   output: string;
   error: string;
   bin: string;
+  modelKey?: string;
   sessionId?: string;
   endSeq?: number;
   fallbackFrom?: string;
@@ -151,6 +152,7 @@ function sanitizeTurn(raw: unknown): SavedTurn | null {
     output: typeof r.output === 'string' ? r.output.slice(0, MAX_SAVED_TURN_OUTPUT) : '',
     error: errorText.slice(0, 2000),
     bin: typeof r.bin === 'string' ? r.bin.slice(0, 160) : '',
+    modelKey: typeof r.modelKey === 'string' ? r.modelKey.slice(0, 256) : undefined,
     sessionId: typeof r.sessionId === 'string' ? r.sessionId.slice(0, 160) : undefined,
     endSeq: sanitizeEndSeq(r.endSeq),
     fallbackFrom: sanitizeFallbackFrom(r.fallbackFrom),

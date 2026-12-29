@@ -577,133 +577,19 @@
 }
 
 .prompt-bar__menu[data-kind='effort'] {
-  margin: 0 auto;
-  width: min(268px, 100%);
-  padding: 12px 12px 4px;
-}
-
-.prompt-bar__level {
-  color: var(--pb-accent);
-  text-align: center;
+  margin: 0 0 0 auto;
+  left: auto;
+  width: min(340px, 100%);
+  padding: 6px;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  font-weight: 550;
-  line-height: 17px;
-  letter-spacing: -0.02em;
-  transition: color var(--pb-fade);
+  background: #1b1b20;
+  border: 1px solid #393941;
+  color: #f4f2fa;
 }
 
-.prompt-bar__level > span {
-  display: block;
-  animation: prompt-bar-swap-up 180ms var(--pb-spring) both;
-}
-
-.prompt-bar__level[data-dir='down'] > span {
-  animation-name: prompt-bar-swap-down;
-}
-
-.prompt-bar__effort-track {
-  position: relative;
-  height: 44px;
-  margin-top: 4px;
-  cursor: pointer;
-  outline: none;
-  touch-action: none;
-  user-select: none;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.prompt-bar__rail {
-  position: absolute;
-  inset: 8px 14px;
-  pointer-events: none;
-}
-
-.prompt-bar__rail::before,
-.prompt-bar__fill {
-  position: absolute;
-  inset: 0 -14px;
-  border-radius: 14px;
-}
-
-.prompt-bar__rail::before {
-  content: '';
-  background: color-mix(in srgb, var(--pb-ink) 9%, transparent);
-}
-
-.prompt-bar__fill {
-  background: color-mix(in srgb, var(--pb-ink) 20%, transparent);
-  clip-path: inset(0 calc((1 - var(--pb-position)) * (100% - 28px)) 0 0 round 14px);
-  transition: clip-path 200ms var(--pb-ease-out);
-}
-
-.prompt-bar__tint {
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: var(--accent);
-  opacity: 0;
-  transition: opacity var(--pb-fade);
-}
-
-.prompt-bar__tint[data-max] {
-  opacity: 0.85;
-}
-
-@keyframes prompt-bar-tide {
-  to {
-    background-position: 100% 50%;
-  }
-}
-
-.prompt-bar__tick {
-  position: absolute;
-  top: 50%;
-  width: 4px;
-  height: 4px;
-  margin: -2px 0 0 -2px;
-  border-radius: 50%;
-  background: color-mix(in srgb, var(--pb-ink) 30%, transparent);
-  transition: transform 200ms var(--pb-spring), background-color 180ms ease;
-}
-
-.prompt-bar__tick[data-on] {
-  background: rgb(255 255 255 / 62%);
-  transform: scale(1.35);
-}
-
-[data-theme="light"] .prompt-bar__tick[data-on] {
-  background: rgba(20, 20, 19, 0.55);
-}
-
-.prompt-bar__thumb {
-  position: absolute;
-  top: 50%;
-  left: calc(100% * var(--pb-position));
-  width: 22px;
-  height: 22px;
-  margin: -11px 0 0 -11px;
-  border-radius: 50%;
-  background: white;
-  box-shadow:
-    0 1px 3px rgb(0 0 0 / 14%),
-    0 3px 8px rgb(0 0 0 / 12%);
-  transition: left 220ms var(--pb-spring), transform 180ms var(--pb-spring);
-}
-
-.prompt-bar__effort-track:hover .prompt-bar__thumb {
-  transform: scale(1.12);
-}
-
-.prompt-bar__effort-track:active .prompt-bar__thumb {
-  transform: scale(1.22);
-}
-
-.prompt-bar__effort-track:active .prompt-bar__thumb,
-.prompt-bar__effort-track:active .prompt-bar__fill {
-  transition: none;
+.prompt-bar__effort-frame {
+  display: inline-flex;
+  max-width: 100%;
 }
 
 .prompt-bar__light {
@@ -839,11 +725,6 @@
   outline-offset: 1px;
 }
 
-.prompt-bar__effort-track:focus-visible .prompt-bar__rail::before {
-  outline: 1px solid color-mix(in srgb, var(--pb-ink) 25%, transparent);
-  outline-offset: 2px;
-}
-
 @container (width < 328px) {
   .prompt-bar__bar {
     gap: 2px;
@@ -883,9 +764,7 @@
   .prompt-bar[data-focused],
   .prompt-bar__tool:hover,
   .prompt-bar__pick:hover,
-  .prompt-bar__send[data-armed]:hover,
-  .prompt-bar__effort-track:hover .prompt-bar__thumb,
-  .prompt-bar__effort-track:active .prompt-bar__thumb {
+  .prompt-bar__send[data-armed]:hover {
     transform: none !important;
   }
 
@@ -1487,15 +1366,21 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  margin-left: auto;
-  margin-right: 10px;
+  margin-inline-start: auto;
+  justify-content: flex-end;
+  text-align: end;
   min-width: 0;
   font-size: 11px;
   color: var(--muted);
 }
 
-.kova-context-meter--warn {
+.kova-context-meter[data-tone='warn'] {
   color: var(--warning);
+  font-weight: 600;
+}
+
+.kova-context-meter[data-tone='danger'] {
+  color: var(--danger);
   font-weight: 600;
 }
 
@@ -1528,3 +1413,10 @@
   color: var(--pb-muted);
   font-size: 12px;
 }
+
+.prompt-bar__provider-warning {
+  color: var(--pb-muted);
+  font-size: 11px;
+  flex: none;
+}
+.prompt-bar__model-status p { margin: 3px 0; }

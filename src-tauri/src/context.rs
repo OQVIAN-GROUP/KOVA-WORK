@@ -2503,6 +2503,7 @@ pub fn search_codebase_bm25(
     if q_terms.is_empty() {
         return Ok(Vec::new());
     }
+    let query_terms: std::collections::HashSet<&str> = q_terms.iter().map(String::as_str).collect();
     let mut files = Vec::new();
     collect_symbol_files(repo_root, &mut files, 600);
     struct Doc {
@@ -2522,8 +2523,11 @@ pub fn search_codebase_bm25(
             continue;
         }
         let mut tf: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        for tok in &tokens {
-            *tf.entry(tok.clone()).or_insert(0) += 1;
+        let len = tokens.len();
+        for tok in tokens {
+            if query_terms.contains(tok.as_str()) {
+                *tf.entry(tok).or_insert(0) += 1;
+            }
         }
         for qt in &q_terms {
             if tf.contains_key(qt) {
@@ -2538,7 +2542,7 @@ pub fn search_codebase_bm25(
         docs.push(Doc {
             rel,
             content,
-            len: tokens.len(),
+            len,
             tf,
         });
     }
@@ -2626,6 +2630,22 @@ pub fn search_codebase_bm25(
 #[cfg(test)]
 mod bm25_tests {
     use super::*;
+
+    #[test]
+    fn bm25_document_length_includes_non_query_terms() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova_bm25_length_{}",
+            std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("short.rs"), "needle filler").unwrap();
+        fs::write(dir.join("long.rs"), "needle filler filler filler filler").unwrap();
+        let hits = search_codebase_bm25(&dir, "needle", 5).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].file, "short.rs");
+        assert!(hits[0].score > hits[1].score);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn search_codebase_bm25_ranks_camel_and_snake_case_hits() {

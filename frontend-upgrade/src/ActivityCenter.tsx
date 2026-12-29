@@ -9,13 +9,18 @@ import {
   mergeActivityItems,
 } from './activityCenterLogic';
 import type { ActivityItem } from './activityCenterLogic';
-import { Icon } from './screens/work-icons';
+import { IconTile } from './screens/work-icons';
 import { useVisibilityPoll } from './hooks/useVisibilityPoll';
 import './screens/page2.css';
 
-export default function ActivityCenter({ onNavigate }: { onNavigate: (screen: string) => void }) {
+export default function ActivityCenter({ onNavigate, update, onDismissUpdate }: {
+  onNavigate: (screen: string) => void;
+  update?: { version: string; url: string } | null;
+  onDismissUpdate?: (version: string) => void;
+}) {
   const available = isTauri();
   const [open, setOpen] = useState(false);
+  const [seenVersion, setSeenVersion] = useState<string>();
   const [items, setItems] = useState<ActivityItem[]>([]);
   const [lastReadSeq, setLastReadSeq] = useState(0);
   const [error, setError] = useState('');
@@ -93,24 +98,29 @@ export default function ActivityCenter({ onNavigate }: { onNavigate: (screen: st
     setLastReadSeq(maxSeq);
   }
 
+  const badgeCount = unread + (update && update.version !== seenVersion ? 1 : 0);
   return (
     <div className="p2-activity-wrap" ref={rootRef}>
       <button
         ref={triggerRef}
         type="button"
         className="shell-bell-btn"
-        aria-label={unread > 0 ? `Activity Center (${unread} unread)` : 'Activity Center'}
+        aria-label={badgeCount > 0 ? `Activity Center (${badgeCount} unread)` : 'Activity Center'}
+        title="Activity Center"
         aria-expanded={open}
         aria-haspopup="dialog"
         aria-controls="kova-activity-popover"
         onClick={() => {
           const next = !open;
           setOpen(next);
-          if (next) void loadRecent();
+          if (next) {
+            setSeenVersion(update?.version);
+            void loadRecent();
+          }
         }}
       >
-        <Icon name="bell" size={17} />
-        {unread > 0 && <span className="p2-badge-count" aria-hidden="true">{unread > 99 ? '99+' : unread}</span>}
+        <IconTile name="bell" variant={open ? 'soft' : 'outline'} size="xs" />
+        {badgeCount > 0 && <span className="p2-badge-count" aria-hidden="true">{badgeCount > 99 ? '99+' : badgeCount}</span>}
       </button>
 
       <span className="p2-activity-sr" role="status" aria-live="polite" aria-atomic="true">
@@ -133,6 +143,13 @@ export default function ActivityCenter({ onNavigate }: { onNavigate: (screen: st
               <button type="button" onClick={() => { setItems([]); markAllRead(); }} disabled={!items.length}>Clear</button>
             </div>
           </div>
+          {update && <div className="p2-release-notice">
+            <strong>KOVA Work v{update.version} is available</strong>
+            <div className="p2-activity-actions">
+              <a href={update.url} target="_blank" rel="noreferrer">Download</a>
+              <button type="button" onClick={() => onDismissUpdate?.(update.version)}>Dismiss update</button>
+            </div>
+          </div>}
           {error && <p className="ops-alert" role="alert">{error}</p>}
           {!items.length ? (
             <p className="p2-activity-empty">No recent alerts or lifecycle events.</p>

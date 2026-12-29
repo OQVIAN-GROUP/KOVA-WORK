@@ -2143,7 +2143,6 @@ pub(crate) fn prune_stale_tool_outputs(
     pruned
 }
 
-#[cfg(test)]
 fn compact_messages_to_budget(protocol: ApiProtocol, messages: &mut [Value], max_bytes: usize) {
     let marker = "[compacted earlier tool output]";
     let keep_tail = 2usize;
@@ -4363,6 +4362,33 @@ const MAX_BG_PROCS: usize = 64;
 const MAX_BG_LOG_BYTES: usize = 512 * 1024;
 const BG_PROC_MAX_TTL: Duration = Duration::from_secs(4 * 3600);
 
+struct PreviewServer {
+    port: u16,
+    dir: String,
+    stop: Arc<AtomicBool>,
+}
+
+fn preview_servers() -> &'static Mutex<HashMap<String, PreviewServer>> {
+    static PREVIEW_SERVERS: std::sync::OnceLock<Mutex<HashMap<String, PreviewServer>>> =
+        std::sync::OnceLock::new();
+    PREVIEW_SERVERS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn stop_matching_preview_servers(id: &str) -> usize {
+    let Ok(mut map) = preview_servers().lock() else { return 0 };
+    let id = id.trim().to_ascii_lowercase();
+    let all = id == "all";
+    let before = map.len();
+    map.retain(|key, server| {
+        let stop = all || key.eq_ignore_ascii_case(&id) || server.port.to_string() == id;
+        if stop {
+            server.stop.store(true, Ordering::Relaxed);
+        }
+        !stop
+    });
+    before - map.len()
+}
+
 struct BgProcess {
     child: Child,
     logs: Arc<Mutex<Vec<u8>>>,
@@ -5133,9 +5159,6 @@ pub(crate) fn execute_tool_with_runtime(
             let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
             prune_expired_bg_procs(&mut map);
             if id.is_empty() || id.eq_ignore_ascii_case("all") {
-                if map.is_empty() {
-                    return Ok("No active background processes.".into());
-                }
                 let mut rows = Vec::new();
                 for (pid_key, p) in map.iter_mut() {
                     let st = match p.child.try_wait() {
@@ -5144,6 +5167,14 @@ pub(crate) fn execute_tool_with_runtime(
                         Err(e) => format!("error({e})"),
                     };
                     rows.push(format!("{pid_key} status={st} uptime={}s", p.started_at.elapsed().as_secs()));
+                }
+                if let Ok(previews) = preview_servers().lock() {
+                    for (id, preview) in previews.iter() {
+                        rows.push(format!("{id} status=running url=http://127.0.0.1:{}/ dir={}", preview.port, preview.dir));
+                    }
+                }
+                if rows.is_empty() {
+                    return Ok("No active background processes.".into());
                 }
                 rows.sort();
                 return Ok(rows.join("\n"));
@@ -5177,11 +5208,14 @@ pub(crate) fn execute_tool_with_runtime(
                     let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
                     map.drain().collect()
                 };
-                let count = drained.len();
+                let count = drained.len() + stop_matching_preview_servers("all");
                 for (_, mut p) in drained {
                     crate::governor::kill_process_tree(&mut p.child);
                 }
                 return Ok(format!("Stopped {count} background process(es)."));
+            }
+            if id.starts_with("preview-") && stop_matching_preview_servers(id) > 0 {
+                return Ok(format!("Stopped preview server {id}"));
             }
             let mut proc = {
                 let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
@@ -5519,10 +5553,19 @@ pub(crate) fn execute_tool_with_runtime(
                 .port();
             let _ = listener.set_nonblocking(true);
             let canon_dir = fs::canonicalize(&dir).unwrap_or(dir);
+            let preview_id = format!("preview-{bound_port}");
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            if let Ok(mut map) = preview_servers().lock() {
+                map.insert(preview_id.clone(), PreviewServer {
+                    port: bound_port,
+                    dir: canon_dir.display().to_string(),
+                    stop: Arc::clone(&stop_flag),
+                });
+            }
             thread::spawn(move || {
                 use std::io::Write;
                 let deadline = Instant::now() + Duration::from_secs(1800);
-                while Instant::now() < deadline {
+                while Instant::now() < deadline && !stop_flag.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -5599,6 +5642,9 @@ pub(crate) fn execute_tool_with_runtime(
                         }
                         Err(_) => break,
                     }
+                }
+                if let Ok(mut map) = preview_servers().lock() {
+                    map.remove(&preview_id);
                 }
             });
             let url = format!("http://127.0.0.1:{bound_port}/");
@@ -9339,13 +9385,13 @@ where
             .unwrap_or(85);
         if msg_bytes_before > ctx_budget
             || (opts.pricing.is_some()
-                && last_context_tokens >= (model_ctx_tokens * auto_compact_pct) / 100)
+                && last_context_tokens >= (context_window as u64).saturating_mul(auto_compact_pct) / 100)
         {
             let compact_target = (ctx_budget * 70) / 100;
             compact_messages_to_budget(protocol, &mut messages, compact_target);
             last_context_tokens = (messages_byte_size(&messages) as u64) / 4;
             if let Some(st) = store {
-                let _ = compact_engine_session_inner(st, session_id, 4, None);
+                let _ = compact_engine_session_inner(st, session_id, 4);
             }
         }
 
@@ -10398,6 +10444,7 @@ pub(crate) fn start_engine_run_inner(
     capabilities: Option<EngineCapabilities>,
     effort: Option<String>,
     images: Option<Vec<ImageAttachment>>,
+    effort_guidance: Option<String>,
 ) -> Result<EngineRunHandle, String> {
     let effort = match effort.map(|e| e.to_ascii_lowercase()) {
         Some(e) if !e.is_empty() && e != "auto" => Some(e),
@@ -10529,6 +10576,17 @@ pub(crate) fn start_engine_run_inner(
             "For ordinary conversation or simple questions, answer directly and naturally without making a plan. For coding or multi-step tasks, perform the entire task end-to-end without stopping mid-way or asking whether to continue unless genuinely blocked.".to_string(),
         ]
     };
+    if let Some(guidance) = effort_guidance {
+        let guidance: String = guidance
+            .trim()
+            .chars()
+            .filter(|&c| c != '\0')
+            .take(512)
+            .collect();
+        if !guidance.is_empty() {
+            system_parts.push(guidance);
+        }
+    }
     let prompt = expand_custom_slash_command(&trusted_repo, &prompt).unwrap_or(prompt);
     if let Some(at_ctx) = extract_at_file_context(&trusted_repo, &prompt) {
         system_parts.push(at_ctx);
@@ -11402,6 +11460,7 @@ pub async fn engine_run_start(
     capabilities: Option<EngineCapabilities>,
     effort: Option<String>,
     images: Option<Vec<ImageAttachment>>,
+    effort_guidance: Option<String>,
 ) -> Result<EngineRunHandle, String> {
     use tauri::Manager;
     crate::util::run_blocking(move || {
@@ -11428,6 +11487,7 @@ pub async fn engine_run_start(
             capabilities,
             effort,
             images,
+            effort_guidance,
         )
     })
     .await
@@ -11817,7 +11877,7 @@ fn stop_all_bg_procs_inner() -> usize {
     for (_, mut p) in drained {
         crate::governor::kill_process_tree(&mut p.child);
     }
-    count
+    count + stop_matching_preview_servers("all")
 }
 
 #[tauri::command]
@@ -12093,6 +12153,7 @@ pub async fn engine_subagent_worktree_start(
         Some("full".into()),
         None,
         effort,
+        None,
         None,
     )
     .await?;
@@ -13760,6 +13821,7 @@ mod tests {
             server_id: "deskdive".into(),
             tool_name: (*name).into(),
             description: String::new(),
+            input_schema: None,
         })
         .collect();
         assert!(!crate::desktop::deskdive_mcp_discovered(&[]));
@@ -13790,6 +13852,7 @@ mod tests {
             server_id: "github-mcp".into(),
             tool_name: "list_issues".into(),
             description: "List GitHub issues".into(),
+            input_schema: None,
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);

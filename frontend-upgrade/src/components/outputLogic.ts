@@ -79,7 +79,7 @@ export const KOVA_THINKING_VERBS = [
   'Checking',
 ] as const;
 
-export function pickThinkingVerb(tick: number): string {
+export function pickThinkingVerb(tick: number): (typeof KOVA_THINKING_VERBS)[number] {
   return KOVA_THINKING_VERBS[Math.abs(tick) % KOVA_THINKING_VERBS.length];
 }
 

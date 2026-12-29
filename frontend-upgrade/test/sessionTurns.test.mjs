@@ -35,6 +35,7 @@ test('session turns round-trip cleanly, cap history, and delete without throwing
     output: `Answer ${i}`,
     error: '',
     bin: 'openrouter · glm',
+    modelKey: 'openrouter-api::glm',
     status: 'done',
   }));
 
@@ -43,6 +44,7 @@ test('session turns round-trip cleanly, cap history, and delete without throwing
   assert.equal(loaded.engineSessionId, 'eng-abc');
   assert.equal(loaded.turns.length, MAX_SAVED_TURNS);
   assert.equal(loaded.turns[0].id, 't-5');
+  assert.equal(loaded.turns[0].modelKey, 'openrouter-api::glm');
 
   deleteSessionTurns('company', 'chat-123');
   assert.equal(loadSessionTurns('company', 'chat-123').turns.length, 0);

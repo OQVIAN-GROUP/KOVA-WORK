@@ -40,7 +40,7 @@
   text-align: start;
   overflow-wrap: anywhere;
 }
-.astra-task-list :is(th, td):first-child { width: 54%; padding-inline-start: clamp(10px, 2.1vw, 34px); }
+.astra-task-list :is(th, td):first-child { width: 42%; padding-inline-start: clamp(10px, 2.1vw, 34px); }
 .astra-task-list th { color: var(--muted); font-size: var(--task-text); font-weight: 450; }
 .astra-task-list td { color: var(--text); font-size: var(--task-text); }
 .astra-task-list tr { position: relative; }
@@ -209,4 +209,9 @@
 
 @media (max-height: 530px) {
   .app .ox-screen.ox-v1.astra-tasks .ox-tasks-detail { position: relative; top: auto; height: auto; }
+}
+
+@media (max-width: 640px) {
+  .astra-task-list :is(th, td) { overflow-wrap: anywhere; }
+  .astra-task-list :is(th, td):first-child { width: 36%; }
 }

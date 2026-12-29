@@ -33,8 +33,9 @@ import {
   Tick02Icon
 } from '@hugeicons/core-free-icons';
 import { modelAuthMode, modelLogo } from '../modelPresentation';
-import { groupPickerModels, type ModelAuthMode } from '../modelIdentity';
+import { groupPickerModels, recentPickerKeys, rememberPickerKey, type ModelAuthMode } from '../modelIdentity';
 import { RECENT_MODELS_STORAGE_KEY } from '../lastModel';
+import type { ProviderCatalogStatus } from '../providersCatalog';
 import { parsePromptToken, type PromptToken } from '../promptTokens';
 import { capabilityChips, fetchProviderCapabilities, type ProviderCapabilities } from '../providersCapabilities';
 import {
@@ -44,6 +45,7 @@ import {
 } from '../promptAutocomplete';
 import { safeGetItem, safeSetItem } from '../storage';
 import ImageAttachmentEditor, { type AttachmentImage } from '../ImageAttachmentEditor';
+import GooeyNav from './GooeyNav';
 import './PromptBar.css';
 
 export interface PromptBarSource {
@@ -94,9 +96,11 @@ export interface PromptBarProps {
   commands?: PromptBarCommand[];
   models?: PromptBarModel[];
   modelStatus?: string;
+  catalogStatuses?: ProviderCatalogStatus[];
   defaultModel?: string;
   efforts?: string[];
   defaultEffort?: string;
+  effortInFooter?: boolean;
   permissionControl?: ReactNode;
   onModelChange?: (model: PromptBarModel) => void;
   onEffortChange?: (effort: string) => void;
@@ -281,6 +285,28 @@ function SendGlyph({ busy, morphDuration, squash, tilt }: SendGlyphProps) {
   );
 }
 
+export function EffortSelector({ efforts, index, onChange, onClose }: {
+  efforts: string[];
+  index: number;
+  onChange: (index: number) => void;
+  onClose: () => void;
+}) {
+  return (
+    <div className="prompt-bar__effort-frame" onKeyDown={event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    }}>
+      <GooeyNav items={efforts.map(label => ({ label }))} activeIndex={index}
+        onChange={onChange} radio theme="dark" size="md" frame
+        particleCount={15} spread={56} animationTime={600} timeVariance={300}
+        gooeyness={0.5} wobble={0.5} hoverEffect />
+    </div>
+  );
+}
+
 const PromptBar: React.FC<PromptBarProps> = ({
   value,
   onChange,
@@ -290,9 +316,11 @@ const PromptBar: React.FC<PromptBarProps> = ({
   commands = DEFAULT_COMMANDS,
   models = DEFAULT_MODELS,
   modelStatus,
+  catalogStatuses = [],
   defaultModel = '',
   efforts: fallbackEfforts = DEFAULT_EFFORTS,
   defaultEffort = '',
+  effortInFooter = false,
   permissionControl,
   onModelChange,
   onEffortChange,
@@ -363,7 +391,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
     try {
       const raw = safeGetItem(RECENT_MODELS_STORAGE_KEY);
       const parsed = raw ? JSON.parse(raw) : [];
-      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, 4) : [];
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, 8) : [];
     } catch {
       return [];
     }
@@ -372,7 +400,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
     void fetchProviderCapabilities().then(setCapabilities);
   }, []);
   const [effortOpen, setEffortOpen] = useState(false);
-  const model: PromptBarModel | undefined = models.find(m => m.key === modelKey) ?? (modelKey ? models[0] : { key: '', name: 'Select a model' });
+  const model: PromptBarModel = models.find(m => m.key === modelKey) ?? { key: modelKey || '', name: modelKey || 'Select a model', efforts: [] };
   const selectedModelLogo = model && modelLogo(model.key, model.name, model.group);
   const efforts = model?.efforts ?? fallbackEfforts;
   const [selection, setEffortIndex] = useState<{ key: string; index: number } | null>(null);
@@ -485,12 +513,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
 
   const modelGroups = useMemo(() => {
     if (open !== 'model') return [];
-    const query = modelSearch.trim();
-    const groups = query
-      ? groupPickerModels(models, 'all' as ModelAuthMode, modelSearch)
-      : groupPickerModels(models, modelMode, modelSearch);
-    if (query) return groups;
-    const recent = recentModelKeys
+    const groups = groupPickerModels(models, modelMode, modelSearch);
+    if (modelSearch.trim()) return groups;
+    const recent = recentPickerKeys(recentModelKeys, models, modelMode)
       .map(key => models.find(row => row.key === key && modelAuthMode(row.key, row.group, row.execution) === modelMode))
       .filter((row): row is PromptBarModel => Boolean(row));
     if (recent.length) groups.unshift({ id: 'recent', label: 'Recent', brand: '', models: recent });
@@ -500,6 +525,11 @@ const PromptBar: React.FC<PromptBarProps> = ({
     ?? modelGroups.find(group => group.models.some(row => row.key === model?.key))
     ?? modelGroups[0];
   const modelList = modelGroup?.models ?? [];
+  const catalogWarnings = catalogStatuses
+    .filter(status => !status.ok || status.truncated)
+    .filter(status => modelAuthMode(status.providerId, status.providerLabel) === modelMode);
+  const selectedWarning = catalogWarnings.find(status => status.providerId === modelGroup?.brand);
+  const unlistedWarnings = catalogWarnings.filter(status => !modelGroups.some(group => group.brand === status.providerId));
   const defaultModelIndex = modelList.findIndex(row => row.key === model?.key);
   const modelCursor = Math.max(0, Math.min(activeModelIndex ?? defaultModelIndex, modelList.length - 1));
   const modelOptionId = modelList.length ? `${menuId}-model-${modelCursor}` : undefined;
@@ -508,7 +538,6 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const armed = busy || canSend;
   const effortIndex = Math.min(selection?.key === model?.key ? selection.index : Math.max(0, efforts.indexOf(defaultEffort)), Math.max(0, efforts.length - 1));
   const level = efforts[effortIndex] ?? '';
-  const fraction = effortIndex / Math.max(1, efforts.length - 1);
   const maxed = efforts.length > 1 && effortIndex === efforts.length - 1;
 
   const [illuminated, setIlluminated] = useState(maxed);
@@ -531,7 +560,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
 
   useLayoutEffect(() => {
     if (open === 'effort') {
-      rootRef.current?.querySelector<HTMLElement>('[role="slider"]')?.focus({ preventScroll: true });
+      rootRef.current?.querySelector<HTMLInputElement>('.prompt-bar__effort-nav input:checked')?.focus({ preventScroll: true });
       return;
     }
     const glow = glowRef.current;
@@ -709,39 +738,13 @@ const PromptBar: React.FC<PromptBarProps> = ({
     triggerPulse();
     latest.current.onEffortChange?.(efforts[next]);
   };
-  const effortFromPointer = (e: PointerEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const k = (e.clientX - rect.left - 14) / Math.max(1, rect.width - 28);
-    const position = efforts.length > 1 ? Math.min(1, Math.max(0, k)) : 0;
-    e.currentTarget.style.setProperty('--pb-drag', String(position));
-    setEffort(Math.round(position * (efforts.length - 1)));
-  };
-  const onEffortKey = (e: KeyboardEvent<HTMLDivElement>) => {
-    const step =
-      e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 1 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -1 : 0;
-    if (step) {
-      e.preventDefault();
-      setEffort(effortIndex + step);
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      setEffort(0);
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      setEffort(efforts.length - 1);
-    } else if (e.key === 'Escape' || e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      setDismissed(true);
-      setEffortOpen(false);
-      focusInput();
-    }
-  };
-
   const pickModel = (row: PromptBarModel) => {
     setModelKey(row.key);
+    setEffortIndex(null);
     setModelOpen(false);
     setModelSearch('');
     setRecentModelKeys(prev => {
-      const next = [row.key, ...prev.filter(k => k !== row.key)].slice(0, 4);
+      const next = rememberPickerKey(row.key, prev, models);
       safeSetItem(RECENT_MODELS_STORAGE_KEY, JSON.stringify(next));
       return next;
     });
@@ -1003,48 +1006,10 @@ const PromptBar: React.FC<PromptBarProps> = ({
           } : undefined}
         >
           {open === 'effort' ? (
-            <>
-              <div className="prompt-bar__level" data-dir={effortDir}>
-                <span key={level}>{level}</span>
-              </div>
-              <div
-                className="prompt-bar__effort-track"
-                role="slider"
-                tabIndex={0}
-                aria-label="Reasoning effort"
-                aria-valuemin={0}
-                aria-valuemax={efforts.length - 1}
-                aria-valuenow={effortIndex}
-                aria-valuetext={level}
-                style={{ '--pb-position': `var(--pb-drag, ${fraction})` } as CSSProperties}
-                onPointerDown={e => {
-                  if (e.button !== 0 || !e.isPrimary) return;
-                  e.currentTarget.setPointerCapture(e.pointerId);
-                  e.currentTarget.focus({ preventScroll: true });
-                  effortFromPointer(e);
-                }}
-                onPointerMove={e => {
-                  if (e.currentTarget.hasPointerCapture(e.pointerId)) effortFromPointer(e);
-                }}
-                onLostPointerCapture={e => e.currentTarget.style.removeProperty('--pb-drag')}
-                onKeyDown={onEffortKey}
-              >
-                <span className="prompt-bar__rail">
-                  <span className="prompt-bar__fill">
-                    <span className="prompt-bar__tint" data-max={maxed ? '' : undefined} />
-                  </span>
-                  {efforts.map((label, i) => (
-                    <span
-                      key={label}
-                      className="prompt-bar__tick"
-                      data-on={i <= effortIndex ? '' : undefined}
-                      style={{ left: (100 * i) / Math.max(1, efforts.length - 1) + '%' }}
-                    />
-                  ))}
-                  <span className="prompt-bar__thumb" />
-                </span>
-              </div>
-            </>
+            <EffortSelector efforts={efforts} index={effortIndex} onChange={setEffort} onClose={() => {
+              setEffortOpen(false);
+              rootRef.current?.querySelector<HTMLButtonElement>('.prompt-bar__pick--effort')?.focus({ preventScroll: true });
+            }} />
           ) : open === 'model' ? (
             <div className="prompt-bar__model-panel">
               <div className="prompt-bar__model-header">
@@ -1096,6 +1061,9 @@ const PromptBar: React.FC<PromptBarProps> = ({
                             {logo ? <img className="prompt-bar__brand-mark" src={logo} alt="" /> : group.label.charAt(0).toUpperCase()}
                           </span>
                           <span className="prompt-bar__row-name">{group.label}</span>
+                          {catalogWarnings.some(status => status.providerId === group.brand) && (
+                            <span className="prompt-bar__provider-warning">Catalog warning</span>
+                          )}
                           {chips.length > 0 && (
                             <span className="prompt-bar__cap-chips">
                               {chips.map((chip: string, i: number) => (
@@ -1159,6 +1127,22 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   </div>
                 )}
               </div>
+              {selectedWarning && (
+                <p className="prompt-bar__model-status" role="status">
+                  {selectedWarning.providerLabel} · {selectedWarning.ok
+                    ? `Model list capped at ${selectedWarning.modelCount}.`
+                    : selectedWarning.error?.trim() || 'Model list unavailable.'}
+                </p>
+              )}
+              {unlistedWarnings.length > 0 && !modelSearch.trim() && (
+                <div className="prompt-bar__model-status" role="status">
+                  {unlistedWarnings.map(status => (
+                    <p key={status.providerId}>{status.providerLabel} · {status.ok
+                      ? `Model list capped at ${status.modelCount}.`
+                      : status.error?.trim() || 'Model list unavailable.'}</p>
+                  ))}
+                </div>
+              )}
             </div>
           ) : (
             <>
@@ -1426,7 +1410,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 <HugeiconsIcon icon={ArrowDown01Icon} size={13} strokeWidth={1.8} aria-hidden="true" />
               </button>
             ) : null}
-            {efforts.length > 0 ? (
+            {!effortInFooter && efforts.length > 0 ? (
               <button
                 type="button"
                 className="prompt-bar__pick prompt-bar__pick--effort"
@@ -1471,6 +1455,11 @@ const PromptBar: React.FC<PromptBarProps> = ({
               )}
             </button>
           ) : null}
+          {busy && canSend && onQueue && (
+            <button type="button" className="prompt-bar__tool" title="Stop run (Esc)" aria-label="Stop" onClick={() => latest.current.onStop?.()}>
+              <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" /></svg>
+            </button>
+          )}
           {busy && canSend && onSteer && (
             <button type="button" className="composer-run-btn" onClick={() => {
               if (onSteer(draft.trim(), { attachments, model, effort: level })) {
@@ -1497,6 +1486,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
             className="prompt-bar__send"
             disabled={!armed}
             aria-label={busy && canSend && onQueue ? 'Queue message' : busy ? 'Stop' : 'Send'}
+            title={busy && canSend && onQueue ? 'Queue message' : busy ? 'Stop run (Esc)' : 'Send'}
             data-armed={armed ? '' : undefined}
             data-pressed={pressed ? '' : undefined}
             onMouseDown={e => e.preventDefault()}

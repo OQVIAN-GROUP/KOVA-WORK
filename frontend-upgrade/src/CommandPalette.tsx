@@ -45,7 +45,7 @@ const PAGE_ICONS: Record<string, WorkIconName> = {
   Settings: 'gear',
   Extensions: 'cube',
   Plugins: 'cube',
-  Connectors: 'external',
+  Connectors: 'plug',
   Terminal: 'activity',
   Memory: 'database',
   Checkpoints: 'branch',
@@ -157,11 +157,11 @@ export default function CommandPalette({
     }}>
     <div className="palette-head">
       <span className="palette-mark" aria-hidden="true"><Icon name="search" size={18} /></span>
-      <h2 id="palette-title">Command palette</h2>
+      <h2 id="palette-title">Search pages and actions</h2>
       <kbd>Esc</kbd>
     </div>
     <input ref={input} className="palette-input" value={query} disabled={Boolean(pendingConfirm)}
-      placeholder="Search views, actions, or theme…" aria-label="Search commands and pages"
+      placeholder="Search pages, actions, or theme…" aria-label="Search pages and actions"
       role="combobox" aria-expanded={!pendingConfirm} aria-controls="palette-results" aria-autocomplete="list"
       aria-activedescendant={!pendingConfirm && flatEntries[activeIndex] ? `palette-option-${activeIndex}` : undefined}
       onChange={e => {

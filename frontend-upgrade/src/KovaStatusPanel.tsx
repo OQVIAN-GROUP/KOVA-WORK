@@ -3,8 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { Icon } from './screens/work-icons';
 import { useVisibilityPoll } from './hooks/useVisibilityPoll';
-import { modelContextWindow } from './engineRouting';
-import { MiniPipIcon, PanelRightIcon } from './KovaWorkbench';
+import { MiniPipIcon } from './KovaWorkbench';
 import { type WorkbenchWidthMode } from './workbenchLogic';
 import { TRUSTED_REPOS_CHANGED_EVENT } from './pickFolder';
 import { resolveContextUsage, formatCompactTokens } from './contextGauge';
@@ -62,10 +61,6 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function utf8Bytes(text: string): number {
-  return new TextEncoder().encode(text).length;
-}
-
 function pathBasename(dirPath: string): string {
   const cleaned = dirPath.replace(/[\\/]+$/, '');
   const parts = cleaned.split(/[\\/]/).filter(Boolean);
@@ -102,7 +97,6 @@ export default function KovaStatusPanel({
   engineProvider,
   engineModel,
   workspaceId,
-  draft,
   modelName,
   runMode = 'engine',
   cliProviderId = 'claude-sub',
@@ -117,13 +111,14 @@ export default function KovaStatusPanel({
   onOpenExtensions,
   sessionId,
   sessionUsage,
+  onCompactSession,
+  runBusy = false,
   onOpenMemory,
 }: {
   workspace: 'company' | 'personal';
   engineProvider: string;
   engineModel: string;
   workspaceId: string;
-  draft: string;
   modelName: string;
   runMode?: 'engine' | 'cli';
   cliProviderId?: string;
@@ -137,12 +132,16 @@ export default function KovaStatusPanel({
   onOpenSettings: () => void;
   onOpenExtensions?: () => void;
   sessionId?: string | null;
-  sessionUsage?: { used: number; max: number };
+  sessionUsage?: { used: number | null; max: number; compacting?: boolean };
+  onCompactSession?: () => void;
+  runBusy?: boolean;
   onOpenMemory?: () => void;
 }) {
   const available = isTauri();
   const [toolsOpen, setToolsOpen] = useState(false);
   const [popover, setPopover] = useState<'none' | 'context' | 'mcp'>('none');
+  const contextTrigger = useRef<HTMLButtonElement>(null);
+  const mcpTrigger = useRef<HTMLButtonElement>(null);
   const open = popover === 'context';
   const mcpOpen = popover === 'mcp';
   const [sectionsOpen, setSectionsOpen] = useState({
@@ -259,29 +258,31 @@ export default function KovaStatusPanel({
   useVisibilityPoll(loadLiveStatus, {
     intervalMs: 15_000,
     maxBackoffMs: 120_000,
-    enabled: available,
+    enabled: available && popover !== 'none',
     immediate: true,
   });
 
   useEffect(() => {
-    if (!available) return;
+    if (!available || popover === 'none') return;
     const onReposChanged = () => { void loadLiveStatus(); };
     window.addEventListener(TRUSTED_REPOS_CHANGED_EVENT, onReposChanged);
     return () => {
       window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, onReposChanged);
     };
-  }, [available, loadLiveStatus]);
+  }, [available, popover, loadLiveStatus]);
 
-  const draftBytes = useMemo(() => utf8Bytes(draft), [draft]);
-  const modelCtx = useMemo(
-    () => modelContextWindow(runMode === 'cli' ? modelName : (engineModel || modelName), runMode === 'cli' ? cliProviderId : engineProvider),
-    [runMode, modelName, engineModel, cliProviderId, engineProvider],
-  );
-  const contextUsage = useMemo(
-    () => resolveContextUsage({ usedTokens: sessionUsage?.used ?? 0, maxTokens: sessionUsage?.max || modelCtx, draftBytes }),
-    [sessionUsage?.used, sessionUsage?.max, modelCtx, draftBytes],
-  );
+  const hasUsage = sessionUsage?.used != null;
+  const hasCapacity = Boolean(sessionUsage?.max);
+  const contextUsage = resolveContextUsage({
+    usedTokens: sessionUsage?.used ?? 0,
+    maxTokens: sessionUsage?.max,
+    draftBytes: 0,
+  });
   const { used: contextUsed, max: contextMax, pct: contextPct, tone: contextTone, ringPct: contextRingPct } = contextUsage;
+  const showMeter = hasUsage && hasCapacity;
+  const exactContext = hasUsage
+    ? `${contextUsed.toLocaleString()} tokens used${hasCapacity ? ` of ${contextMax.toLocaleString()}` : ' · capacity unavailable'}`
+    : 'Context usage unavailable';
 
   const taskStats = useMemo(() => {
     if (!tasks || tasks.length === 0) return null;
@@ -306,19 +307,28 @@ export default function KovaStatusPanel({
   }
 
   return (
-    <div className="kova-top-tools" data-shifted={workbenchOpen ? workbenchWidth : undefined}>
-      <button
+    <div className="kova-top-tools" data-shifted={workbenchOpen ? workbenchWidth : undefined}
+      onKeyDown={event => {
+        if (event.key !== 'Escape' || popover === 'none') return;
+        event.preventDefault();
+        event.stopPropagation();
+        (popover === 'context' ? contextTrigger : mcpTrigger).current?.focus();
+        setPopover('none');
+      }}>
+      <button ref={contextTrigger}
         type="button"
         className="kova-tool-usage"
         aria-expanded={open}
         aria-controls="kova-session-box"
-        title="Context, plugins, skills & MCP"
+        title={exactContext}
+        aria-label={`Open session inspector. ${exactContext}`}
         onClick={() => setPopover(p => (p === 'context' ? 'none' : 'context'))}
       >
-        <UsageRing pct={contextRingPct} tone={contextTone} />
-        <span>{formatCompactTokens(contextUsed)} · {contextPct}%</span>
+        <UsageRing pct={showMeter ? contextRingPct : 0} tone={showMeter ? contextTone : 'ok'} />
+        <span>{sessionUsage?.compacting ? 'Compacting…' : hasUsage ? `${formatCompactTokens(contextUsed)}${showMeter ? ` · ${contextPct}%` : ''}` : 'Context'}</span>
       </button>
       <button
+        ref={mcpTrigger}
         type="button"
         className="kova-tool-icon"
         aria-label="MCP connections"
@@ -333,13 +343,13 @@ export default function KovaStatusPanel({
       <button
         type="button"
         className="kova-tool-icon"
-        aria-label={historyOpen ? 'Hide workbench code history' : 'Open workbench code history'}
-        title={historyOpen ? 'Hide workbench code history' : 'Open workbench code history'}
+        aria-label="Code history"
+        title="Code history"
         aria-controls="kova-code-history"
         aria-expanded={historyOpen}
         onClick={onToggleWorkbench}
       >
-        <PanelRightIcon size={15} filled={historyOpen} />
+        <Icon name="code" size={15} />
       </button>
 
       {mcpOpen && (
@@ -401,83 +411,13 @@ export default function KovaStatusPanel({
       {open && (
         <aside className="ksp" data-open="true" aria-label="Session inspector">
           <div className="ksp-head">
-            <UsageRing pct={contextRingPct} tone={contextTone} />
-            <span className="ksp-head-title">Context</span>
-            <span className="ksp-head-pct" data-tone={contextTone}>{contextPct}%</span>
+            <span className="ksp-head-title">Session inspector</span>
             <span className="ksp-head-chip" data-live={liveOnline ? 'true' : undefined}>
               {available ? 'Desktop' : 'Preview'}
             </span>
           </div>
 
           <div className="ksp-body" id="kova-session-box">
-          {/* Session stats & hash-chain integrity */}
-          <div className="ksp-group" data-open={sectionsOpen.session ? 'true' : 'false'}>
-            <button
-              type="button"
-              className="ksp-group-head"
-              aria-expanded={sectionsOpen.session}
-              onClick={() => toggleSection('session')}
-            >
-              <Icon name="list" size={11} strokeWidth={1.7} />
-              <span>Session</span>
-              <span className="ksp-group-meta" data-state={sessionId ? chainBadge.state : undefined}>
-                {!sessionId ? '—' : sessionStats ? chainBadge.label : sessionStatsError ? 'Error' : 'Loading'}
-              </span>
-              <Icon name="chevron-down" size={10} strokeWidth={2} className="ksp-chevron" />
-            </button>
-            {sectionsOpen.session && (
-              <div className="ksp-group-body">
-                {!available ? (
-                  <p className="ksp-mcp-note">Open the desktop app to inspect session stats and hash-chain integrity.</p>
-                ) : !sessionId ? (
-                  <p className="ksp-mcp-note">No engine session yet. Send a prompt to start one.</p>
-                ) : sessionStatsError ? (
-                  <p className="ksp-mcp-note" role="alert">Session stats unavailable: {sessionStatsError}</p>
-                ) : sessionStats ? (
-                  <>
-                    <div className="ksp-row">
-                      <span className="ksp-row-key"><span>Title</span></span>
-                      <span className="ksp-row-val" title={sessionStats.title}>{sessionStats.title || 'Untitled'}</span>
-                    </div>
-                    <div className="ksp-row">
-                      <span className="ksp-row-key"><span>Events</span></span>
-                      <span className="ksp-row-val">{sessionStats.totalEvents}</span>
-                    </div>
-                    <div className="ksp-row">
-                      <span className="ksp-row-key"><span>Turns</span></span>
-                      <span className="ksp-row-val">{sessionStats.userTurns} user · {sessionStats.assistantTurns} agent</span>
-                    </div>
-                    <div className="ksp-row">
-                      <span className="ksp-row-key"><span>Tool calls</span></span>
-                      <span className="ksp-row-val">
-                        {sessionStats.toolCalls}
-                        {sessionStats.failedToolCalls > 0 ? ` (${sessionStats.failedToolCalls} failed)` : ''}
-                      </span>
-                    </div>
-                    <div className="ksp-row">
-                      <span className="ksp-row-key"><span>Hash chain</span></span>
-                      <span className="ksp-status" data-state={chainBadge.state}>
-                        <i aria-hidden="true" />
-                        <span>{chainBadge.label}</span>
-                      </span>
-                    </div>
-                    <button
-                      type="button"
-                      className="ksp-toggle-side"
-                      disabled={sessionStatsLoading}
-                      onClick={() => void loadSessionStats()}
-                    >
-                      <span>{sessionStatsLoading ? 'Refreshing…' : 'Refresh stats'}</span>
-                      <Icon name="activity" size={11} strokeWidth={1.7} />
-                    </button>
-                  </>
-                ) : (
-                  <p className="ksp-mcp-note">Loading session stats…</p>
-                )}
-              </div>
-            )}
-          </div>
-
           {/* Context section */}
           <div className="ksp-group" data-open={sectionsOpen.context ? 'true' : 'false'}>
             <button
@@ -488,14 +428,19 @@ export default function KovaStatusPanel({
             >
               <Icon name="layers" size={11} strokeWidth={1.7} />
               <span>Usage</span>
-              <span className="ksp-group-meta" data-tone={contextTone}>{formatCompactTokens(contextUsed)} / {formatCompactTokens(contextMax)}</span>
+              <span className="ksp-group-meta" data-tone={contextTone}>{showMeter ? `${formatCompactTokens(contextUsed)} / ${formatCompactTokens(contextMax)}` : '—'}</span>
               <Icon name="chevron-down" size={10} strokeWidth={2} className="ksp-chevron" />
             </button>
             {sectionsOpen.context && (
               <div className="ksp-group-body">
-                <div className="ksp-meter" role="progressbar" aria-label="Context tokens" aria-valuemin={0} aria-valuemax={contextMax} aria-valuenow={Math.min(contextUsed, contextMax)}>
+                {showMeter && <div className="ksp-meter" role="progressbar" aria-label="Context tokens" aria-valuemin={0} aria-valuemax={contextMax} aria-valuenow={Math.min(contextUsed, contextMax)} aria-valuetext={exactContext}>
                   <span className="ksp-meter-fill" data-tone={contextTone} style={{ transform: `scaleX(${contextRingPct / 100})` }} />
-                </div>
+                </div>}
+                <p className="ksp-mcp-note">{exactContext}</p>
+                {sessionUsage?.compacting && <p className="ksp-mcp-note" role="status">Compacting context…</p>}
+                {available && sessionId && onCompactSession && (
+                  <button type="button" className="ksp-toggle-side" disabled={runBusy || sessionUsage?.compacting} onClick={() => onCompactSession()}>Compact context</button>
+                )}
                 <div className="ksp-row">
                   <span className="ksp-row-key">
                     <Icon name="sparkle" size={11} strokeWidth={1.65} />
@@ -661,6 +606,74 @@ export default function KovaStatusPanel({
           </div>
 
           {/* Runtime & Safety section */}
+          {/* Session stats & hash-chain integrity */}
+          <div className="ksp-group" data-open={sectionsOpen.session ? 'true' : 'false'}>
+            <button
+              type="button"
+              className="ksp-group-head"
+              aria-expanded={sectionsOpen.session}
+              onClick={() => toggleSection('session')}
+            >
+              <Icon name="list" size={11} strokeWidth={1.7} />
+              <span>Session</span>
+              <span className="ksp-group-meta" data-state={sessionId ? chainBadge.state : undefined}>
+                {!sessionId ? '—' : sessionStats ? chainBadge.label : sessionStatsError ? 'Error' : 'Loading'}
+              </span>
+              <Icon name="chevron-down" size={10} strokeWidth={2} className="ksp-chevron" />
+            </button>
+            {sectionsOpen.session && (
+              <div className="ksp-group-body">
+                {!available ? (
+                  <p className="ksp-mcp-note">Open the desktop app to inspect session stats and hash-chain integrity.</p>
+                ) : !sessionId ? (
+                  <p className="ksp-mcp-note">No engine session yet. Send a prompt to start one.</p>
+                ) : sessionStatsError ? (
+                  <p className="ksp-mcp-note" role="alert">Session stats unavailable: {sessionStatsError}</p>
+                ) : sessionStats ? (
+                  <>
+                    <div className="ksp-row">
+                      <span className="ksp-row-key"><span>Title</span></span>
+                      <span className="ksp-row-val" title={sessionStats.title}>{sessionStats.title || 'Untitled'}</span>
+                    </div>
+                    <div className="ksp-row">
+                      <span className="ksp-row-key"><span>Events</span></span>
+                      <span className="ksp-row-val">{sessionStats.totalEvents}</span>
+                    </div>
+                    <div className="ksp-row">
+                      <span className="ksp-row-key"><span>Turns</span></span>
+                      <span className="ksp-row-val">{sessionStats.userTurns} user · {sessionStats.assistantTurns} agent</span>
+                    </div>
+                    <div className="ksp-row">
+                      <span className="ksp-row-key"><span>Tool calls</span></span>
+                      <span className="ksp-row-val">
+                        {sessionStats.toolCalls}
+                        {sessionStats.failedToolCalls > 0 ? ` (${sessionStats.failedToolCalls} failed)` : ''}
+                      </span>
+                    </div>
+                    <div className="ksp-row">
+                      <span className="ksp-row-key"><span>Hash chain</span></span>
+                      <span className="ksp-status" data-state={chainBadge.state}>
+                        <i aria-hidden="true" />
+                        <span>{chainBadge.label}</span>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      className="ksp-toggle-side"
+                      disabled={sessionStatsLoading}
+                      onClick={() => void loadSessionStats()}
+                    >
+                      <span>{sessionStatsLoading ? 'Refreshing…' : 'Refresh stats'}</span>
+                      <Icon name="activity" size={11} strokeWidth={1.7} />
+                    </button>
+                  </>
+                ) : (
+                  <p className="ksp-mcp-note">Loading session stats…</p>
+                )}
+              </div>
+            )}
+          </div>
+
           <div className="ksp-group" data-open={sectionsOpen.runtime ? 'true' : 'false'}>
             <button
               type="button"
@@ -718,7 +731,7 @@ export default function KovaStatusPanel({
                       } catch (e) { setRuntimeNotice(String(e)); }
                     }}
                   >
-                    Clear pauses
+                    Reset breakers
                   </button>
                   <button
                     type="button"
@@ -892,9 +905,9 @@ export default function KovaStatusPanel({
                 <Icon name="database" size={12} strokeWidth={1.7} />
               </button>
             )}
-            <button type="button" className="ksp-toggle-side" onClick={onToggleWorkbench}>
-              <span>{historyOpen ? 'Hide workbench code history' : 'Open workbench code history'}</span>
-              <PanelRightIcon size={12} filled={historyOpen} />
+            <button type="button" className="ksp-toggle-side" aria-expanded={historyOpen} aria-controls="kova-code-history" onClick={onToggleWorkbench}>
+              <span>Code history</span>
+              <Icon name="code" size={12} />
             </button>
           </div>
         </div>

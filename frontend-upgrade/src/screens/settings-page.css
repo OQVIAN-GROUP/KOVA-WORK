@@ -1213,6 +1213,8 @@
 .sp-shortcuts .magic-bento__content { padding: 16px; }
 .sp-shortcut { display: grid; gap: 4px; text-align: left; }
 .sp-shortcut svg { color: var(--sp-accent-fill); margin-bottom: 10px; }
+.sp-shortcut .reui-icon-tile { color: var(--sp-accent-fill); margin-bottom: 6px; }
+.sp-shortcut .reui-icon-tile svg { color: inherit; margin: 0; }
 .sp-shortcut span, .sp-reading-sample span { color: var(--sp-ink-muted); font-size: 12px; }
 .sp-reading-sample {
   margin: 16px 16px 0;
@@ -1408,4 +1410,19 @@
   .sp-btn {
     transition: none;
   }
+}
+
+/* Keep settings controls and text readable when the canvas is narrow. */
+.sp-row-title { font-size: 14px; }
+.sp-row-desc, .sp-nav-group-label, .sp-crumb { font-size: 12px; }
+.sp-nav-btn, .sp-btn, .sp-seg-btn, .sp-back-btn { min-height: 32px; }
+.sp-reading-sample { border: 1px solid var(--sp-hairline); }
+.sp-reading-sample > span { display: block; }
+.sp-reading-sample p { padding: 10px 14px; border-radius: 12px; background: var(--sp-card-bg); color: var(--sp-ink); }
+@media (max-width: 820px) {
+  .sp-nav-group-label { display: block; flex: none; white-space: nowrap; }
+}
+@media (max-width: 640px) {
+  .sp-row-control { min-width: 0; }
+  .sp-sheet-head { flex-wrap: wrap; }
 }

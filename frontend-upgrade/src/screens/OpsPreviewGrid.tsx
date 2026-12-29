@@ -1,4 +1,4 @@
-import { Icon, type WorkIconName } from './work-icons';
+import { Icon, IconTile, type WorkIconName } from './work-icons';
 
 export type OpsCapability = {
   icon: WorkIconName;
@@ -47,9 +47,7 @@ export default function OpsPreviewGrid({
             style={{ animationDelay: `${Math.min(idx * 40, 240)}ms` }}
           >
             <div className="ops-cap-card-top">
-              <span className="ops-cap-icon" aria-hidden="true">
-                <Icon name={cap.icon} size={15} strokeWidth={1.65} />
-              </span>
+              <IconTile name={cap.icon} variant="frame" size="sm" />
               <code className="ops-cap-cmd">{cap.command}</code>
             </div>
             <h3>{cap.title}</h3>

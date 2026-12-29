@@ -1246,3 +1246,18 @@
   margin: 3px 0;
   background: color-mix(in srgb, var(--text) 5%, transparent);
 }
+
+.kwb-head .kwb-tabs { flex: 1; }
+.kwb-head .kwb-tab { min-height: 32px; padding: 0 7px; font-size: 12px; gap: 5px; }
+.kwb-head .kwb-head-actions { flex: none; opacity: 1; cursor: auto; }
+.kwb-head .kwb-icon-btn,
+.kits-pane .kwb-icon-btn { min-width: 32px; min-height: 32px; }
+.kwb-return-chat { gap: 4px; width: auto; padding: 0 5px; }
+.kwb-return-chat span { font-size: 12px; }
+.kwb :is(button, select, input):focus-visible,
+.kits-pane :is(button, textarea):focus-visible {
+  outline: 2px solid var(--accent, #6599ef);
+  outline-offset: -2px;
+}
+.kwb-kits-panel { display: flex; flex: 1; min-height: 0; }
+.kwb-kits-panel[hidden] { display: none; }
