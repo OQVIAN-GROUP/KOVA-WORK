@@ -601,6 +601,12 @@ pub struct EngineRunSnapshot {
     pub fallback_from: Option<String>,
     pub max_tokens_budget: u64,
     pub last_event_seq: Option<i64>,
+    #[serde(default)]
+    pub compacting: bool,
+    #[serde(default)]
+    pub auto_compacted: bool,
+    #[serde(default)]
+    pub compaction_summary: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -901,6 +907,23 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
             }}
         }}),
         json!({ "type": "function", "function": {
+            "name": "session_search",
+            "description": "Search past session transcripts and return matching excerpts.",
+            "parameters": { "type": "object", "required": ["query"], "properties": {
+                "query": { "type": "string", "description": "Search keywords or phrase" },
+                "limit": { "type": "integer", "description": "Max excerpts to return (default 8)" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "create_skill",
+            "description": "Create or update a reusable skill in ~/.kova/skills/<slug>/SKILL.md (hot-reloads immediately with zero restart).",
+            "parameters": { "type": "object", "required": ["name", "description", "body"], "properties": {
+                "name": { "type": "string", "description": "Short skill name (slugified for folder name)" },
+                "description": { "type": "string", "description": "One-line trigger description for the skill" },
+                "body": { "type": "string", "description": "Markdown instructions body for SKILL.md" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
             "name": "todo_write",
             "description": "Replace the current workspace task checklist persisted at ~/.kova/todos/.",
             "parameters": { "type": "object", "required": ["todos"], "properties": {
@@ -970,10 +993,14 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
     ];
 
     for mcp in dynamic_mcp.iter().take(MAX_DYNAMIC_MCP_TOOLS) {
+        let params = mcp
+            .input_schema
+            .clone()
+            .unwrap_or_else(|| json!({ "type": "object", "additionalProperties": true }));
         tools.push(json!({ "type": "function", "function": {
             "name": mcp.fn_name,
             "description": mcp.description,
-            "parameters": { "type": "object", "additionalProperties": true }
+            "parameters": params
         }}));
     }
 
@@ -1348,7 +1375,9 @@ fn save_kova_memory_file(
     content: &str,
     append: bool,
 ) -> Result<String, String> {
-    let trimmed = content.trim();
+    const MAX_MEMORY_FILE_BYTES: usize = 32 * 1024;
+    let scrubbed = crate::secrets::scrub_file_vault_secrets(content);
+    let trimmed = scrubbed.trim();
     if trimmed.is_empty() {
         return Err("Memory content cannot be empty".into());
     }
@@ -1374,6 +1403,12 @@ fn save_kova_memory_file(
     } else {
         format!("{trimmed}\n")
     };
+    if final_body.len() > MAX_MEMORY_FILE_BYTES {
+        return Err(format!(
+            "{filename} exceeds max size of {MAX_MEMORY_FILE_BYTES} bytes (got {} bytes). Prune old notes first.",
+            final_body.len()
+        ));
+    }
     crate::util::atomic_write_bytes(&path, final_body.as_bytes())
         .map_err(|e| format!("failed writing {filename}: {e}"))?;
     Ok(format!(
@@ -1501,6 +1536,59 @@ pub(crate) fn load_lifecycle_hooks(repo_root: &Path, global_dir: Option<&Path>) 
         if let Ok(raw) = fs::read_to_string(&path) {
             if let Ok(cfg) = serde_json::from_str::<HooksConfig>(&raw) {
                 out.extend(cfg.hooks);
+            }
+        }
+    }
+    let home_claude = dirs::home_dir().map(|h| h.join(".claude").join("settings.json"));
+    for path in [
+        home_claude,
+        Some(repo_root.join(".claude").join("settings.json")),
+        Some(repo_root.join(".claude").join("settings.local.json")),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok(raw) = fs::read_to_string(&path) {
+            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
+                if let Some(hooks_obj) = val.get("hooks").and_then(Value::as_object) {
+                    for event in ["PreToolUse", "PostToolUse", "Stop", "SessionStart"] {
+                        if let Some(entries) = hooks_obj.get(event).and_then(Value::as_array) {
+                            for entry in entries {
+                                let matcher = entry
+                                    .get("matcher")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                                    .map(str::to_string);
+                                if let Some(inner_hooks) =
+                                    entry.get("hooks").and_then(Value::as_array)
+                                {
+                                    for h in inner_hooks {
+                                        if h.get("type").and_then(Value::as_str) == Some("command")
+                                        {
+                                            if let Some(cmd) = h
+                                                .get("command")
+                                                .and_then(Value::as_str)
+                                                .map(str::trim)
+                                                .filter(|s| !s.is_empty())
+                                            {
+                                                out.push(HookRule {
+                                                    event: event.to_string(),
+                                                    tool_matcher: matcher.clone(),
+                                                    command: cmd.to_string(),
+                                                    blocking: event == "PreToolUse",
+                                                    timeout_secs: h
+                                                        .get("timeout")
+                                                        .and_then(Value::as_u64),
+                                                });
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -1863,7 +1951,7 @@ pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static st
              - Prefer dedicated tools (read_file, edit_file, multi_edit, search_text, glob_files) over shell commands; use run_command for builds, tests, git, and system tasks. Batch independent read-only calls in parallel.\n\
              - For broad filesystem text searches, use rg (ripgrep) with exclusions (--glob '!node_modules' --glob '!target' --glob '!.cache') instead of slow recursive grep -r.\n\
              - If the user denies a tool call, do not retry the identical call — adjust your approach.\n\
-             - Use todo_write for multi-step work, ask_user only when requirements are genuinely ambiguous, memory_recall/memory_save for durable context, install_skill to install skills from GitHub URLs/repos/folders (skills hot-reload immediately with zero restart — never tell the user to restart KOVA), load_skill BEFORE starting the task whenever any available skill matches the user's request by name, topic, or description, web_search/web_fetch for live info (compute local times from Current UTC time below), and start_preview for static web apps.\n\
+             - Use todo_write for multi-step work, ask_user only when requirements are genuinely ambiguous, memory_recall/memory_save for durable context, memory_note_save/memory_note_read to curate persistent ~/.kova/MEMORY.md and ~/.kova/USER.md, session_search to recall past session transcripts, create_skill to save reusable skills to ~/.kova/skills/<slug>/SKILL.md, install_skill to install skills from GitHub URLs/repos/folders (skills hot-reload immediately with zero restart — never tell the user to restart KOVA), load_skill BEFORE starting the task whenever any available skill matches the user's request by name, topic, or description, web_search/web_fetch for live info (compute local times from Current UTC time below), and start_preview for static web apps.\n\
              \n\
              # Credential safety\n\
              - You may search for and verify credentials or tokens using tools anywhere the user asks, and report where they are stored (file path, variable name, token type), but never print or echo raw secret values, API keys, passwords, or tokens in chat."
@@ -4207,6 +4295,43 @@ const MAX_BG_PROCS: usize = 64;
 const MAX_BG_LOG_BYTES: usize = 512 * 1024;
 const BG_PROC_MAX_TTL: Duration = Duration::from_secs(4 * 3600);
 
+struct PreviewServer {
+    port: u16,
+    dir: String,
+    stop: Arc<AtomicBool>,
+}
+
+fn preview_servers() -> &'static Mutex<std::collections::HashMap<String, PreviewServer>> {
+    static PREVIEW_SERVERS: std::sync::OnceLock<
+        Mutex<std::collections::HashMap<String, PreviewServer>>,
+    > = std::sync::OnceLock::new();
+    PREVIEW_SERVERS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn stop_matching_preview_servers(id: &str) -> usize {
+    let Ok(mut map) = preview_servers().lock() else {
+        return 0;
+    };
+    let lower = id.trim().to_ascii_lowercase();
+    let stop_all = lower.is_empty()
+        || lower == "all"
+        || lower == "preview"
+        || lower == "localhost";
+    let mut keys_to_remove = Vec::new();
+    for (k, srv) in map.iter() {
+        let port_str = srv.port.to_string();
+        if stop_all || k.eq_ignore_ascii_case(&lower) || port_str == lower {
+            srv.stop.store(true, Ordering::Relaxed);
+            keys_to_remove.push(k.clone());
+        }
+    }
+    let count = keys_to_remove.len();
+    for k in keys_to_remove {
+        map.remove(&k);
+    }
+    count
+}
+
 struct BgProcess {
     child: Child,
     logs: Arc<Mutex<Vec<u8>>>,
@@ -4976,9 +5101,6 @@ pub(crate) fn execute_tool_with_runtime(
             let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
             prune_expired_bg_procs(&mut map);
             if id.is_empty() || id.eq_ignore_ascii_case("all") {
-                if map.is_empty() {
-                    return Ok("No active background processes.".into());
-                }
                 let mut rows = Vec::new();
                 for (pid_key, p) in map.iter_mut() {
                     let st = match p.child.try_wait() {
@@ -4987,6 +5109,14 @@ pub(crate) fn execute_tool_with_runtime(
                         Err(e) => format!("error({e})"),
                     };
                     rows.push(format!("{pid_key} status={st} uptime={}s", p.started_at.elapsed().as_secs()));
+                }
+                if let Ok(pmap) = preview_servers().lock() {
+                    for (pkey, srv) in pmap.iter() {
+                        rows.push(format!("{pkey} status=running url=http://127.0.0.1:{}/ dir={}", srv.port, srv.dir));
+                    }
+                }
+                if rows.is_empty() {
+                    return Ok("No active background processes.".into());
                 }
                 rows.sort();
                 return Ok(rows.join("\n"));
@@ -5015,16 +5145,30 @@ pub(crate) fn execute_tool_with_runtime(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .unwrap_or("");
-            if id.eq_ignore_ascii_case("all") {
-                let drained: Vec<_> = {
-                    let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
-                    map.drain().collect()
-                };
-                let count = drained.len();
-                for (_, mut p) in drained {
-                    crate::governor::kill_process_tree(&mut p.child);
+            if id.is_empty()
+                || id.eq_ignore_ascii_case("all")
+                || id.eq_ignore_ascii_case("preview")
+                || id.eq_ignore_ascii_case("localhost")
+            {
+                let mut count = 0usize;
+                if id.is_empty() || id.eq_ignore_ascii_case("all") {
+                    let drained: Vec<_> = {
+                        let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
+                        map.drain().collect()
+                    };
+                    count += drained.len();
+                    for (_, mut p) in drained {
+                        crate::governor::kill_process_tree(&mut p.child);
+                    }
                 }
+                count += stop_matching_preview_servers(id);
                 return Ok(format!("Stopped {count} background process(es)."));
+            }
+            if id.starts_with("preview-") || id.chars().all(|c| c.is_ascii_digit()) {
+                let stopped = stop_matching_preview_servers(id);
+                if stopped > 0 {
+                    return Ok(format!("Stopped preview server {id}"));
+                }
             }
             let mut proc = {
                 let mut map = bg_procs().lock().map_err(|_| "bg_procs lock poisoned")?;
@@ -5362,10 +5506,23 @@ pub(crate) fn execute_tool_with_runtime(
                 .port();
             let _ = listener.set_nonblocking(true);
             let canon_dir = fs::canonicalize(&dir).unwrap_or(dir);
+            let preview_id = format!("preview-{bound_port}");
+            let stop_flag = Arc::new(AtomicBool::new(false));
+            if let Ok(mut pmap) = preview_servers().lock() {
+                pmap.insert(
+                    preview_id.clone(),
+                    PreviewServer {
+                        port: bound_port,
+                        dir: canon_dir.display().to_string(),
+                        stop: Arc::clone(&stop_flag),
+                    },
+                );
+            }
+            let preview_id_thread = preview_id.clone();
             thread::spawn(move || {
                 use std::io::Write;
                 let deadline = Instant::now() + Duration::from_secs(1800);
-                while Instant::now() < deadline {
+                while Instant::now() < deadline && !stop_flag.load(Ordering::Relaxed) {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
                             let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -5443,6 +5600,9 @@ pub(crate) fn execute_tool_with_runtime(
                         Err(_) => break,
                     }
                 }
+                if let Ok(mut pmap) = preview_servers().lock() {
+                    pmap.remove(&preview_id_thread);
+                }
             });
             let url = format!("http://127.0.0.1:{bound_port}/");
             let opened = open_browser && open_url_in_browser(&url);
@@ -5451,7 +5611,7 @@ pub(crate) fn execute_tool_with_runtime(
             } else {
                 "open this URL in your browser"
             };
-            Ok(format!("Preview running at {url} ({note}) for up to 30 minutes."))
+            Ok(format!("Preview running at {url} (id={preview_id}, {note}) for up to 30 minutes."))
         })(),
         "run_command" => (|| -> Result<String, String> {
             let raw_command = call
@@ -5695,6 +5855,81 @@ pub(crate) fn execute_tool_with_runtime(
                 .ok_or_else(|| "Home directory unavailable".to_string())?
                 .join(".kova");
             read_kova_memory_file(&base_dir, target)
+        })(),
+        "session_search" => (|| -> Result<String, String> {
+            let query = call
+                .args
+                .get("query")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if query.is_empty() {
+                return Err("session_search requires a non-empty 'query'".into());
+            }
+            let limit = call
+                .args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(8)
+                .clamp(1, 25) as usize;
+            let store = store.ok_or_else(|| "session store unavailable".to_string())?;
+            let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
+            let hits = crate::agent_store::search_session_excerpts(
+                &conn,
+                workspace_id,
+                query,
+                limit,
+            )?;
+            if hits.is_empty() {
+                return Ok("No matching session excerpts found.".into());
+            }
+            Ok(serde_json::to_string_pretty(&hits).unwrap_or_else(|_| "[]".into()))
+        })(),
+        "create_skill" => (|| -> Result<String, String> {
+            let raw_name = call
+                .args
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let description = call
+                .args
+                .get("description")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let body = call
+                .args
+                .get("body")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if raw_name.is_empty() || description.is_empty() || body.is_empty() {
+                return Err("create_skill requires non-empty 'name', 'description', and 'body'".into());
+            }
+            let slug: String = raw_name
+                .to_ascii_lowercase()
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+                .collect::<String>()
+                .split('-')
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("-");
+            if slug.is_empty() {
+                return Err("Skill name must contain alphanumeric characters".into());
+            }
+            let dir = dirs::home_dir()
+                .ok_or_else(|| "Home directory unavailable".to_string())?
+                .join(".kova")
+                .join("skills")
+                .join(&slug);
+            fs::create_dir_all(&dir).map_err(|e| format!("failed creating skill dir: {e}"))?;
+            let path = dir.join("SKILL.md");
+            let doc = format!("---\nname: {slug}\ndescription: {description}\n---\n\n{body}\n");
+            crate::util::atomic_write_bytes(&path, doc.as_bytes())
+                .map_err(|e| format!("failed writing SKILL.md: {e}"))?;
+            Ok(format!("Created skill '{slug}' at {} (active immediately with zero restart).", path.display()))
         })(),
         "todo_write" => (|| -> Result<String, String> {
             let raw = call
@@ -7300,17 +7535,19 @@ fn extract_json_error_message(raw: &str) -> Option<String> {
 }
 
 fn openai_effort<'a>(provider: &str, model: &str, effort: Option<&'a str>) -> Option<&'a str> {
-    if provider != "openai-api"
-        || !matches!(
-            model,
-            "gpt-5" | "gpt-5-mini" | "gpt-5-nano" | "o3" | "o4-mini" | "o1"
-        )
+    let lower = model.to_ascii_lowercase();
+    let supports_reasoning = lower.starts_with("o1")
+        || lower.starts_with("o3")
+        || lower.starts_with("o4")
+        || lower.starts_with("gpt-5")
+        || lower.contains("codex");
+    if !matches!(provider, "openai-api" | "openrouter" | "openai-compatible") || !supports_reasoning
     {
         return None;
     }
     effort.filter(|e| {
         matches!(*e, "low" | "medium" | "high")
-            || (*e == "minimal" && matches!(model, "gpt-5" | "gpt-5-mini" | "gpt-5-nano"))
+            || (*e == "minimal" && lower.starts_with("gpt-5"))
     })
 }
 
@@ -7328,29 +7565,31 @@ fn apply_anthropic_tool_cache(tools: &mut Value) {
 
 fn apply_anthropic_message_cache(messages: &[Value]) -> Vec<Value> {
     let mut out = messages.to_vec();
-    let Some(msg) = out
-        .iter_mut()
-        .rev()
-        .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
-    else {
-        return out;
-    };
-    let content = msg.get("content").cloned();
-    match content {
-        Some(Value::String(s)) => {
-            msg["content"] = json!([{ "type": "text", "text": s, "cache_control": { "type": "ephemeral" } }]);
-        }
-        Some(Value::Array(_)) => {
-            if let Some(last) = msg
-                .get_mut("content")
-                .and_then(Value::as_array_mut)
-                .and_then(|a| a.last_mut())
-                .and_then(Value::as_object_mut)
-            {
-                last.insert("cache_control".into(), json!({ "type": "ephemeral" }));
+    let user_indices: Vec<usize> = out
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.get("role").and_then(Value::as_str) == Some("user"))
+        .map(|(i, _)| i)
+        .collect();
+    for &idx in user_indices.iter().rev().take(2) {
+        let msg = &mut out[idx];
+        let content = msg.get("content").cloned();
+        match content {
+            Some(Value::String(s)) => {
+                msg["content"] = json!([{ "type": "text", "text": s, "cache_control": { "type": "ephemeral" } }]);
             }
+            Some(Value::Array(_)) => {
+                if let Some(last) = msg
+                    .get_mut("content")
+                    .and_then(Value::as_array_mut)
+                    .and_then(|a| a.last_mut())
+                    .and_then(Value::as_object_mut)
+                {
+                    last.insert("cache_control".into(), json!({ "type": "ephemeral" }));
+                }
+            }
+            _ => {}
         }
-        _ => {}
     }
     out
 }
@@ -7460,8 +7699,9 @@ fn dispatch_turn_http_with_reasoning(
                 "systemInstruction": { "parts": [{ "text": system_prompt }] },
                 "contents": gem_contents
             });
+            let lower_gem = model.to_ascii_lowercase();
             if provider_label == "gemini-api"
-                && matches!(model, "gemini-2.5-pro" | "gemini-2.5-flash")
+                && (lower_gem.starts_with("gemini-2.5") || lower_gem.starts_with("gemini-3"))
             {
                 let budget = match effort {
                     Some("low") => Some(1024),
@@ -7500,8 +7740,13 @@ fn dispatch_turn_http_with_reasoning(
                 "system": build_anthropic_cached_system(system_prompt),
                 "messages": apply_anthropic_message_cache(messages)
             });
+            let lower_anth = model.to_ascii_lowercase();
             if provider_label == "anthropic-api"
-                && matches!(model, "claude-sonnet-4-6" | "claude-opus-4-6")
+                && (lower_anth.contains("claude-3-7")
+                    || lower_anth.contains("claude-3.7")
+                    || lower_anth.contains("claude-sonnet-4")
+                    || lower_anth.contains("claude-opus-4")
+                    || lower_anth.contains("claude-haiku-4"))
             {
                 if let Some(effort) =
                     effort.filter(|e| matches!(*e, "low" | "medium" | "high" | "max"))
@@ -7524,10 +7769,47 @@ fn dispatch_turn_http_with_reasoning(
                     "Missing Vault API key '{expected_key_label}' for '{provider_label}'. Save it in Settings → Providers or Vault."
                 ));
             }
-            let mut full_msgs = vec![json!({ "role": "system", "content": system_prompt })];
+            let is_openrouter_host = tauri::Url::parse(&base)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .as_deref()
+                == Some("openrouter.ai");
+            let is_openrouter_claude =
+                is_openrouter_host && model.to_ascii_lowercase().starts_with("anthropic/claude");
+            let mut full_msgs = if is_openrouter_claude {
+                vec![json!({
+                    "role": "system",
+                    "content": [{ "type": "text", "text": system_prompt, "cache_control": { "type": "ephemeral" } }]
+                })]
+            } else {
+                vec![json!({ "role": "system", "content": system_prompt })]
+            };
             full_msgs.extend_from_slice(messages);
-            let is_router = tauri::Url::parse(&base).ok().and_then(|url| url.host_str().map(str::to_owned)).as_deref() == Some("openrouter.ai")
-                && matches!(model, "openrouter/auto" | "auto");
+            if is_openrouter_claude {
+                if let Some(last_msg) = full_msgs.iter_mut().rev().find(|m| {
+                    matches!(m.get("role").and_then(Value::as_str), Some("user" | "tool"))
+                }) {
+                    let content = last_msg.get("content").cloned();
+                    match content {
+                        Some(Value::String(s)) => {
+                            last_msg["content"] = json!([{ "type": "text", "text": s, "cache_control": { "type": "ephemeral" } }]);
+                        }
+                        Some(Value::Array(_)) => {
+                            if let Some(last_block) = last_msg
+                                .get_mut("content")
+                                .and_then(Value::as_array_mut)
+                                .and_then(|a| a.last_mut())
+                                .and_then(Value::as_object_mut)
+                            {
+                                last_block
+                                    .insert("cache_control".into(), json!({ "type": "ephemeral" }));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let is_router = is_openrouter_host && matches!(model, "openrouter/auto" | "auto");
             let mut payload = json!({
                 "model": model,
                 "stream": true,
@@ -9148,6 +9430,9 @@ where
                 fallback_from,
                 max_tokens_budget: opts.max_total_tokens,
                 last_event_seq,
+                compacting: false,
+                auto_compacted: false,
+                compaction_summary: None,
             });
         }
 
@@ -9178,7 +9463,7 @@ where
             compact_messages_to_budget(protocol, &mut messages, compact_target);
             last_context_tokens = (messages_byte_size(&messages) as u64) / 4;
             if let Some(st) = store {
-                let _ = compact_engine_session_inner(st, session_id, 4);
+                let _ = compact_engine_session_inner(st, session_id, 4, None);
             }
         }
 
@@ -9313,6 +9598,9 @@ where
                 fallback_from,
                 max_tokens_budget: opts.max_total_tokens,
                 last_event_seq,
+                compacting: false,
+                auto_compacted: false,
+                compaction_summary: None,
             });
         }
 
@@ -9442,6 +9730,9 @@ where
                 fallback_from,
                 max_tokens_budget: opts.max_total_tokens,
                 last_event_seq,
+                compacting: false,
+                auto_compacted: false,
+                compaction_summary: None,
             });
         }
 
@@ -9557,6 +9848,9 @@ where
                     fallback_from,
                     max_tokens_budget: opts.max_total_tokens,
                     last_event_seq,
+                    compacting: false,
+                    auto_compacted: false,
+                    compaction_summary: None,
                 });
             }
 
@@ -10057,6 +10351,9 @@ where
         fallback_from,
         max_tokens_budget: opts.max_total_tokens,
         last_event_seq,
+        compacting: false,
+        auto_compacted: false,
+        compaction_summary: None,
     })
 }
 
@@ -10377,6 +10674,9 @@ pub(crate) fn start_engine_run_inner(
         fallback_from: None,
         max_tokens_budget: MAX_RUN_TOTAL_TOKENS,
         last_event_seq: initial_seq,
+        compacting: false,
+        auto_compacted: false,
+        compaction_summary: None,
     }));
     let cancelled = Arc::new(AtomicBool::new(false));
     let gate = Arc::new(ApprovalGate::default());
@@ -11253,6 +11553,7 @@ pub(crate) fn compact_engine_session_inner(
     store: &AgentStoreState,
     session_id: &str,
     keep_recent: usize,
+    focus: Option<&str>,
 ) -> Result<Value, String> {
     let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
     let events = list_events(&conn, session_id)?;
@@ -11349,6 +11650,9 @@ pub(crate) fn compact_engine_session_inner(
         }
     }
     let mut sections: Vec<String> = Vec::new();
+    if let Some(f) = focus.map(str::trim).filter(|s| !s.is_empty()) {
+        sections.push(format!("## Focus\n{}", cap_utf8(f, 400)));
+    }
     if !goal.is_empty() {
         sections.push(format!("## Primary Request & Goal\n{goal}"));
     }
@@ -11500,12 +11804,13 @@ pub fn engine_bg_list() -> Result<Vec<Value>, String> {
 fn stop_all_bg_procs_inner() -> usize {
     let drained: Vec<_> = match bg_procs().lock() {
         Ok(mut map) => map.drain().collect(),
-        Err(_) => return 0,
+        Err(_) => Vec::new(),
     };
-    let count = drained.len();
+    let mut count = drained.len();
     for (_, mut p) in drained {
         crate::governor::kill_process_tree(&mut p.child);
     }
+    count += stop_matching_preview_servers("all");
     count
 }
 
@@ -12334,12 +12639,88 @@ pub(crate) fn format_provider_error_with_hint(raw_err: &str) -> String {
 }
 
 #[tauri::command]
+pub fn kova_memory_files_read() -> Result<Value, String> {
+    let base_dir = dirs::home_dir()
+        .ok_or_else(|| "Home directory unavailable".to_string())?
+        .join(".kova");
+    let memory = fs::read_to_string(base_dir.join("MEMORY.md")).unwrap_or_default();
+    let user = fs::read_to_string(base_dir.join("USER.md")).unwrap_or_default();
+    Ok(json!({
+        "memory": memory,
+        "user": user,
+        "memoryPath": base_dir.join("MEMORY.md").display().to_string(),
+        "userPath": base_dir.join("USER.md").display().to_string(),
+    }))
+}
+
+#[tauri::command]
+pub fn kova_memory_file_write(target: String, content: String) -> Result<Value, String> {
+    let base_dir = dirs::home_dir()
+        .ok_or_else(|| "Home directory unavailable".to_string())?
+        .join(".kova");
+    let msg = save_kova_memory_file(&base_dir, &target, &content, false)?;
+    Ok(json!({ "ok": true, "message": msg }))
+}
+
+#[tauri::command]
+pub fn kova_model_prompts_list() -> Result<Value, String> {
+    const FAMILIES: &[&str] = &[
+        "claude", "gpt-codex", "gemini", "glm", "kimi", "deepseek", "qwen", "meta", "openweight",
+    ];
+    let overrides_dir = dirs::home_dir().map(|h| h.join(".kova").join("prompts"));
+    let mut items = Vec::new();
+    for fam in FAMILIES {
+        let override_path = overrides_dir.as_ref().map(|d| d.join(format!("{fam}.md")));
+        let override_content = override_path
+            .as_ref()
+            .and_then(|p| fs::read_to_string(p).ok());
+        items.push(json!({
+            "family": fam,
+            "hasOverride": override_content.is_some(),
+            "content": override_content.unwrap_or_default(),
+            "path": override_path.map(|p| p.display().to_string()).unwrap_or_default(),
+        }));
+    }
+    Ok(Value::Array(items))
+}
+
+#[tauri::command]
+pub fn kova_model_prompt_save(family: String, content: String) -> Result<Value, String> {
+    const ALLOWED: &[&str] = &[
+        "claude", "gpt-codex", "gemini", "glm", "kimi", "deepseek", "qwen", "meta", "openweight",
+    ];
+    let clean = family.trim().to_ascii_lowercase();
+    if !ALLOWED.contains(&clean.as_str()) {
+        return Err(format!("Unsupported prompt family '{clean}'"));
+    }
+    let dir = dirs::home_dir()
+        .ok_or_else(|| "Home directory unavailable".to_string())?
+        .join(".kova")
+        .join("prompts");
+    let path = dir.join(format!("{clean}.md"));
+    if content.trim().is_empty() {
+        let _ = fs::remove_file(&path);
+        return Ok(json!({ "ok": true, "removed": true, "family": clean }));
+    }
+    fs::create_dir_all(&dir).map_err(|e| format!("failed creating prompts dir: {e}"))?;
+    crate::util::atomic_write_bytes(&path, content.as_bytes())
+        .map_err(|e| format!("failed writing {clean}.md: {e}"))?;
+    Ok(json!({ "ok": true, "family": clean, "path": path.display().to_string() }))
+}
+
+#[tauri::command]
 pub fn engine_session_compact(
     store: State<'_, AgentStoreState>,
     session_id: String,
     keep_recent: Option<usize>,
+    focus: Option<String>,
 ) -> Result<Value, String> {
-    compact_engine_session_inner(store.inner(), &session_id, keep_recent.unwrap_or(4))
+    compact_engine_session_inner(
+        store.inner(),
+        &session_id,
+        keep_recent.unwrap_or(4),
+        focus.as_deref(),
+    )
 }
 
 #[tauri::command]
@@ -12858,6 +13239,9 @@ mod tests {
             fallback_from: None,
             max_tokens_budget: 0,
             last_event_seq: None,
+            compacting: false,
+            auto_compacted: false,
+            compaction_summary: None,
         };
         let ui_snap = scrub_snapshot_for_ui(&snap);
         assert!(!ui_snap.text.contains(&tok), "raw token leaked in UI text");
@@ -13247,6 +13631,7 @@ mod tests {
             server_id: "deskdive".into(),
             tool_name: (*name).into(),
             description: String::new(),
+            input_schema: None,
         })
         .collect();
         assert!(!crate::desktop::deskdive_mcp_discovered(&[]));
@@ -13277,6 +13662,7 @@ mod tests {
             server_id: "github-mcp".into(),
             tool_name: "list_issues".into(),
             description: "List GitHub issues".into(),
+            input_schema: None,
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
@@ -15578,7 +15964,7 @@ mod tests {
             append_event(&conn, &sess.id, "assistant_message", &json!({ "text": format!("a{i}") }).to_string()).unwrap();
         }
         drop(conn);
-        let res = compact_engine_session_inner(&store, &sess.id, 2).unwrap();
+        let res = compact_engine_session_inner(&store, &sess.id, 2, None).unwrap();
         assert_eq!(res["compacted"], true);
         assert_eq!(res["summarizedEvents"], 8);
         let loaded = load_prior_conversation_messages(ApiProtocol::OpenAiCompat, &store, &sess.id, None);
@@ -17162,7 +17548,7 @@ mod tests {
             }
             s.id
         };
-        let res = compact_engine_session_inner(&store, &sid, 2).unwrap();
+        let res = compact_engine_session_inner(&store, &sid, 2, None).unwrap();
         assert_eq!(res["compacted"], true);
         let conn = store.0.lock().unwrap();
         let events = list_events(&conn, &sid).unwrap();

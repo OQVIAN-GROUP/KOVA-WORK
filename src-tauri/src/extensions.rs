@@ -103,6 +103,10 @@ pub struct McpServer {
     pub secret_name: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    #[serde(default)]
+    pub headers: HashMap<String, String>,
 }
 
 fn default_true() -> bool {
@@ -114,6 +118,8 @@ fn default_true() -> bool {
 pub struct McpToolMeta {
     pub name: String,
     pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_schema: Option<Value>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -698,7 +704,12 @@ fn parse_tools_json(val: &Value) -> Vec<McpToolMeta> {
             .and_then(Value::as_str)
             .map(|d| sanitize_single_line(d, MAX_TOOL_DESC_CHARS))
             .unwrap_or_default();
-        out.push(McpToolMeta { name, description });
+        let input_schema = item.get("inputSchema").cloned();
+        out.push(McpToolMeta {
+            name,
+            description,
+            input_schema,
+        });
         if out.len() >= MAX_TOOLS {
             break;
         }
@@ -756,7 +767,11 @@ fn spawn_capped_stdio_reader(stdout: ChildStdout) -> mpsc::Receiver<String> {
     rx
 }
 
-fn build_mcp_curl_config(url: &str, secret: Option<&str>) -> Result<String, String> {
+fn build_mcp_curl_config(
+    url: &str,
+    secret: Option<&str>,
+    headers: &HashMap<String, String>,
+) -> Result<String, String> {
     let url = validate_mcp_url(url)?;
     let is_http = url.starts_with("http://");
     let mut cfg = String::new();
@@ -782,6 +797,18 @@ fn build_mcp_curl_config(url: &str, secret: Option<&str>) -> Result<String, Stri
         let escaped = val.replace('\\', "\\\\").replace('"', "\\\"");
         cfg.push_str(&format!("header = \"Authorization: Bearer {escaped}\"\n"));
     }
+    let mut sorted_headers: Vec<_> = headers.iter().collect();
+    sorted_headers.sort_by_key(|(k, _)| *k);
+    for (k, v) in sorted_headers {
+        if k.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0' | b':'))
+            || v.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0'))
+        {
+            return Err(format!("MCP header '{k}' contains invalid characters"));
+        }
+        let ek = k.replace('\\', "\\\\").replace('"', "\\\"");
+        let ev = v.replace('\\', "\\\\").replace('"', "\\\"");
+        cfg.push_str(&format!("header = \"{ek}: {ev}\"\n"));
+    }
     let safe_url = url.replace('\\', "\\\\").replace('"', "\\\"");
     cfg.push_str(&format!("url = \"{safe_url}\"\n"));
     Ok(cfg)
@@ -805,6 +832,9 @@ fn probe_stdio_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
             // Pass Vault secret via environment only, never in argv.
             command.env("KOVA_MCP_SECRET", val);
         }
+    }
+    for (k, v) in &server.env {
+        command.env(k, v);
     }
     let mut child = command
         .spawn()
@@ -881,7 +911,7 @@ fn probe_https_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
         .secret_name
         .as_deref()
         .and_then(read_secret_internal);
-    let cfg = build_mcp_curl_config(url, secret_val.as_deref())?;
+    let cfg = build_mcp_curl_config(url, secret_val.as_deref(), &server.headers)?;
 
     let payload = json!({
         "jsonrpc": "2.0",
@@ -975,6 +1005,11 @@ pub(crate) fn call_enabled_mcp_tool(
         .servers
         .into_iter()
         .find(|s| s.id == sid)
+        .or_else(|| {
+            discover_external_mcp_servers(None)
+                .into_iter()
+                .find(|s| s.id == sid)
+        })
         .ok_or_else(|| format!("Unknown MCP server: {sid}"))?;
     if !server.enabled {
         return Err(format!("MCP server '{sid}' is disabled"));
@@ -1028,7 +1063,12 @@ fn warm_stdio_pool() -> &'static Mutex<HashMap<String, WarmStdioSession>> {
     WARM_STDIO_POOL.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn warm_session_fingerprint(cmd: &str, args: &[String], secret: Option<&str>) -> String {
+fn warm_session_fingerprint(
+    cmd: &str,
+    args: &[String],
+    secret: Option<&str>,
+    env: &HashMap<String, String>,
+) -> String {
     let mut hasher = Sha256::new();
     hasher.update(cmd.as_bytes());
     hasher.update([0]);
@@ -1039,6 +1079,14 @@ fn warm_session_fingerprint(cmd: &str, args: &[String], secret: Option<&str>) ->
     if let Some(s) = secret {
         hasher.update([1]);
         hasher.update(s.as_bytes());
+    }
+    let mut sorted_env: Vec<_> = env.iter().collect();
+    sorted_env.sort_by_key(|(k, _)| *k);
+    for (k, v) in sorted_env {
+        hasher.update([2]);
+        hasher.update(k.as_bytes());
+        hasher.update([0]);
+        hasher.update(v.as_bytes());
     }
     hasher
         .finalize()
@@ -1156,6 +1204,7 @@ fn spawn_warm_stdio_session(
     sid: &str,
     tname: &str,
     secret: Option<&str>,
+    env: &HashMap<String, String>,
     fingerprint: String,
 ) -> Result<WarmStdioSession, String> {
     let mut command = no_window(Command::new(cmd));
@@ -1166,6 +1215,9 @@ fn spawn_warm_stdio_session(
         .stderr(Stdio::null());
     if let Some(s) = secret {
         command.env("KOVA_MCP_SECRET", s);
+    }
+    for (k, v) in env {
+        command.env(k, v);
     }
     crate::governor::configure_process_group(&mut command);
     let mut child = command
@@ -1226,7 +1278,7 @@ fn call_mcp_once(
         McpTransport::Stdio => {
             let cmd = validate_mcp_command(server.command.as_deref().unwrap_or(""))?;
             let args = validate_mcp_args(server.args.clone())?;
-            let fp = warm_session_fingerprint(&cmd, &args, secret.as_deref());
+            let fp = warm_session_fingerprint(&cmd, &args, secret.as_deref(), &server.env);
             let mut cached: Option<WarmStdioSession> = None;
             if let Ok(mut pool) = warm_stdio_pool().lock() {
                 prune_warm_sessions(&mut pool);
@@ -1244,10 +1296,26 @@ fn call_mcp_once(
                         s
                     } else {
                         evict_warm_session(s);
-                        spawn_warm_stdio_session(&cmd, &args, sid, tname, secret.as_deref(), fp)?
+                        spawn_warm_stdio_session(
+                            &cmd,
+                            &args,
+                            sid,
+                            tname,
+                            secret.as_deref(),
+                            &server.env,
+                            fp,
+                        )?
                     }
                 }
-                None => spawn_warm_stdio_session(&cmd, &args, sid, tname, secret.as_deref(), fp)?,
+                None => spawn_warm_stdio_session(
+                    &cmd,
+                    &args,
+                    sid,
+                    tname,
+                    secret.as_deref(),
+                    &server.env,
+                    fp,
+                )?,
             };
 
             let req_id = sess.next_id;
@@ -1282,7 +1350,11 @@ fn call_mcp_once(
             format_mcp_call_result(&val)?
         }
         McpTransport::Https => {
-            let cfg = build_mcp_curl_config(server.url.as_deref().unwrap_or(""), secret.as_deref())?;
+            let cfg = build_mcp_curl_config(
+                server.url.as_deref().unwrap_or(""),
+                secret.as_deref(),
+                &server.headers,
+            )?;
             let payload = json!({
                 "jsonrpc": "2.0",
                 "id": 1,
@@ -1337,6 +1409,7 @@ pub(crate) struct MountedMcpTool {
     pub server_id: String,
     pub tool_name: String,
     pub description: String,
+    pub input_schema: Option<Value>,
 }
 
 fn sanitize_fn_segment(raw: &str, max_len: usize) -> String {
@@ -1386,23 +1459,153 @@ pub(crate) fn parse_dynamic_mcp_tool_name(name: &str) -> Option<(String, String)
     Some((sid.to_string(), tname.to_string()))
 }
 
-/// Probes enabled MCP servers and returns up to `max_total` dynamically
-/// mountable tools for a single agent run. Unreachable servers are skipped
-/// gracefully so runs never stall when an optional server is offline.
-pub(crate) fn discover_enabled_mcp_tools(max_total: usize) -> Vec<MountedMcpTool> {
+fn parse_external_mcp_entry(raw_id: &str, entry: &Value) -> Option<McpServer> {
+    let id = validate_extension_id(raw_id, "Server ID").ok()?;
+    let obj = entry.as_object()?;
+    let enabled = obj.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+    let mut env = HashMap::new();
+    if let Some(env_obj) = obj.get("env").or_else(|| obj.get("environment")).and_then(Value::as_object) {
+        for (k, v) in env_obj {
+            if let Some(vs) = v.as_str() {
+                env.insert(k.clone(), vs.to_string());
+            }
+        }
+    }
+    let mut headers = HashMap::new();
+    if let Some(hdr_obj) = obj.get("headers").and_then(Value::as_object) {
+        for (k, v) in hdr_obj {
+            if let Some(vs) = v.as_str() {
+                headers.insert(k.clone(), vs.to_string());
+            }
+        }
+    }
+    if let Some(url) = obj.get("url").and_then(Value::as_str).filter(|u| !u.trim().is_empty()) {
+        return Some(McpServer {
+            name: id.clone(),
+            id,
+            transport: McpTransport::Https,
+            command: None,
+            args: Vec::new(),
+            url: Some(url.to_string()),
+            secret_name: None,
+            enabled,
+            env,
+            headers,
+        });
+    }
+    // Claude Code: {"command": "npx", "args": [...]}
+    // OpenCode:    {"command": ["npx", ...], "type": "local"}
+    let (command, args) = if let Some(cmd_str) = obj.get("command").and_then(Value::as_str) {
+        let a = obj
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        (cmd_str.to_string(), a)
+    } else if let Some(arr) = obj.get("command").and_then(Value::as_array) {
+        let mut iter = arr.iter().filter_map(Value::as_str);
+        let cmd_str = iter.next()?.to_string();
+        let a = iter.map(str::to_string).collect::<Vec<_>>();
+        (cmd_str, a)
+    } else {
+        return None;
+    };
+    if command.trim().is_empty() {
+        return None;
+    }
+    Some(McpServer {
+        name: id.clone(),
+        id,
+        transport: McpTransport::Stdio,
+        command: Some(command),
+        args,
+        url: None,
+        secret_name: None,
+        enabled,
+        env,
+        headers,
+    })
+}
+
+fn read_external_mcp_file(path: &Path, root_key: &str) -> Vec<McpServer> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(map) = val.get(root_key).and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    map.iter()
+        .filter_map(|(k, v)| parse_external_mcp_entry(k, v))
+        .collect()
+}
+
+/// Read-only auto-discovery of MCP servers from Claude Code and OpenCode configs.
+pub(crate) fn discover_external_mcp_servers(repo_root: Option<&Path>) -> Vec<McpServer> {
+    let mut found: Vec<McpServer> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push_all = |servers: Vec<McpServer>| {
+        for s in servers {
+            if seen.insert(s.id.clone()) {
+                found.push(s);
+            }
+        }
+    };
+    if let Some(root) = repo_root {
+        push_all(read_external_mcp_file(&root.join(".mcp.json"), "mcpServers"));
+        push_all(read_external_mcp_file(
+            &root.join(".claude").join("settings.json"),
+            "mcpServers",
+        ));
+        push_all(read_external_mcp_file(&root.join("opencode.json"), "mcp"));
+    }
+    if let Some(home) = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .or_else(|| std::env::var_os("USERPROFILE").filter(|h| !h.is_empty()))
+        .map(PathBuf::from)
+    {
+        push_all(read_external_mcp_file(&home.join(".claude.json"), "mcpServers"));
+        push_all(read_external_mcp_file(
+            &home.join(".config").join("opencode").join("opencode.json"),
+            "mcp",
+        ));
+    }
+    found
+}
+
+/// Probes enabled MCP servers (user's `~/.kova/extensions.json` plus any
+/// discovered Claude Code / OpenCode servers whose id is not already defined)
+/// and returns up to `max_total` dynamically mountable tools for a single run.
+pub(crate) fn discover_enabled_mcp_tools_for_repo(
+    repo_root: Option<&Path>,
+    max_total: usize,
+) -> Vec<MountedMcpTool> {
     if max_total == 0 {
         return Vec::new();
     }
-    let Ok(path) = store_path() else {
-        return Vec::new();
-    };
-    let Ok(store) = read_store_at(&path) else {
-        return Vec::new();
-    };
+    let mut servers = store_path()
+        .ok()
+        .and_then(|p| read_store_at(&p).ok())
+        .map(|s| s.servers)
+        .unwrap_or_default();
+    let existing_ids: std::collections::HashSet<String> =
+        servers.iter().map(|s| s.id.clone()).collect();
+    for ext in discover_external_mcp_servers(repo_root) {
+        if !existing_ids.contains(&ext.id) {
+            servers.push(ext);
+        }
+    }
     let mut mounted = Vec::new();
     let mut seen_names = std::collections::HashSet::new();
 
-    for server in store.servers.into_iter().filter(|s| s.enabled) {
+    for server in servers.into_iter().filter(|s| s.enabled) {
         if mounted.len() >= max_total {
             break;
         }
@@ -1431,10 +1634,18 @@ pub(crate) fn discover_enabled_mcp_tools(max_total: usize) -> Vec<MountedMcpTool
                 server_id: server.id.clone(),
                 tool_name: tool.name,
                 description: desc.chars().take(MAX_TOOL_DESC_CHARS).collect(),
+                input_schema: tool.input_schema,
             });
         }
     }
     mounted
+}
+
+/// Probes enabled MCP servers and returns up to `max_total` dynamically
+/// mountable tools for a single agent run. Unreachable servers are skipped
+/// gracefully so runs never stall when an optional server is offline.
+pub(crate) fn discover_enabled_mcp_tools(max_total: usize) -> Vec<MountedMcpTool> {
+    discover_enabled_mcp_tools_for_repo(None, max_total)
 }
 
 // ---------------------------------------------------------------------------
@@ -1444,7 +1655,15 @@ pub(crate) fn discover_enabled_mcp_tools(max_total: usize) -> Vec<MountedMcpTool
 #[tauri::command]
 pub fn mcp_server_list(lock: State<'_, ExtensionsLock>) -> Result<Vec<McpServer>, String> {
     let _g = lock.0.lock().map_err(|_| "extensions lock poisoned")?;
-    Ok(read_store_at(&store_path()?)?.servers)
+    let mut servers = read_store_at(&store_path()?)?.servers;
+    let existing_ids: std::collections::HashSet<String> =
+        servers.iter().map(|s| s.id.clone()).collect();
+    for ext in discover_external_mcp_servers(None) {
+        if !existing_ids.contains(&ext.id) {
+            servers.push(ext);
+        }
+    }
+    Ok(servers)
 }
 
 #[tauri::command]
@@ -1458,10 +1677,14 @@ pub fn mcp_server_add(
     args: Option<Vec<String>>,
     url: Option<String>,
     secret_name: Option<String>,
+    env: Option<HashMap<String, String>>,
+    headers: Option<HashMap<String, String>>,
 ) -> Result<McpServer, String> {
     let id = validate_extension_id(&id, "Server ID")?;
     let name = validate_text(&name, "a server name", MAX_NAME_CHARS)?;
     let secret_name = validate_secret_name(secret_name)?;
+    let env = env.unwrap_or_default();
+    let headers = headers.unwrap_or_default();
     let server = match transport {
         McpTransport::Stdio => {
             let cmd = validate_mcp_command(command.as_deref().unwrap_or(""))?;
@@ -1475,6 +1698,8 @@ pub fn mcp_server_add(
                 url: None,
                 secret_name,
                 enabled: true,
+                env,
+                headers,
             }
         }
         McpTransport::Https => {
@@ -1491,6 +1716,8 @@ pub fn mcp_server_add(
                 url: Some(clean_url),
                 secret_name,
                 enabled: true,
+                env,
+                headers,
             }
         }
     };
@@ -1769,6 +1996,8 @@ mod tests {
                 url: None,
                 secret_name: Some("mcp_ctx_token".into()),
                 enabled: true,
+                env: HashMap::new(),
+                headers: HashMap::new(),
             },
             McpServer {
                 id: "off".into(),
@@ -1779,6 +2008,8 @@ mod tests {
                 url: Some("https://mcp.example.com".into()),
                 secret_name: None,
                 enabled: false,
+                env: HashMap::new(),
+                headers: HashMap::new(),
             },
         ];
         let bundles = vec![
@@ -1849,7 +2080,12 @@ mod tests {
 
     #[test]
     fn mcp_curl_config_and_stdio_line_reader_enforce_limits() {
-        let cfg = build_mcp_curl_config("https://mcp.example.com/rpc", Some("tok")).unwrap();
+        let cfg = build_mcp_curl_config(
+            "https://mcp.example.com/rpc",
+            Some("tok"),
+            &HashMap::new(),
+        )
+        .unwrap();
         assert!(cfg.contains("max-filesize = 1048576"));
         assert!(cfg.contains("connect-timeout = 10"));
         assert!(cfg.contains("max-redirs = 0"));
@@ -2807,6 +3043,8 @@ rl.on("line", (line) => {
             url: None,
             secret_name: None,
             enabled: true,
+            env: HashMap::new(),
+            headers: HashMap::new(),
         };
         let res = call_mcp_with_retry(
             &server_retry,
@@ -2873,6 +3111,8 @@ rl.on("line", (line) => {
             url: None,
             secret_name: None,
             enabled: true,
+            env: HashMap::new(),
+            headers: HashMap::new(),
         };
         let r1 = call_mcp_with_retry(&server, "mock_warm", "ping", &json!({}), None).unwrap();
         let r2 = call_mcp_with_retry(&server, "mock_warm", "ping", &json!({}), None).unwrap();
@@ -2888,5 +3128,145 @@ rl.on("line", (line) => {
         assert!(extensions_mcp_pool_status().is_ok());
         let res = extensions_mcp_pool_evict(Some("__nonexistent_server__".into())).unwrap();
         assert_eq!(res["evicted"], 0);
+    }
+
+    #[test]
+    fn parse_tools_json_preserves_input_schema() {
+        let payload = json!({
+            "result": {
+                "tools": [
+                    {
+                        "name": "query_db",
+                        "description": "Run a SQL query",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "sql": { "type": "string" } },
+                            "required": ["sql"]
+                        }
+                    },
+                    {
+                        "name": "ping",
+                        "description": "Health check"
+                    }
+                ]
+            }
+        });
+        let tools = parse_tools_json(&payload);
+        assert_eq!(tools.len(), 2);
+        let ping = tools.iter().find(|t| t.name == "ping").unwrap();
+        assert!(ping.input_schema.is_none());
+        let query = tools.iter().find(|t| t.name == "query_db").unwrap();
+        assert_eq!(query.input_schema.as_ref().unwrap()["type"], "object");
+        assert_eq!(
+            query.input_schema.as_ref().unwrap()["required"][0],
+            "sql"
+        );
+    }
+
+    #[test]
+    fn mcp_server_env_headers_serialize_and_reject_crlf() {
+        let mut env = HashMap::new();
+        env.insert("API_MODE".into(), "staging".into());
+        let mut headers = HashMap::new();
+        headers.insert("X-Custom".into(), "val-1".into());
+        let cfg = build_mcp_curl_config("https://mcp.example.com/rpc", None, &headers).unwrap();
+        assert!(cfg.contains("header = \"X-Custom: val-1\""));
+
+        let mut bad = HashMap::new();
+        bad.insert("X-Bad".into(), "ok\r\nInjected: yes".into());
+        assert!(build_mcp_curl_config("https://mcp.example.com/rpc", None, &bad).is_err());
+
+        let s = McpServer {
+            id: "srv1".into(),
+            name: "Srv 1".into(),
+            transport: McpTransport::Stdio,
+            command: Some("npx".into()),
+            args: vec!["-y".into()],
+            url: None,
+            secret_name: None,
+            enabled: true,
+            env,
+            headers,
+        };
+        let encoded = serde_json::to_string(&s).unwrap();
+        let decoded: McpServer = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.env.get("API_MODE").map(String::as_str), Some("staging"));
+        assert_eq!(decoded.headers.get("X-Custom").map(String::as_str), Some("val-1"));
+
+        let legacy_json = json!({
+            "id": "leg",
+            "name": "Legacy",
+            "transport": "stdio",
+            "command": "node",
+            "args": []
+        });
+        let legacy: McpServer = serde_json::from_value(legacy_json).unwrap();
+        assert!(legacy.env.is_empty());
+        assert!(legacy.headers.is_empty());
+    }
+
+    #[test]
+    fn discover_external_mcp_servers_reads_mcp_json_and_opencode_json() {
+        let base = std::env::temp_dir().join(format!(
+            "kova_ext_disc_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&base).unwrap();
+        fs::write(
+            base.join(".mcp.json"),
+            json!({
+                "mcpServers": {
+                    "claude-fs": {
+                        "command": "npx",
+                        "args": ["-y", "@modelcontextprotocol/server-filesystem"],
+                        "env": { "ROOT": "/tmp" }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(
+            base.join("opencode.json"),
+            json!({
+                "mcp": {
+                    "oc-local": {
+                        "type": "local",
+                        "command": ["node", "server.js"],
+                        "environment": { "LOG": "info" }
+                    },
+                    "oc-remote": {
+                        "type": "remote",
+                        "url": "https://mcp.example.com/sse",
+                        "headers": { "X-Team": "core" }
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let found = discover_external_mcp_servers(Some(&base));
+        let cfs = found.iter().find(|s| s.id == "claude-fs").unwrap();
+        assert_eq!(cfs.transport, McpTransport::Stdio);
+        assert_eq!(cfs.command.as_deref(), Some("npx"));
+        assert_eq!(cfs.env.get("ROOT").map(String::as_str), Some("/tmp"));
+
+        let ocl = found.iter().find(|s| s.id == "oc-local").unwrap();
+        assert_eq!(ocl.transport, McpTransport::Stdio);
+        assert_eq!(ocl.command.as_deref(), Some("node"));
+        assert_eq!(ocl.args, vec!["server.js"]);
+        assert_eq!(ocl.env.get("LOG").map(String::as_str), Some("info"));
+
+        let ocr = found.iter().find(|s| s.id == "oc-remote").unwrap();
+        assert_eq!(ocr.transport, McpTransport::Https);
+        assert_eq!(ocr.url.as_deref(), Some("https://mcp.example.com/sse"));
+        assert_eq!(ocr.headers.get("X-Team").map(String::as_str), Some("core"));
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
