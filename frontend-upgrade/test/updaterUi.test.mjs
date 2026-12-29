@@ -188,7 +188,7 @@ test('Settings wires Check for updates, the update banner, and install & restart
 
   assert.match(logic, /id: 'updates'/);
   assert.match(logic, /icon: 'download'/);
-  assert.match(icons, /case 'download':/);
+  assert.match(icons, /download: Download/);
   assert.match(css, /\.sp-banner--update\s*\{/);
   assert.match(css, /\.sp-update-notes\s*\{/);
 });

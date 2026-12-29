@@ -10,22 +10,24 @@
 }
 
 .provider-bento {
-  grid-auto-rows: auto !important;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 12px;
   margin-top: 4px;
 }
 
-.provider-bento .magic-bento__card {
+.provider-card:hover, .provider-card:focus-within {
+  border-color: var(--sp-accent-fill);
+}
+
+.provider-card {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
   background: var(--sp-card-bg);
   color: var(--sp-ink);
   box-shadow: var(--sp-shadow-card);
   user-select: auto;
-}
-
-.provider-bento .magic-bento__content {
-  padding: 16px;
-}
-
-.provider-card {
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -89,4 +91,12 @@
 
 .provider-card .sp-row-label {
   gap: 5px;
+}
+
+.provider-card-more { min-width: 0; }
+.provider-card-more summary { cursor: pointer; min-height: 32px; display: list-item; align-content: center; color: var(--sp-ink-secondary); font-size: 13px; }
+.provider-card-more summary:focus-visible { outline: 2px solid var(--sp-accent-fill); outline-offset: 2px; }
+.provider-card-more > div { padding-top: 8px; }
+@media (max-width: 700px) {
+  .provider-bento { grid-template-columns: minmax(0, 1fr) !important; }
 }

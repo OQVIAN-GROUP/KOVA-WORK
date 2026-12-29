@@ -34,6 +34,7 @@ export type FirstRunWizardProps = {
   open: boolean;
   onClose: () => void;
   onComplete: () => void;
+  onOpenSettings?: (section: 'models' | 'cli' | 'services') => void;
 };
 
 const FOCUSABLE = [
@@ -68,7 +69,7 @@ function errorMessage(reason: unknown): string {
   return String(reason || 'Unexpected error.');
 }
 
-function ProviderHealthCheck() {
+function ProviderHealthCheck({ onOpenSettings }: Pick<FirstRunWizardProps, 'onOpenSettings'>) {
   const [providers, setProviders] = useState<ProviderStatus[]>([]);
   const [id, setId] = useState('');
   const [result, setResult] = useState('');
@@ -121,6 +122,7 @@ function ProviderHealthCheck() {
     <button type="button" disabled={busy || !id} onClick={() => void check()}>Check provider</button>{' '}
     <button type="button" disabled={busy} onClick={() => void copyDiagnostics()}>Copy diagnostics</button>
     {result && <p role="status">{result}</p>}
+    {onOpenSettings && <button type="button" onClick={() => onOpenSettings('models')}>Open provider settings</button>}
   </div>;
 }
 
@@ -130,7 +132,7 @@ function ProviderHealthCheck() {
  * 2) Initialize harness home directory via `ensure_harness_home`
  * 3) Verify loopback SSE health at `http://127.0.0.1:48125/health`
  */
-export function FirstRunWizard({ open, onClose, onComplete }: FirstRunWizardProps) {
+export function FirstRunWizard({ open, onClose, onComplete, onOpenSettings }: FirstRunWizardProps) {
   const available = isTauri();
   const dialogRef = useRef<HTMLDivElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -439,7 +441,7 @@ export function FirstRunWizard({ open, onClose, onComplete }: FirstRunWizardProp
           <div className="wizard-panel-body">
             {step === 0 && (
               <>
-                {available && <ProviderHealthCheck />}
+                {available && <ProviderHealthCheck onOpenSettings={onOpenSettings} />}
                 {cliState === 'running' && (
                   <LoadingSkeleton label="Checking installed local CLIs..." count={4} variant="row" />
                 )}
@@ -453,6 +455,7 @@ export function FirstRunWizard({ open, onClose, onComplete }: FirstRunWizardProp
                   <div className="wizard-callout wizard-callout--error" role="alert">
                     <strong>Could not inspect local CLIs</strong>
                     <p>{cliError}</p>
+                    {onOpenSettings && <button type="button" onClick={() => onOpenSettings('cli')}>Open CLI settings</button>}
                   </div>
                 )}
                 {cliSummary && cliSummary.totalCount === 0 && cliState !== 'running' && (
@@ -530,6 +533,8 @@ export function FirstRunWizard({ open, onClose, onComplete }: FirstRunWizardProp
                     <p>{sseResult.detail}</p>
                   </div>
                 )}
+                {sseState !== 'running' && sseState !== 'ready' && onOpenSettings &&
+                  <button type="button" onClick={() => onOpenSettings('services')}>Open local server settings</button>}
               </>
             )}
           </div>

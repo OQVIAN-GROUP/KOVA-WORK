@@ -4,7 +4,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ArrowLeft01Icon, ArrowRight01Icon, ReloadIcon } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@hugeicons/react';
-import { Icon } from './screens/work-icons';
+import { Icon, IconTile } from './screens/work-icons';
 import { TRUSTED_REPOS_CHANGED_EVENT, pickAndTrustFolder } from './pickFolder';
 import KitsPane from './KitsPane';
 import type { KitItem, KitKind } from './kits';
@@ -127,7 +127,7 @@ export default function KovaWorkbench({
   suppressBrowser?: boolean;
   focusFile?: { path: string; token: number } | null;
 }) {
-  const activeTab: WorkbenchTab | null = activeView === 'launcher' || activeView === 'diff' ? null : activeView;
+  const activeTab: WorkbenchTab | null = activeView === 'launcher' ? null : activeView === 'diff' ? 'changes' : activeView;
   const diffOpen = activeView === 'changes' || activeView === 'diff';
   const browserOpen = activeTab === 'browser';
   const available = isTauri();
@@ -826,7 +826,7 @@ export default function KovaWorkbench({
       aria-pressed={activeView === 'launcher'}
       onClick={() => onSelectView('launcher')}
     >
-      <Icon name="plus" size={14} strokeWidth={1.85} />
+      <IconTile name="plus" variant="soft" size="xs" />
     </button>
   );
   const sizeActions = (
@@ -847,22 +847,24 @@ export default function KovaWorkbench({
           )}
         </svg>
       </button>
-      <button type="button" className="kwb-icon-btn" aria-label="Close workbench" title="Close workbench" onClick={onClose}>
+      <button type="button" className="kwb-icon-btn kwb-return-chat" aria-label="Close workbench" title="Return to chat" onClick={onClose}>
         <PanelRightIcon size={14} filled />
+        <span>Chat</span>
       </button>
     </div>
   );
-  const renderToolTabs = (compact: boolean) => visibleTabs.map(tab => (
-    <button key={tab.id} type="button" role={compact ? undefined : 'tab'} className="kwb-tab"
-      aria-pressed={compact ? activeTab === tab.id : undefined}
-      aria-selected={compact ? undefined : activeTab === tab.id}
+  const renderToolTabs = () => visibleTabs.map(tab => (
+    <button key={tab.id} id={`${diffId}-tab-${tab.id}`} type="button" role="tab" className="kwb-tab"
+      aria-controls={`${diffId}-workbench-panel`}
+      aria-selected={activeTab === tab.id}
+      tabIndex={activeTab === tab.id || (!activeTab && tab.id === visibleTabs[0]?.id) ? 0 : -1}
       onClick={() => { setPanelTools(false); onSelectView(tab.id); }}>
       <TabGlyph id={tab.id} />
       <span>{tab.label}</span>
     </button>
   ));
   const panelToolsButton = (
-    <button type="button" className="kwb-icon-btn" aria-label="Workbench options" title="Workbench options"
+    <button type="button" className="kwb-icon-btn" aria-label="Browser options" title="Browser options"
       aria-expanded={panelTools} aria-controls={panelTools ? `${diffId}-tools` : undefined}
       onClick={() => setPanelTools(value => !value)}>
       <Icon name="ellipsis" size={17} />
@@ -870,11 +872,6 @@ export default function KovaWorkbench({
   );
   const moreTools = panelTools && (
     <div id={`${diffId}-tools`} data-kova-workbench-tools={`${diffId}-tools`} className="kwb-compact-tools">
-      <div className="kwb-compact-actions" role="group" aria-label="Workbench tools">
-        {launcherButton}
-        <div className="kwb-tabs">{renderToolTabs(true)}</div>
-        {sizeActions}
-      </div>
       {browserOpen && (
         <div className="kwb-chips kwb-local-sites" aria-label="Local development URLs">
           {LOCAL_DEV_BOOKMARKS.map(bookmark => (
@@ -905,17 +902,26 @@ export default function KovaWorkbench({
           }}
         />
       )}
-      {!browserOpen && !diffOpen && (
-        <div className="kwb-head">
-          <div className="kwb-tabs" role="tablist" aria-label="Workbench tools">
-            {launcherButton}
-            {activeView !== 'launcher' && renderToolTabs(false)}
-          </div>
-          {sizeActions}
+      <div className="kwb-head">
+        {launcherButton}
+        <div className="kwb-tabs" role="tablist" aria-label="Workbench tools"
+          onKeyDown={event => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) || !visibleTabs.length) return;
+            event.preventDefault();
+            const current = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+              .indexOf(document.activeElement as HTMLButtonElement);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? visibleTabs.length - 1
+              : (current + visibleTabs.length + (event.key === 'ArrowLeft' ? -1 : 1)) % visibleTabs.length;
+            onSelectView(visibleTabs[next].id);
+            event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
+          }}>
+          {renderToolTabs()}
         </div>
-      )}
+        {sizeActions}
+      </div>
 
-      <div className="kwb-body" role={browserOpen || diffOpen ? undefined : 'tabpanel'}>
+      <div className="kwb-body" id={`${diffId}-workbench-panel`} role={activeTab ? 'tabpanel' : undefined}
+        aria-labelledby={activeTab ? `${diffId}-tab-${activeTab}` : undefined}>
         {activeView === 'launcher' && (
           <div className="kwb-launcher" aria-label="Quick tools">
             {visibleLauncherItems.map(item => (
@@ -944,7 +950,7 @@ export default function KovaWorkbench({
             ))}
           </div>
         )}
-        {activeTab === 'kits' && (
+        <div className="kwb-kits-panel" hidden={activeTab !== 'kits'}>
           <KitsPane
             kits={kits}
             activeKitId={activeKitId}
@@ -953,7 +959,7 @@ export default function KovaWorkbench({
             onUpdateKit={(id, patch) => onUpdateKit?.(id, patch)}
             onDeleteKit={id => onDeleteKit?.(id)}
           />
-        )}
+        </div>
         {browserOpen && (
           <>
             <form className="kwb-toolbar kwb-browser-toolbar" aria-label="Browser navigation"
@@ -1093,8 +1099,9 @@ export default function KovaWorkbench({
               <>
                 <div className="kwb-card-head">
                   <span className="kwb-card-title">Desktop control drivers</span>
-                  <button type="button" className="kwb-btn" disabled={compLoading} onClick={() => void refreshComputer()}>
-                    {compLoading ? 'Checking…' : 'Refresh'}
+                  <button type="button" className="kwb-icon-btn" aria-label="Refresh desktop drivers" title="Refresh desktop drivers"
+                    disabled={compLoading} onClick={() => void refreshComputer()}>
+                    <HugeiconsIcon icon={ReloadIcon} size={16} strokeWidth={1.7} aria-hidden="true" />
                   </button>
                 </div>
                 {tools.map(t => (
@@ -1233,9 +1240,7 @@ export default function KovaWorkbench({
                   <span className="kwb-diff-del">−{diffTotals.dels}</span>
                 </span>
               )}
-              {panelToolsButton}
             </div>
-            {moreTools}
             {diffErr && <p className="kwb-err" role="alert">{diffErr}</p>}
             {deepLinkMissing && (
               <div className="kwb-deeplink-missing" role="status">
@@ -1319,8 +1324,9 @@ export default function KovaWorkbench({
                         ))}
                       </div>
                       {activeView === 'changes' && <button type="button" className="kwb-btn" onClick={() => onSelectView('diff')}>Open diff</button>}
-                      <button type="button" className="kwb-btn" disabled={diffLoading} onClick={() => void refreshDiff()}>
-                        {diffLoading ? 'Loading…' : 'Refresh'}
+                      <button type="button" className="kwb-icon-btn" aria-label="Refresh changes" title="Refresh changes"
+                        disabled={diffLoading} onClick={() => void refreshDiff()}>
+                        <HugeiconsIcon icon={ReloadIcon} size={16} strokeWidth={1.7} aria-hidden="true" />
                       </button>
                     </>
                   )}

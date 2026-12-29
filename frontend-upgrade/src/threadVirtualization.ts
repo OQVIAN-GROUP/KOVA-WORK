@@ -3,6 +3,15 @@ export const THREAD_VIRTUAL_OVERSCAN = 4;
 export const DEFAULT_TURN_HEIGHT = 220;
 export const DEFAULT_TURN_GAP = 24;
 
+/** Turns are updated immutably, so unchanged turns can reuse expensive derived content. */
+export function cacheTurnData<T extends object, R>(derive: (turn: T) => R): (turn: T) => R {
+  const cache = new WeakMap<T, R>();
+  return turn => {
+    if (!cache.has(turn)) cache.set(turn, derive(turn));
+    return cache.get(turn)!;
+  };
+}
+
 export interface VirtualWindow {
   start: number;
   end: number;

@@ -1,6 +1,7 @@
-import { formatContextMeter, modelContextWindow, nextPermissionMode } from './engineRouting';
-import { modelEfforts } from './lastModel';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { nextPermissionMode } from './engineRouting';
+import { selectedContextUsage, type SessionContextUsage } from './contextGauge';
+import { KOVA_EFFORT_LEVELS, modelEfforts, resolveModelEffort, withEffortGuidance } from './lastModel';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import {
   Attachment01Icon,
@@ -18,10 +19,11 @@ import {
   Task01Icon,
   UserGroupIcon,
 } from '@hugeicons/core-free-icons';
-import PromptBar, { type PromptBarCommand, type PromptBarModel, type PromptBarSource } from './components/PromptBar';
+import ComposerContextMeter from './components/ComposerContextMeter';
+import PromptBar, { EffortSelector, type PromptBarCommand, type PromptBarModel, type PromptBarSource } from './components/PromptBar';
 import { expandAtMentions, expandSlashPrompt, splitSlashCommand } from './promptTokens';
 import type { SlashCommandCategory } from './promptAutocomplete';
-import { PREVIEW_PROVIDERS, catalogStatusSummary, type ModelCatalogResult, type ProviderStatus } from './providersCatalog';
+import { PREVIEW_PROVIDERS, type ModelCatalogResult, type ProviderCatalogStatus, type ProviderStatus } from './providersCatalog';
 import { firstReadyModel } from './firstModel';
 import { fetchLocalDiscoveredModels, localProviderLabel } from './providersLocalDiscovery';
 import { PROVIDERS_CHANGED_EVENT } from './connectProviderLogic';
@@ -284,6 +286,7 @@ export default function HomeComposer({
   placeholder = 'Ask KOVA anything…',
   folderAbove = false,
   compactContext = false,
+  welcome,
 }: {
   draft: string;
   setDraft: (value: string) => void;
@@ -298,13 +301,13 @@ export default function HomeComposer({
   onEffortChange?: (effort: string) => void;
   permissionMode?: PermissionOptionId;
   onPermissionModeChange?: (mode: PermissionOptionId) => void;
-  sessionUsage?: { used: number; max: number };
+  sessionUsage?: SessionContextUsage;
   onOpenRepos?: () => void;
   workspaceId?: string | null;
   externalBusy?: boolean;
   onExternalStop?: () => void;
   capabilities?: CapabilitiesState;
-  onStartSession?: (message: string, effort?: string, images?: PastedImage[]) => void;
+  onStartSession?: (message: string, effort?: string, images?: PastedImage[], intent?: 'queue' | 'steer') => void;
   onOpenWorkbench?: (tab: WorkbenchTab) => void;
   onNewSession?: () => void;
   onClearSession?: () => void;
@@ -319,6 +322,7 @@ export default function HomeComposer({
   placeholder?: string;
   folderAbove?: boolean;
   compactContext?: boolean;
+  welcome?: ReactNode;
 }) {
   const available = isTauri();
   const file = useRef<HTMLInputElement>(null);
@@ -366,6 +370,7 @@ export default function HomeComposer({
   const savedModelRef = useRef(savedModel);
   savedModelRef.current = savedModel;
   const [modelsStatus, setModelsStatus] = useState('');
+  const [catalogStatuses, setCatalogStatuses] = useState<ProviderCatalogStatus[]>([]);
   const [permOpen, setPermOpen] = useState(false);
   const [activeFolder, setActiveFolder] = useState('');
   const [folderTrusted, setFolderTrusted] = useState(true);
@@ -472,16 +477,17 @@ export default function HomeComposer({
     : 'Select folder';
   const currentPerm = PERMISSION_OPTIONS.find(o => o.id === permissionMode) ?? PERMISSION_OPTIONS[1];
 
-  const enabledRoutes = routes.filter(route => route.enabled);
-  const directModels: PromptBarModel[] = enabledRoutes.map(route => ({
-    key: route.id,
-    name: route.model,
-    group: 'Configured routes',
-    tier: route.tier,
-    tag: `${route.provider} · ${route.tier}`,
-    execution: 'direct',
-  }));
-  const mergedCatalog = useMemo(() => {
+  const enabledRoutes = useMemo(() => routes.filter(route => route.enabled), [routes]);
+  const promptModels = useMemo(() => {
+    const directModels: PromptBarModel[] = enabledRoutes.map(route => ({
+      key: route.id,
+      name: route.model,
+      group: 'Configured routes',
+      tier: route.tier,
+      tag: `${route.provider} · ${route.tier}`,
+      execution: 'direct',
+    }));
+
     const out: PromptBarModel[] = [];
     const seen = new Set<string>();
     const savedFallback: PromptBarModel[] =
@@ -493,10 +499,12 @@ export default function HomeComposer({
       seen.add(m.key);
       out.push({ ...m, execution: 'tools' });
     }
-    return out;
-  }, [liveModels, savedModel]);
-  const promptModels = [...mergedCatalog, ...directModels].map(m => ({ ...m, efforts: modelEfforts(m.key) }));
-  const selectedModelKey = defaultModelKey ?? savedModel?.modelKey ?? DEFAULT_LAST_MODEL.modelKey;
+    return [...out, ...directModels].map(m => ({ ...m, efforts: modelEfforts(m.key) }));
+  }, [enabledRoutes, liveModels, savedModel]);
+  const selectedModelKey = defaultModelKey ?? savedModel?.modelKey ?? '';
+  const [effortByModel, setEffortByModel] = useState<Record<string, string>>({});
+  const effortChoices = KOVA_EFFORT_LEVELS;
+  const selectedEffort = effortByModel[selectedModelKey] ?? 'Medium';
   const selectedDirectRoute = available
     ? enabledRoutes.find(route => route.id === selectedModelKey)
     : undefined;
@@ -656,7 +664,9 @@ export default function HomeComposer({
         .then(async catalog => {
           if (!active || current !== request) return;
           const items = Array.isArray(catalog?.models) ? catalog.models : [];
-          const summary = catalog ? catalogStatusSummary(catalog) : '';
+          const statuses = Array.isArray(catalog?.statuses) ? catalog.statuses : [];
+          const summary = catalog?.incomplete && !statuses.some(status => !status.ok || status.truncated)
+            ? 'The model catalog is incomplete.' : '';
           const mapped: {
             key: string;
             name: string;
@@ -669,6 +679,7 @@ export default function HomeComposer({
             free: m.free,
           }));
           const localModels = await fetchLocalDiscoveredModels();
+          if (!active || current !== request) return;
           const existing = new Set(mapped.map(m => m.key));
           for (const local of localModels) {
             const key = `${local.providerId}::${local.id}`;
@@ -678,9 +689,11 @@ export default function HomeComposer({
           }
           if (mapped.length > 0) {
             setLiveModels(mapped);
+            setCatalogStatuses(statuses);
             setModelsStatus(summary);
           } else {
             setLiveModels([]);
+            setCatalogStatuses(statuses);
             setModelsStatus(summary || 'No live models returned — check API keys in Settings → Providers.');
           }
           void invoke<ProviderStatus[]>('providers_list').then(providers => {
@@ -698,6 +711,7 @@ export default function HomeComposer({
         .catch(() => {
           if (active && current === request) {
             setLiveModels([]);
+            setCatalogStatuses([]);
             setModelsStatus('Could not load live models. Check provider connections in Settings → Providers and retry.');
           }
         });
@@ -796,16 +810,16 @@ export default function HomeComposer({
     setNotice('');
     setRunError('');
     try {
-      const { payload, runId } = await startDirectCompletion({
+      const { runId } = await startDirectCompletion({
         invoke: (command, args) => invoke(command, args),
         workspaceId,
         route,
-        prompt,
-        effort,
+        prompt: withEffortGuidance(prompt, effort),
+        effort: undefined,
       });
       if (seq !== startSeqRef.current) return;
       setRun(createAgentRunState(runId));
-      setRunPrompt(payload.prompt);
+      setRunPrompt(prompt);
       setRunRouteName(`${route.provider} · ${route.model}`);
       if (draftRef.current === submittedDraft) setDraft('');
     } catch (reason) {
@@ -952,7 +966,7 @@ export default function HomeComposer({
     } else if (target.id === 'clear') {
       onClearSession?.();
     } else if (target.id === 'compact') {
-      onCompactSession?.(arg || undefined);
+      onCompactSession?.(arg?.trim() || undefined);
     } else if (target.id === 'export') {
       onExportSession?.();
     } else if (target.id === 'pin') {
@@ -990,7 +1004,7 @@ export default function HomeComposer({
     }
   }
 
-  function send(text: string, attachments: string[], model?: PromptBarModel, effort?: string) {
+  function send(text: string, attachments: string[], model?: PromptBarModel, effort?: string, intent?: 'queue' | 'steer') {
     const modelKey = model?.key;
     const parsedSlash = splitSlashCommand(text);
     if (parsedSlash && SLASH_MAP.has(parsedSlash.cmd)) {
@@ -1038,6 +1052,10 @@ export default function HomeComposer({
     }
     const dispatch = resolveComposerDispatch({ modelKey, routes: enabledRoutes, available });
     if (dispatch.kind === 'direct') {
+      if (externalBusy) {
+        setNotice('Wait for the current run to finish before using a direct completion model.');
+        return false;
+      }
       if (starting || running) return false;
       for (const name of attachments) {
         contents.current.delete(name);
@@ -1055,7 +1073,7 @@ export default function HomeComposer({
     if (onStartSession) {
       const finalPrompt = message || (pastedImages.length > 0 ? 'Describe this image.' : '');
       lastSentPromptRef.current = finalPrompt;
-      onStartSession(finalPrompt, effort, pastedImages.length ? pastedImages : undefined);
+      onStartSession(finalPrompt, effort, pastedImages.length ? pastedImages : undefined, intent);
       setDraft('');
       return true;
     }
@@ -1121,16 +1139,27 @@ export default function HomeComposer({
         {!folderAbove && folderControl}
         {branchControl}
       </div>
-      {sessionUsage && (() => {
-        const modelMax = sessionUsage.max || modelContextWindow(selectedModelKey);
-        const meter = formatContextMeter(sessionUsage.used, modelMax);
+      {(() => {
+        const modelId = enabledRoutes.find(route => route.id === selectedModelKey)?.model ?? selectedModelKey.split('::')[1];
+        const usage = selectedContextUsage(selectedModelKey, modelId || selectedModelKey, sessionUsage);
+        if (!usage) return null;
         return (
-          <span
-            className={`kova-context-meter${meter.warn ? ' kova-context-meter--warn' : ''}`}
-            title="Estimated context usage for the last model request"
-          >
-            <span>{meter.label}</span>
-          </span>
+          <ComposerContextMeter key={selectedModelKey} {...usage}
+            {...(!sessionUsage ? { used: 0, breakdown: [0, 0, 0, 0] } : {})} effort={selectedEffort}
+            effortGuidance={selectedDirectRoute || resolveModelEffort(selectedModelKey, selectedEffort).guidance
+              ? 'KOVA guides the next response. The provider controls native reasoning effort.' : undefined}
+            usageActions={sessionUsage?.modelKey === selectedModelKey && sessionUsage.max > 0 && onCompactSession && (
+              <button type="button" className="kova-run-link" disabled={externalBusy || usage.compacting} onClick={() => onCompactSession()}>Compact context</button>
+            )}>
+            {close => <>
+              <EffortSelector efforts={effortChoices} index={effortChoices.indexOf(selectedEffort)}
+                onChange={index => {
+                  const effort = effortChoices[index];
+                  setEffortByModel(previous => ({ ...previous, [selectedModelKey]: effort }));
+                  onEffortChange?.(effort);
+                }} onClose={close} />
+            </>}
+          </ComposerContextMeter>
         );
       })()}
     </div>
@@ -1163,14 +1192,15 @@ export default function HomeComposer({
   return <div className="kova-prompt">
     <input ref={file} type="file" accept="image/*,text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
       onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
+    {!externalBusy && !starting && !running && !run && welcome}
     {folderAbove && folderControl}
-    {compactContext && <>{composerStatus}{composerMeta}</>}
-    <PromptBar value={draft} onChange={setDraft} placeholder={placeholder}
-      sources={sources} commands={visibleCommands} models={promptModels} modelStatus={[modelsStatus, available && routeLoadError ? `Direct completion routes unavailable (${routeLoadError}).` : ''].filter(Boolean).join(' ')} defaultModel={defaultModelKey ?? savedModel?.modelKey ?? DEFAULT_LAST_MODEL.modelKey}
+    {compactContext && composerStatus}
+    <PromptBar effortInFooter value={draft} onChange={setDraft} placeholder={placeholder}
+      sources={sources} commands={visibleCommands} models={promptModels} catalogStatuses={catalogStatuses} modelStatus={[modelsStatus, available && routeLoadError ? `Direct completion routes unavailable (${routeLoadError}).` : ''].filter(Boolean).join(' ')} defaultModel={selectedModelKey}
       busy={running || cancelling || externalBusy}
-      onSend={(text, detail) => send(text, detail.attachments, detail.model, detail.effort)}
-      onQueue={externalBusy ? (text, detail) => send(text, detail.attachments, detail.model, detail.effort) : undefined}
-      onSteer={externalBusy ? (text, detail) => send(text, detail.attachments, detail.model, detail.effort) : undefined}
+      onSend={(text, detail) => send(text, detail.attachments, detail.model, selectedEffort)}
+      onQueue={externalBusy ? (text, detail) => send(text, detail.attachments, detail.model, selectedEffort, 'queue') : undefined}
+      onSteer={externalBusy ? (text, detail) => send(text, detail.attachments, detail.model, selectedEffort, 'steer') : undefined}
       onRecallLastPrompt={() => {
         if (!draft.trim() && lastSentPromptRef.current) setDraft(lastSentPromptRef.current);
       }}
@@ -1236,7 +1266,7 @@ export default function HomeComposer({
       background="var(--surface)" color="var(--text)" menuBackground="var(--surface)"
       sparkColor="var(--accent)" sparkBoost={0} width={640} radius={18} maxRows={8}
       morphDuration={180} squash={0.04} tilt={0} pressScale={0.96} />
-    {!compactContext && composerMeta}
+    {composerMeta}
     {!compactContext && composerStatus}
     {run && (
       <section className="composer-run" aria-label="Direct completion response" aria-live="polite">

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { LoadingSkeleton } from '../../UiStates';
 import ConnectProviderModal from '../../components/ConnectProviderModal';
-import MagicBento from '../../components/MagicBento';
 import { modelLogo } from '../../modelPresentation';
 import './model-router.css';
 import { PROVIDERS_CHANGED_EVENT } from '../../connectProviderLogic';
@@ -255,25 +254,25 @@ export default function SettingsProvidersPanel() {
           <strong className="sp-row-title">{title}</strong>
           <p className="sp-row-desc">{desc}</p>
         </div>
-        <MagicBento className="provider-bento" columns={2} rowHeight={170} gap={12} radius={14}
-          glowColor="#7989ff" enableBorderGlow enableSpotlight spotlightRadius={220}
-          enableStars={false} enableTilt={false} enableMagnetism={false} clickEffect={false} intro={false}
-          items={items.map((item) => {
+        <div className="provider-bento">
+          {items.map((item) => {
             const probe = probeNotes[item.id];
             const tagClass = !available
               ? 'sp-status-tag sp-status-tag--off'
-              : item.ready
-                ? 'sp-status-tag sp-status-tag--ok'
+              : probe?.ok === false
+                ? 'sp-status-tag sp-status-tag--warn'
+                : item.ready
+                  ? 'sp-status-tag sp-status-tag--ok'
                 : 'sp-status-tag sp-status-tag--warn';
             const tagLabel = !available
               ? 'Preview'
               : item.ready
-                ? 'Ready'
+                ? probe?.ok === false ? 'Test failed' : probe?.ok ? 'Verified' : 'Configured'
                 : 'Setup needed';
 
             const logo = modelLogo(item.id, item.label);
-            return { id: item.id, content: (
-              <article className="provider-card" aria-label={item.label}>
+            return (
+              <article key={item.id} className="provider-card" aria-label={item.label}>
                 <div className="provider-card-head">
                   <span className="provider-card-logo" aria-hidden="true">
                     {logo ? <img src={logo} alt="" /> : item.label.slice(0, 2).toUpperCase()}
@@ -291,93 +290,62 @@ export default function SettingsProvidersPanel() {
                     </span>
                   </div>
                 </div>
-                <p className="sp-row-desc">
+                <p className="sp-row-desc" role={probe && !probe.ok ? 'alert' : undefined}>
                   {probe ? probe.text : item.statusSummary}
                   {item.baseUrl ? ` · ${item.baseUrl}` : ''}
                   {item.secretName ? ` · Vault: ${item.secretName}` : ''}
                 </p>
 
                 <div className="provider-card-actions sp-control-inline">
-                  {available && item.loginCommand && (item.authMethod === 'subscription' || item.authMethod === 'oauth') && (
-                    <button
-                      type="button"
-                      className="sp-btn"
+                  {available && item.authMethod === 'api_key' && !item.ready && !item.vaultKeyPresent && (
+                    <input className="sp-input" type="password" autoComplete="off" placeholder="Paste API key"
+                      aria-label={`API key for ${item.label}`} value={keyDrafts[item.id] ?? ''} disabled={busyId !== null}
+                      onChange={e => setKeyDrafts(prev => ({ ...prev, [item.id]: e.target.value }))} />
+                  )}
+                  {available && item.authMethod === 'api_key' && !item.ready && !item.vaultKeyPresent ? (
+                    <button type="button" className="sp-btn sp-btn--primary"
+                      disabled={busyId !== null || !(keyDrafts[item.id] ?? '').trim()}
+                      onClick={() => void saveApiKey(item.id)}>{busyId === item.id ? 'Saving' : 'Save key'}</button>
+                  ) : available && item.loginCommand && !item.ready && (item.authMethod === 'subscription' || item.authMethod === 'oauth') ? (
+                    <button type="button" className="sp-btn sp-btn--primary"
                       disabled={busyId !== null || !item.cliInstalled}
                       title={!item.cliInstalled ? `Install ${item.cliBin ?? 'CLI'} on PATH first` : `Launch ${item.loginCommand}`}
-                      onClick={() => void launchCliLogin(item)}
-                    >
-                      Sign in
-                    </button>
-                  )}
-
-                  {item.loginCommand && (
-                    <button
-                      type="button"
-                      className="sp-btn sp-btn--quiet"
-                      onClick={() => void copyCommand(item.loginCommand!)}
-                    >
-                      Copy login
-                    </button>
-                  )}
-
-                  {available && item.authMethod === 'api_key' && (
-                    <>
-                      <input
-                        className="sp-input"
-                        type="password"
-                        autoComplete="off"
-                        placeholder={item.vaultKeyPresent ? 'Replace Vault key' : 'Paste API key'}
-                        aria-label={`API key for ${item.label}`}
-                        value={keyDrafts[item.id] ?? ''}
-                        disabled={busyId !== null}
-                        onChange={(e) => setKeyDrafts((prev) => ({ ...prev, [item.id]: e.target.value }))}
-                      />
-                      <button
-                        type="button"
-                        className="sp-btn sp-btn--primary"
-                        disabled={busyId !== null || !(keyDrafts[item.id] ?? '').trim()}
-                        onClick={() => void saveApiKey(item.id)}
-                      >
-                        {busyId === item.id ? 'Saving' : 'Save key'}
-                      </button>
-                    </>
-                  )}
-
-                  {available && (
-                    <>
-                      <button
-                        type="button"
-                        className="sp-btn"
-                        disabled={busyId !== null}
-                        onClick={() => void probeProvider(item)}
-                      >
-                        Test
-                      </button>
-                      <button
-                        type="button"
-                        className="sp-btn sp-btn--quiet"
-                        disabled={busyId !== null}
-                        onClick={() => void toggleEnabled(item)}
-                      >
-                        {item.enabled ? 'Disable' : 'Enable'}
-                      </button>
-                    </>
-                  )}
-
-                  {available && item.custom && (
-                    <button
-                      type="button"
-                      className="sp-btn sp-btn--danger"
-                      disabled={busyId !== null}
-                      onClick={() => void removeCustom(item)}
-                    >
-                      Remove
-                    </button>
-                  )}
+                      onClick={() => void launchCliLogin(item)}>Sign in</button>
+                  ) : available && !item.enabled ? (
+                    <button type="button" className="sp-btn sp-btn--primary" disabled={busyId !== null}
+                      onClick={() => void toggleEnabled(item)}>Enable</button>
+                  ) : available ? (
+                    <button type="button" className="sp-btn sp-btn--primary" disabled={busyId !== null}
+                      onClick={() => void probeProvider(item)}>Test</button>
+                  ) : null}
+                  {(item.loginCommand || available) && <details className="provider-card-more">
+                    <summary>More actions</summary>
+                    <div className="sp-control-inline">
+                      {item.loginCommand && <button type="button" className="sp-btn sp-btn--quiet"
+                        onClick={() => void copyCommand(item.loginCommand!)}>Copy login</button>}
+                      {available && item.loginCommand && item.cliInstalled && (item.authMethod === 'subscription' || item.authMethod === 'oauth') && item.ready &&
+                        <button type="button" className="sp-btn" disabled={busyId !== null} onClick={() => void launchCliLogin(item)}>Sign in again</button>}
+                      {available && item.authMethod === 'api_key' && item.vaultKeyPresent && <>
+                        <input className="sp-input" type="password" autoComplete="off" placeholder="Replace Vault key"
+                          aria-label={`Replacement API key for ${item.label}`} value={keyDrafts[item.id] ?? ''} disabled={busyId !== null}
+                          onChange={e => setKeyDrafts(prev => ({ ...prev, [item.id]: e.target.value }))} />
+                        <button type="button" className="sp-btn" disabled={busyId !== null || !(keyDrafts[item.id] ?? '').trim()}
+                          onClick={() => void saveApiKey(item.id)}>Save key</button>
+                      </>}
+                      {available && ((!item.ready && item.authMethod === 'api_key') ||
+                        (!item.ready && Boolean(item.loginCommand)) || !item.enabled) && <button type="button" className="sp-btn" disabled={busyId !== null}
+                        onClick={() => void probeProvider(item)}>Test</button>}
+                      {available && <button type="button" className="sp-btn sp-btn--quiet" disabled={busyId !== null}
+                        onClick={() => void toggleEnabled(item)}>{item.enabled ? 'Disable' : 'Enable'}</button>}
+                      {available && item.custom && <button type="button" className="sp-btn sp-btn--danger" disabled={busyId !== null}
+                        onClick={() => { if (window.confirm(`Remove custom provider ${item.label}?`)) void removeCustom(item); }}>Remove</button>}
+                    </div>
+                  </details>}
                 </div>
               </article>
-            ) };
-          })} />
+            );
+          })}
+        </div>
       </div>
     );
   }

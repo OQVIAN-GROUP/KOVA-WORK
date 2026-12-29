@@ -1,7 +1,6 @@
 .app.astra-app[data-kova-layout] {
   --astra-header-height: 56px;
-  --astra-notice-height: 0px;
-  --astra-chat-height: calc(100dvh - var(--astra-header-height) - var(--astra-notice-height));
+  --astra-chat-height: calc(100dvh - var(--astra-header-height));
   --topbar-height: var(--astra-header-height);
   --astra-gutter: clamp(18px, 4.5vw, 76px);
   --astra-thread-width: clamp(250px, 24.5vw, 380px);
@@ -238,23 +237,6 @@
 }
 .astra-menu-status .kova-tool-usage span { display: inline; }
 
-.app.astra-app[data-release-update] { --astra-notice-height: 43px; }
-.astra-app > .kova-update-banner {
-  height: var(--astra-notice-height);
-  margin: 0;
-  padding: 5px clamp(12px, 3vw, 44px);
-  flex-wrap: nowrap;
-  border-width: 0 0 1px;
-  border-radius: 0;
-}
-.astra-app > .kova-update-banner > span:first-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.astra-app > .kova-update-banner .kova-update-banner__actions { flex: none; }
-
 .astra-header .bg-proc-popover {
   inset: calc(100% + 8px) 0 auto auto;
 }
@@ -402,7 +384,7 @@
 
 .astra-app[data-kova-layout="start"] .astra-chat > .chat-home {
   display: grid;
-  grid-template-columns: minmax(0, 2.38fr) minmax(210px, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-content: center;
   align-items: start;
   gap: clamp(26px, 3.6vw, 64px);
@@ -414,9 +396,6 @@
 
 .astra-app[data-kova-layout="start"] .chat-home-inner { align-self: start; height: auto; min-height: 0; }
 
-.astra-recent { min-width: 0; align-self: start; }
-
-.astra-recent h2,
 .astra-threads-head h2,
 .astra-review-title {
   margin: 0;
@@ -425,11 +404,6 @@
   letter-spacing: -.02em;
 }
 
-.astra-recent h2 { margin-bottom: 12px; }
-.astra-recent ul,
-.astra-thread-group ul { margin: 0; padding: 0; list-style: none; }
-
-.astra-recent > p,
 .astra-thread-empty {
   margin: 0;
   padding-block: 10px;
@@ -447,14 +421,6 @@
   gap: 2px;
   border-radius: 8px;
 }
-
-.astra-recent .astra-thread-row {
-  min-height: 48px;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-}
-
-.astra-recent .astra-thread-row:last-child { border-bottom: 0; }
 
 .astra-thread-row:hover,
 .astra-thread-row:focus-within { background: var(--hover); }
@@ -497,12 +463,6 @@
 .astra-thread-actions > .astra-icon { min-width: 25px; width: 25px; height: 26px; padding: 0; }
 .astra-thread-row:hover .astra-thread-actions,
 .astra-thread-row:focus-within .astra-thread-actions { opacity: 1; }
-.astra-recent .astra-thread-actions {
-  position: absolute;
-  right: 2px;
-  background: var(--hover);
-}
-
 .astra-thread-rename { width: 100%; padding: 4px; }
 
 .astra-thread-rename input,
@@ -516,16 +476,12 @@
   font-size: 13px;
 }
 
-.astra-app[data-kova-layout="thread"][data-thread-library] .astra-chat,
-.astra-app[data-kova-layout="start"][data-thread-library] .astra-chat {
-  grid-template-columns: minmax(0, 1fr) var(--astra-thread-width);
-}
-
-.astra-app[data-kova-layout="start"][data-thread-library] .astra-chat > .chat-home { grid-template-columns: minmax(0, 1fr); }
-
 .astra-thread-library {
-  grid-column: 2;
-  grid-row: 1;
+  position: absolute;
+  z-index: 4;
+  inset: 0 0 0 auto;
+  width: min(380px, 100%);
+  box-shadow: var(--shadow-pop);
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -620,13 +576,6 @@
 .astra-focus-tools > button:hover,
 .astra-focus-tools > button[aria-expanded="true"] { color: var(--text); background: var(--hover); }
 
-.astra-app:is([data-kova-layout="focus"], [data-kova-layout="activity"]) .astra-thread-library {
-  position: absolute;
-  z-index: 4;
-  inset: 0 0 0 auto;
-  width: min(var(--astra-thread-width), 100%);
-}
-
 .astra-app[data-kova-layout="activity"] .astra-chat { grid-template-columns: 56px minmax(0, 1fr); }
 .astra-app[data-kova-layout="activity"] .astra-chat > .chat-home { grid-column: 2; }
 .astra-activity-rail {
@@ -706,17 +655,6 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 34px;
   }
-  .astra-app[data-kova-layout="thread"][data-thread-library] .astra-chat,
-  .astra-app[data-kova-layout="start"][data-thread-library] .astra-chat {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .astra-app[data-thread-library] .astra-thread-library {
-    position: absolute;
-    z-index: 4;
-    inset: 0 0 0 auto;
-    width: min(360px, 100%);
-    box-shadow: var(--shadow-pop);
-  }
   .astra-app[data-workbench] .astra-chat {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -764,7 +702,6 @@
 
 @media (any-hover: none) {
   .astra-thread-actions { opacity: 1; }
-  .astra-recent .astra-thread-actions { position: static; background: transparent; }
 }
 
 /* Dock history only while open. */
@@ -856,3 +793,60 @@
   .astra-app[data-code-pane][data-kova-layout="activity"] .astra-chat > .chat-home { grid-row: 2; }
   .astra-app[data-code-pane][data-kova-layout="activity"] .kova-file-pane { top: 44px; }
 }
+
+.kova-file-pane header {
+  position: relative;
+  gap: 5px;
+  padding: 8px;
+}
+.kova-file-action {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 32px;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+}
+.kova-file-action:hover, .kova-file-history-list button:hover {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+}
+.kova-file-action:focus-visible, .kova-file-history-list button:focus-visible {
+  outline: 2px solid var(--text);
+  outline-offset: -2px;
+}
+.kova-file-pane header[data-full-path]:has(h2:focus)::after {
+  content: attr(data-full-path);
+  position: absolute;
+  z-index: 2;
+  top: 100%;
+  left: 8px;
+  max-width: calc(100% - 16px);
+  padding: 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font: 12px/1.4 var(--font-mono);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.kova-file-history-list h3 {
+  margin: 12px 0 3px;
+  font: 600 13px/1.4 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.kova-file-history-list time {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.prompt-rail-track button[aria-current]::after {
+  width: 18px;
+  opacity: 1;
+}
+.prompt-rail-preview { font-size: 12px; }

@@ -51,8 +51,10 @@ test('HomeComposer passes pasted image data to PromptBar for thumbnail rendering
 test('KovaWorkRun renders attached image thumbnails inside sent user message bubbles', () => {
   // MessageTurn carries pasted images
   assert.match(kovaWorkRun, /images\?: Array<\{ mediaType: string; dataBase64: string \}>;/);
-  // engine turns capture pendingImages at creation time
-  assert.match(kovaWorkRun, /startedAt: Date\.now\(\), images: pendingImages \}\]/);
+  // Each engine turn captures its own images, including queued prompts.
+  assert.match(kovaWorkRun, /const followUp = \{ prompt, effort: engineEffort, images: pendingImages \}/);
+  assert.match(kovaWorkRun, /sendInteractivePrompt\(next\.prompt, next\)/);
+  assert.match(kovaWorkRun, /startedAt: Date\.now\(\), images \}\]/);
   // bubble renders thumbnails as data URLs
   assert.match(kovaWorkRun, /src=\{`data:\$\{img\.mediaType\};base64,\$\{img\.dataBase64\}`\}/);
   assert.match(kovaWorkRun, /className="kova-msg-thumb"/);

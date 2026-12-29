@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
+import { ArrowLeft01Icon, Copy01Icon, Download01Icon, Tick02Icon } from '@hugeicons/core-free-icons';
+import { HugeiconsIcon } from '@hugeicons/react';
 import {
   buildKitDownloadFilename,
   formatJsonKit,
@@ -131,36 +133,36 @@ export default function KitsPane({
 }) {
   const available = isTauri();
   const [viewMode, setViewMode] = useState<'preview' | 'code' | 'diff'>('preview');
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle');
+  const copyTimer = useRef<number>();
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const baselinesRef = useRef<Record<string, string>>({});
 
   const active = activeKitId ? kits.find(k => k.id === activeKitId) ?? null : null;
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+  useEffect(() => {
+    window.clearTimeout(copyTimer.current);
+    setCopyState('idle');
+  }, [activeKitId]);
   useEffect(() => {
     if (active && !(active.id in baselinesRef.current)) {
       baselinesRef.current[active.id] = active.content;
     }
   }, [active]);
-  useEffect(() => {
-    if (!active) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onSelectKit(null);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [active, onSelectKit]);
   const diffLines = active && viewMode === 'diff'
     ? computeLineDiff(baselinesRef.current[active.id] ?? active.content, active.content)
     : [];
   const diffChanges = diffLines.filter(l => l.kind !== 'same').length;
 
-  function copyContent(text: string) {
-    void navigator.clipboard?.writeText(text);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
+  async function copyContent(text: string) {
+    window.clearTimeout(copyTimer.current);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopyState('copied');
+    } catch {
+      setCopyState('error');
+    }
+    copyTimer.current = window.setTimeout(() => setCopyState('idle'), 2000);
   }
 
   if (!active) {
@@ -239,7 +241,13 @@ export default function KitsPane({
   const lines = active.content.split('\n').length;
 
   return (
-    <div className="kits-pane" aria-label={`Kit: ${active.title}`}>
+    <div className="kits-pane" aria-label={`Kit: ${active.title}`} onKeyDown={event => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onSelectKit(null);
+      }
+    }}>
       <div className="kits-bar">
         <div className="kits-bar-left">
           <button
@@ -249,7 +257,7 @@ export default function KitsPane({
             title="All Kits"
             onClick={() => onSelectKit(null)}
           >
-            ‹
+            <HugeiconsIcon icon={ArrowLeft01Icon} size={16} strokeWidth={1.7} aria-hidden="true" />
           </button>
           <div className="kits-title-wrap">
             <span className="kits-title" title={active.title}>{active.title}</span>
@@ -268,14 +276,15 @@ export default function KitsPane({
               Diff
             </button>
           </div>
-          <button type="button" className="kwb-btn" onClick={() => copyContent(active.content)}>
-            {copied ? 'Copied' : 'Copy'}
+          <button type="button" className="kwb-icon-btn" aria-label="Copy Kit" title="Copy Kit" onClick={() => void copyContent(active.content)}>
+            <HugeiconsIcon icon={copyState === 'copied' ? Tick02Icon : Copy01Icon} size={16} strokeWidth={1.7} aria-hidden="true" />
           </button>
-          <button type="button" className="kwb-btn" onClick={() => downloadKit(active)}>
-            Save
+          <button type="button" className="kwb-icon-btn" aria-label="Download Kit" title="Download Kit" onClick={() => downloadKit(active)}>
+            <HugeiconsIcon icon={Download01Icon} size={16} strokeWidth={1.7} aria-hidden="true" />
           </button>
         </div>
       </div>
+      {copyState !== 'idle' && <p className="kits-copy-status" role="status">{copyState === 'copied' ? 'Copied to clipboard.' : 'Copy failed. Try again.'}</p>}
       <BlurFade key={active.id} className="kits-body" duration={0.18} offset={4} blur="1.5px">
         {viewMode === 'code' ? (
           <textarea

@@ -28,7 +28,7 @@
 .p2-activity-popover:focus { outline: none; }
 .p2-activity-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
 .p2-activity-actions { display: flex; gap: 6px; }
-.p2-activity-actions button { border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 6px; padding: 3px 8px; font-size: 11px; cursor: pointer; }
+.p2-activity-actions :is(button, a) { border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 6px; padding: 3px 8px; font-size: 11px; cursor: pointer; }
 .p2-activity-actions button:disabled { opacity: 0.45; cursor: not-allowed; }
 .p2-activity-empty { font-size: 12px; color: var(--muted); padding: 18px 8px; text-align: center; margin: 0; }
 .p2-activity-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
@@ -52,3 +52,13 @@
 .p2-timeline { list-style: none; padding: 0; margin: 10px 0 0; display: grid; gap: 8px; }
 .p2-timeline li { border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: var(--bg); }
 .p2-safety-grid { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; letter-spacing: 0.04em; overflow-wrap: anywhere; }
+
+.p2-release-notice {
+  display: grid;
+  gap: 8px;
+  padding: 10px;
+  margin: 8px 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.p2-release-notice a { text-decoration: none; }

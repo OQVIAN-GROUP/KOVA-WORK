@@ -960,7 +960,7 @@ export function SchedulesPanel(_props: SettingsPanelProps) {
                             disabled={busy}
                             onClick={() => void handleToggle(mission)}
                           >
-                            {mission.paused ? 'Resume' : 'Pause'}
+                            {mission.paused ? 'Resume schedule' : 'Pause schedule'}
                           </button>
                           <button
                             ref={(el) => {

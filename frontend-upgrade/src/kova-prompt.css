@@ -172,8 +172,7 @@
 }
 
 .app[data-kova-layout='focus'] .chat-home-inner > .kova-prompt .kova-composer-meta {
-  justify-content: flex-end;
-  padding: 0 4px 5px;
+  padding: 7px 4px 0;
 }
 
 .app[data-kova-layout='focus'] .chat-home-inner > .kova-prompt .kova-meta-chip--folder {
@@ -1023,10 +1022,14 @@
   background: var(--hover);
 }
 
-/* Unique KOVA thinking indicator — monochrome architectural beacon */
-@keyframes kova-beacon-step {
-  0%, 100% { opacity: 0.25; transform: scaleY(0.55); }
-  50% { opacity: 1; transform: scaleY(1); }
+@keyframes kova-thinking-sweep {
+  0% { clip-path: polygon(-90% 0, -60% 0, -15% 100%, -45% 100%); }
+  75%, 100% { clip-path: polygon(110% 0, 140% 0, 185% 100%, 155% 100%); }
+}
+
+@keyframes kova-thinking-icon-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 @keyframes kova-verb-fade {
@@ -1053,25 +1056,31 @@
   font-size: 12.5px;
 }
 
-.kova-beacon {
+.kova-thinking-icon {
+  position: relative;
   display: inline-flex;
-  align-items: center;
-  gap: 2.5px;
-  height: 13px;
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  color: var(--text);
+  animation: kova-thinking-icon-fade 220ms ease-out;
 }
 
-.kova-beacon-seg {
-  display: block;
-  width: 2.5px;
-  height: 12px;
-  border-radius: 1px;
-  background: var(--text);
-  transform-origin: center;
-  animation: kova-beacon-step 1.05s ease-in-out infinite;
+.kova-thinking-highlight {
+  position: absolute;
+  inset: 0;
+  display: none;
+  pointer-events: none;
+  color: color-mix(in srgb, #7397ce 75%, var(--text));
 }
 
-.kova-beacon-b { animation-delay: 0.16s; }
-.kova-beacon-c { animation-delay: 0.32s; }
+@supports (clip-path: polygon(0 0, 100% 0, 100% 100%)) {
+  .kova-thinking-highlight {
+    display: inline-flex;
+    clip-path: polygon(-90% 0, -60% 0, -15% 100%, -45% 100%);
+    animation: kova-thinking-sweep 1.5s linear infinite;
+  }
+}
 
 .kova-thinking-verb {
   font-weight: 500;
@@ -1109,13 +1118,25 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .kova-beacon-seg,
+  .kova-thinking-icon,
+  .kova-thinking-highlight,
   .kova-thinking-verb {
     animation: none;
   }
   .kova-ai-body {
     transition: none;
   }
+}
+
+[data-reduced-motion="true"] .kova-thinking-icon,
+[data-reduced-motion="true"] .kova-thinking-highlight,
+[data-reduced-motion="true"] .kova-thinking-verb {
+  animation: none;
+}
+
+@media (forced-colors: active) {
+  .kova-thinking-icon { color: CanvasText; }
+  .kova-thinking-highlight { display: none; }
 }
 
 /* Tiny Claude-style Copy / Fork / Revert icon row */
@@ -1239,30 +1260,6 @@
 .composer-mode-notice strong {
   color: var(--text);
   font-weight: 600;
-}
-
-/* Update banner — flat matte Bento card */
-.kova-update-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  margin: 0 0 8px;
-  padding: 8px 14px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--surface);
-  color: var(--text);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.kova-update-banner__actions {
-  display: inline-flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
 }
 
 /* Issue #260 — direct HTTPS API completion stream panel */
@@ -1521,7 +1518,6 @@
 
 .kova-trust-btn:focus-visible,
 .kova-trust-btn-primary:focus-visible,
-.kova-update-banner .kova-run-link:focus-visible,
 .kova-context-meter .kova-run-link:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
@@ -1963,3 +1959,29 @@
   color: var(--muted);
   font-size: 12px;
 }
+
+.kova-prompt-queue {
+  max-height: min(22dvh, 160px);
+  overflow: auto;
+  margin: 0 0 6px;
+  padding: 4px 10px;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 12px;
+}
+
+.kova-prompt-queue > li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 32px;
+}
+
+.kova-prompt-queue > li + li { border-top: 1px solid var(--line); }
+.kova-prompt-queue-label { color: var(--muted); }
+.kova-prompt-queue-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kova-context-meter .kova-run-link { margin-inline-start: 8px; }
+.kova-approval-copy { min-width: 0; overflow-wrap: anywhere; }

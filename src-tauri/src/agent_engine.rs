@@ -10499,6 +10499,7 @@ pub(crate) fn start_engine_run_inner(
     capabilities: Option<EngineCapabilities>,
     effort: Option<String>,
     images: Option<Vec<ImageAttachment>>,
+    effort_guidance: Option<String>,
 ) -> Result<EngineRunHandle, String> {
     let effort = match effort.map(|e| e.to_ascii_lowercase()) {
         Some(e) if !e.is_empty() && e != "auto" => Some(e),
@@ -10630,6 +10631,17 @@ pub(crate) fn start_engine_run_inner(
             "For ordinary conversation or simple questions, answer directly and naturally without making a plan. For coding or multi-step tasks, perform the entire task end-to-end without stopping mid-way or asking whether to continue unless genuinely blocked.".to_string(),
         ]
     };
+    if let Some(guidance) = effort_guidance {
+        let guidance: String = guidance
+            .trim()
+            .chars()
+            .filter(|&c| c != '\0')
+            .take(512)
+            .collect();
+        if !guidance.is_empty() {
+            system_parts.push(guidance);
+        }
+    }
     let prompt = expand_custom_slash_command(&trusted_repo, &prompt).unwrap_or(prompt);
     if let Some(at_ctx) = extract_at_file_context(&trusted_repo, &prompt) {
         system_parts.push(at_ctx);
@@ -11460,6 +11472,7 @@ pub async fn engine_run_start(
     capabilities: Option<EngineCapabilities>,
     effort: Option<String>,
     images: Option<Vec<ImageAttachment>>,
+    effort_guidance: Option<String>,
 ) -> Result<EngineRunHandle, String> {
     use tauri::Manager;
     crate::util::run_blocking(move || {
@@ -11486,6 +11499,7 @@ pub async fn engine_run_start(
             capabilities,
             effort,
             images,
+            effort_guidance,
         )
     })
     .await
@@ -12156,6 +12170,7 @@ pub async fn engine_subagent_worktree_start(
         Some("full".into()),
         None,
         effort,
+        None,
         None,
     )
     .await?;

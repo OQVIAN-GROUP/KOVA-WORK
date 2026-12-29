@@ -208,3 +208,32 @@ export function modelEfforts(key: string): string[] {
   }
   return [];
 }
+
+export const KOVA_EFFORT_LEVELS = ['Low', 'Medium', 'High', 'Extra High', 'Max', 'Ultra'];
+
+const EFFORT_GUIDANCE: Record<string, string> = {
+  low: 'Answer directly with minimal deliberation. Check essential facts and keep the response concise.',
+  medium: 'Use balanced deliberation. Check the main assumptions and verify the result when practical.',
+  high: 'Reason carefully, consider alternatives, and verify important conclusions.',
+  'extra high': 'Examine edge cases and alternative approaches thoroughly. Verify the result with relevant checks.',
+  max: 'Use thorough reasoning and systematic verification. Investigate uncertainties and test important edge cases.',
+  ultra: 'Use the most thorough reasoning appropriate to the task. Independently check assumptions, alternatives, and results.',
+};
+
+/** Prompt guidance is advisory and does not change provider reasoning settings. */
+export function effortGuidance(effort?: string): string {
+  const level = effort?.trim().toLowerCase() ?? '';
+  return Object.hasOwn(EFFORT_GUIDANCE, level) ? `KOVA effort guidance (${level}): ${EFFORT_GUIDANCE[level]}` : '';
+}
+
+export function resolveModelEffort(key: string, effort?: string): { nativeEffort: string | null; guidance: string } {
+  const native = modelEfforts(key).find(level => level.toLowerCase() === effort?.trim().toLowerCase());
+  if (native) return { nativeEffort: native === 'Auto' ? null : native.toLowerCase(), guidance: '' };
+  return { nativeEffort: null, guidance: effortGuidance(effort) };
+}
+
+/** Add guidance only to the transmitted prompt, leaving the user's text intact. */
+export function withEffortGuidance(prompt: string, effort?: string): string {
+  const guidance = effortGuidance(effort);
+  return guidance ? `${guidance}\n\n${prompt}` : prompt;
+}

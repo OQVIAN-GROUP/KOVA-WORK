@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import HomeComposer from './HomeComposer';
+import { IconTile } from './screens/work-icons';
 
 type Point = { x: number; y: number };
 const size = 48;
@@ -66,9 +67,11 @@ export default function FloatingAgent({ draft, setDraft, onNavigate, onHideBot, 
       onPointerUp={event => { suppressClick.current = !!drag.current?.moved; drag.current = null; }}
       onPointerCancel={() => { drag.current = null; suppressClick.current = false; }}
       onClick={() => { if (suppressClick.current) { suppressClick.current = false; return; } setOpen(value => !value); }}>
+      <IconTile variant="solid" size="lg">
       <svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <rect x="3" y="7" width="18" height="14" rx="4"/><path d="M12 7V4m-2-1h4M1 12v4m22-4v4M8 16h8"/><path d="M8 12h.01M16 12h.01" strokeWidth="3"/>
       </svg>
+      </IconTile>
     </button>
   </div>;
 }

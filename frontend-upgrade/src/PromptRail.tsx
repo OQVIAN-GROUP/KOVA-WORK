@@ -26,7 +26,12 @@ export default function PromptRail({ turns, current, onJump }: {
     setPreview({ index, y: button.offsetTop + button.offsetHeight / 2 - (track.current?.scrollTop ?? 0) });
   }
 
-  return <nav className="prompt-rail" aria-label="Conversation prompts" onMouseLeave={() => { dragging.current = false; setPreview(null); }}>
+  return <nav className="prompt-rail" aria-label="Conversation prompts" onMouseLeave={() => {
+    dragging.current = false;
+    const button = track.current?.querySelector<HTMLButtonElement>('button:focus-visible');
+    if (button) show(button, Number(button.dataset.index));
+    else setPreview(null);
+  }}>
     <div className="prompt-rail-track" ref={track} onScroll={event => {
       const list = event.currentTarget;
       const button = list.querySelector<HTMLButtonElement>('button:focus-visible') ?? list.querySelector<HTMLButtonElement>('button:hover');
@@ -48,7 +53,7 @@ export default function PromptRail({ turns, current, onJump }: {
           onBlur={() => setPreview(null)}
           onClick={() => { onJump(item.id); setPreview(null); }}
           onKeyDown={event => {
-            if (event.key === 'Escape') { setPreview(null); return; }
+            if (event.key === 'Escape') { event.stopPropagation(); setPreview(null); return; }
             const next = event.key === 'ArrowUp' ? index - 1 : event.key === 'ArrowDown' ? index + 1
               : event.key === 'Home' ? 0 : event.key === 'End' ? turns.length - 1 : null;
             if (next === null) return;
@@ -63,7 +68,7 @@ export default function PromptRail({ turns, current, onJump }: {
       <div className="prompt-rail-preview" id="prompt-rail-preview" role="tooltip"
         style={{ top: `clamp(55px, ${preview.y}px, 100% - 55px)` }}>
         <span>{stripContextHints(turn.prompt)}</span>
-        {time ? <time dateTime={time.dateTime}>{time.label}</time> : 'Timestamp unavailable'}
+        {time && <time dateTime={time.dateTime}>{time.label}</time>}
       </div>
     )}
   </nav>;

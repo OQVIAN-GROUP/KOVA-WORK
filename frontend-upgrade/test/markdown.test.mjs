@@ -116,8 +116,14 @@ test('suggestFollowUps and computeLineDiff return crisp deterministic output', (
 });
 
 test('KOVA thinking verbs are distinct, non-empty, and rotate cleanly', () => {
-  assert.ok(KOVA_THINKING_VERBS.length >= 8);
-  assert.equal(new Set(KOVA_THINKING_VERBS).size, KOVA_THINKING_VERBS.length);
+  assert.deepEqual(KOVA_THINKING_VERBS, [
+    'Charting', 'Scoping', 'Mapping', 'Threading', 'Drafting', 'Calibrating',
+    'Weighing', 'Assembling', 'Aligning', 'Refining', 'Resolving', 'Checking',
+  ]);
+  for (let tick = 0; tick < KOVA_THINKING_VERBS.length; tick++) {
+    assert.equal(pickThinkingVerb(tick), KOVA_THINKING_VERBS[tick]);
+    assert.equal(pickThinkingVerb(tick + KOVA_THINKING_VERBS.length), KOVA_THINKING_VERBS[tick]);
+  }
 });
 
 test('parseMarkdownBlocks keeps loose ordered lists in a single ol block', () => {
@@ -126,12 +132,6 @@ test('parseMarkdownBlocks keeps loose ordered lists in a single ol block', () =>
   assert.equal(blocks.length, 1);
   assert.equal(blocks[0].kind, 'ol');
   assert.deepEqual(blocks[0].items, ['First item', 'Second item', 'Third item']);
-  for (const verb of KOVA_THINKING_VERBS) {
-    assert.ok(verb.length >= 4);
-    assert.ok(!/gobbl|boogi|combobulat/i.test(verb));
-  }
-  assert.equal(pickThinkingVerb(0), KOVA_THINKING_VERBS[0]);
-  assert.equal(pickThinkingVerb(KOVA_THINKING_VERBS.length), KOVA_THINKING_VERBS[0]);
 });
 
 test('public plans are separated from streaming and completed answers', () => {
