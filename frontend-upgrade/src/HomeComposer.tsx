@@ -27,8 +27,7 @@ import { fetchLocalDiscoveredModels, localProviderLabel } from './providersLocal
 import { PROVIDERS_CHANGED_EVENT } from './connectProviderLogic';
 import { DEFAULT_LAST_MODEL, UNCONFIGURED_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
 import { TRUSTED_REPOS_CHANGED_EVENT, findMatchingFolder, loadLastFolder, pickAndTrustFolder } from './pickFolder';
-import { getRepoOverview, getWorktreeHealth, type RepoOverviewSummary, type WorktreeHealth } from './engineRuntimeIpc';
-import { parseRepoOverview, repoOverviewChips } from './enginePanelLogic';
+import { getWorktreeHealth, type WorktreeHealth } from './engineRuntimeIpc';
 import { formatBranchPill, parseWorktreeHealth } from './branchPill';
 import type { CapabilitiesState } from './capabilities';
 import type { WorkbenchTab } from './workbenchLogic';
@@ -275,7 +274,6 @@ export default function HomeComposer({
   onNewSession,
   onClearSession,
   onCompactSession,
-  compacting = false,
   onExportSession,
   onPinSession,
   onUndoSession,
@@ -310,8 +308,7 @@ export default function HomeComposer({
   onOpenWorkbench?: (tab: WorkbenchTab) => void;
   onNewSession?: () => void;
   onClearSession?: () => void;
-  onCompactSession?: (focus?: string) => void;
-  compacting?: boolean;
+  onCompactSession?: () => void;
   onExportSession?: () => void;
   onPinSession?: () => void;
   onUndoSession?: () => void;
@@ -372,8 +369,6 @@ export default function HomeComposer({
   const [permOpen, setPermOpen] = useState(false);
   const [activeFolder, setActiveFolder] = useState('');
   const [folderTrusted, setFolderTrusted] = useState(true);
-  const [repoOverview, setRepoOverview] = useState<RepoOverviewSummary | null>(null);
-  const [repoOverviewError, setRepoOverviewError] = useState('');
   const [worktreeHealth, setWorktreeHealth] = useState<WorktreeHealth | null>(null);
   const [pickingFolder, setPickingFolder] = useState(false);
   const permRef = useRef<HTMLDivElement>(null);
@@ -604,34 +599,6 @@ export default function HomeComposer({
     };
   }, [available, activeFolder]);
 
-  useEffect(() => {
-    const clean = activeFolder.trim();
-    if (!available || !clean || !folderTrusted) {
-      setRepoOverview(null);
-      setRepoOverviewError('');
-      return;
-    }
-    let alive = true;
-    setRepoOverviewError('');
-    void getRepoOverview(clean)
-      .then(raw => {
-        if (!alive) return;
-        try {
-          setRepoOverview(parseRepoOverview(raw));
-        } catch (reason) {
-          setRepoOverview(null);
-          setRepoOverviewError(errorMessage(reason));
-        }
-      })
-      .catch(reason => {
-        if (!alive) return;
-        setRepoOverview(null);
-        setRepoOverviewError(errorMessage(reason));
-      });
-    return () => { alive = false; };
-  }, [available, activeFolder, folderTrusted]);
-
-  const overviewChips = useMemo(() => repoOverviewChips(repoOverview), [repoOverview]);
   const branchPill = useMemo(() => formatBranchPill(worktreeHealth), [worktreeHealth]);
 
   useEffect(() => {
@@ -936,7 +903,7 @@ export default function HomeComposer({
       return;
     }
     try {
-      if (selected.size > 256 * 1024) throw new Error('Choose a text file smaller than 256 KB.');
+      if (selected.size > RELAY_MAX_BODY) throw new Error('Choose a text file smaller than 8 KB.');
       const text = await selected.text();
       if (text.includes('\0')) throw new Error('Only text files can be added.');
       contents.current.set(selected.name, text);
@@ -985,7 +952,7 @@ export default function HomeComposer({
     } else if (target.id === 'clear') {
       onClearSession?.();
     } else if (target.id === 'compact') {
-      onCompactSession?.(arg || undefined);
+      onCompactSession?.();
     } else if (target.id === 'export') {
       onExportSession?.();
     } else if (target.id === 'pin') {
@@ -1032,7 +999,7 @@ export default function HomeComposer({
         text = expandSlashPrompt(parsedSlash.cmd, parsedSlash.rest) ?? text;
       } else if (!attachments.length) {
         executeSlashCommand(parsedSlash.cmd, parsedSlash.rest);
-        if (parsedSlash.cmd === '/connect' || parsedSlash.cmd === '/compact' || !parsedSlash.rest) {
+        if (parsedSlash.cmd === '/connect' || !parsedSlash.rest) {
           setDraft('');
           return true;
         }
@@ -1155,18 +1122,17 @@ export default function HomeComposer({
         {branchControl}
       </div>
       {sessionUsage && (() => {
-        const modelMax = modelContextWindow(selectedModelKey);
+        const modelMax = sessionUsage.max || modelContextWindow(selectedModelKey);
         const meter = formatContextMeter(sessionUsage.used, modelMax);
         return (
           <span
             className={`kova-context-meter${meter.warn ? ' kova-context-meter--warn' : ''}`}
-            title="Session context usage"
+            title="Estimated context usage for the last model request"
           >
             <span>{meter.label}</span>
           </span>
         );
       })()}
-      {!compactContext && <span className="kova-meta-hint">↵ send · ⇧↵ newline</span>}
     </div>
   );
 
@@ -1190,11 +1156,7 @@ export default function HomeComposer({
         </div>
       )}
       {notice && <p className="composer-notice" role="status">{notice}</p>}
-      {modelsStatus && !running && <p className="composer-notice" role="status">{modelsStatus}</p>}
       {starting && <p className="composer-notice" role="status">Starting direct completion…</p>}
-      {available && routeLoadError && !running && (
-        <p className="composer-notice" role="status">Direct completion routes unavailable ({routeLoadError}).</p>
-      )}
     </>
   );
 
@@ -1204,7 +1166,7 @@ export default function HomeComposer({
     {folderAbove && folderControl}
     {compactContext && <>{composerStatus}{composerMeta}</>}
     <PromptBar value={draft} onChange={setDraft} placeholder={placeholder}
-      sources={sources} commands={visibleCommands} models={promptModels} defaultModel={defaultModelKey ?? savedModel?.modelKey ?? DEFAULT_LAST_MODEL.modelKey}
+      sources={sources} commands={visibleCommands} models={promptModels} modelStatus={[modelsStatus, available && routeLoadError ? `Direct completion routes unavailable (${routeLoadError}).` : ''].filter(Boolean).join(' ')} defaultModel={defaultModelKey ?? savedModel?.modelKey ?? DEFAULT_LAST_MODEL.modelKey}
       busy={running || cancelling || externalBusy}
       onSend={(text, detail) => send(text, detail.attachments, detail.model, detail.effort)}
       onQueue={externalBusy ? (text, detail) => send(text, detail.attachments, detail.model, detail.effort) : undefined}
@@ -1220,7 +1182,7 @@ export default function HomeComposer({
       onAttach={attach}
       onPasteFile={readImageFile}
       getImage={name => imagesRef.current.get(name)}
-      onEditImage={(name, image) => { imagesRef.current.set(name, image); setImagesRevision(r => r + 1); }}
+      onEditImage={(name, image) => { imagesRef.current.set(name, image); }}
       onDetach={name => { contents.current.delete(name); imagesRef.current.delete(name); }}
       images={Object.fromEntries(imagesRef.current)}
       onDictate={!capabilities || capabilities.voiceInput ? dictate : undefined} onStopDictate={() => speech.current?.stop()}
@@ -1275,33 +1237,6 @@ export default function HomeComposer({
       sparkColor="var(--accent)" sparkBoost={0} width={640} radius={18} maxRows={8}
       morphDuration={180} squash={0.04} tilt={0} pressScale={0.96} />
     {!compactContext && composerMeta}
-    {!compactContext && available && folderTrusted && activeFolder && (overviewChips.length > 0 || repoOverviewError) && (
-      <div className="kova-repo-overview" aria-label="Repository overview">
-        {overviewChips.slice(0, 10).map(chip => (
-          <span
-            key={`${chip.kind}:${chip.label}`}
-            className="kova-repo-chip"
-            data-kind={chip.kind}
-            title={chip.title}
-          >
-            {chip.label}
-          </span>
-        ))}
-        {overviewChips.length > 10 && (
-          <details className="kova-repo-chip--more">
-            <summary>+{overviewChips.length - 10} more</summary>
-            {overviewChips.slice(10).map(chip => (
-              <span key={`${chip.kind}:${chip.label}`} className="kova-repo-chip" data-kind={chip.kind} title={chip.title}>{chip.label}</span>
-            ))}
-          </details>
-        )}
-        {repoOverviewError && overviewChips.length === 0 && (
-          <span className="kova-repo-chip kova-repo-chip--error" role="status">
-            Repo overview unavailable
-          </span>
-        )}
-      </div>
-    )}
     {!compactContext && composerStatus}
     {run && (
       <section className="composer-run" aria-label="Direct completion response" aria-live="polite">

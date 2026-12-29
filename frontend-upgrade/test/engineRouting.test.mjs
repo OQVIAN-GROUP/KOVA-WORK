@@ -43,6 +43,9 @@ test('engineSnapshotKey detects text growth, tool changes, approvals, and done t
     k1,
     engineSnapshotKey({ ...base, usage: { totalTokens: 10, cacheCreationTokens: 3 } }),
   );
+  const beforeCompact = { ...base, contextTokens: 128_000, contextWindowTokens: 128_000 };
+  assert.notEqual(engineSnapshotKey(beforeCompact), engineSnapshotKey({ ...beforeCompact, contextCompacting: true }));
+  assert.notEqual(engineSnapshotKey(beforeCompact), engineSnapshotKey({ ...beforeCompact, contextTokens: 64_000, contextCompactions: 1 }));
   assert.notEqual(k1, engineSnapshotKey({ ...base, durationMs: 1200 }));
   assert.notEqual(k1, engineSnapshotKey({ ...base, tokensPerSec: 48.2 }));
 });
