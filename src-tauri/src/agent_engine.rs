@@ -54,7 +54,8 @@ static ENGINE_RUN_SEQ: AtomicU64 = AtomicU64::new(1);
 static TEMP_PROFILE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const HARD_MAX_TURNS: usize = 10_000;
-const MAX_TOOL_OUTPUT_BYTES: usize = 512 * 1024;
+const MAX_TOOL_OUTPUT_BYTES: usize = 48 * 1024;
+const MAX_INLINE_CMD_OUTPUT_BYTES: usize = 30 * 1024;
 const MAX_WRITE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SEARCH_MATCHES: usize = 2000;
 const MAX_STORED_ENGINE_RUNS: usize = 64;
@@ -5641,8 +5642,8 @@ pub(crate) fn execute_tool_with_runtime(
                     return Ok("[exit=0] (no output)".into());
                 }
             }
-            let mut capped = cap_head_tail_utf8(&combined, MAX_TOOL_OUTPUT_BYTES);
-            if combined.len() > MAX_TOOL_OUTPUT_BYTES {
+            let mut capped = cap_head_tail_utf8(&combined, MAX_INLINE_CMD_OUTPUT_BYTES);
+            if combined.len() > MAX_INLINE_CMD_OUTPUT_BYTES {
                 if let Some(dir) = kova_tool_outputs_dir() {
                     if let Some(saved_path) = persist_overflow_tool_output_in(&dir, &combined) {
                         capped.push_str(&format!(
