@@ -1671,49 +1671,6 @@
 .kova-activity-item summary b { font-weight: 400; }
 .kova-thinking-activity { margin-top: 6px; color: var(--muted); font-size: 13px; }
 
-.kova-repo-overview {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 6px 6px 0;
-}
-
-.kova-repo-chip {
-  display: inline-flex;
-  align-items: center;
-  max-width: 240px;
-  padding: 2px 8px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--soft, var(--surface));
-  color: var(--muted);
-  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 10.5px;
-  line-height: 1.5;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.kova-repo-chip[data-kind="stack"] {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-  color: var(--accent);
-}
-
-.kova-repo-chip[data-kind="script"] {
-  color: var(--text);
-}
-
-.kova-repo-chip--more {
-  color: var(--muted);
-}
-
-.kova-repo-chip--error {
-  border-color: color-mix(in srgb, var(--warn, #d97706) 45%, var(--line));
-  color: var(--warn, #d97706);
-}
-
 /* Astra transcript and permission surfaces */
 .kova-run-clock { display: none; }
 .kova-run-error > p { margin: 0 0 5px; overflow-wrap: anywhere; }
@@ -2006,3 +1963,9 @@
 
 :root[data-chat-spacing="relaxed"] .app .kova-run :is(.kova-md, .kova-msg-bubble),
 .sp-reading-sample[data-chat-spacing="relaxed"] p { line-height: 1.9; }
+
+.kova-compact-status {
+  margin-block: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}

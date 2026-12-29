@@ -111,6 +111,7 @@ export default function KovaStatusPanel({
   tasks,
   workbenchOpen,
   workbenchWidth,
+  historyOpen,
   onToggleWorkbench,
   onOpenSettings,
   onOpenExtensions,
@@ -131,6 +132,7 @@ export default function KovaStatusPanel({
   tasks: ReportTask[] | null;
   workbenchOpen: boolean;
   workbenchWidth: WorkbenchWidthMode;
+  historyOpen: boolean;
   onToggleWorkbench: () => void;
   onOpenSettings: () => void;
   onOpenExtensions?: () => void;
@@ -276,8 +278,8 @@ export default function KovaStatusPanel({
     [runMode, modelName, engineModel, cliProviderId, engineProvider],
   );
   const contextUsage = useMemo(
-    () => resolveContextUsage({ usedTokens: sessionUsage?.used ?? 0, maxTokens: modelCtx, draftBytes }),
-    [sessionUsage?.used, modelCtx, draftBytes],
+    () => resolveContextUsage({ usedTokens: sessionUsage?.used ?? 0, maxTokens: sessionUsage?.max || modelCtx, draftBytes }),
+    [sessionUsage?.used, sessionUsage?.max, modelCtx, draftBytes],
   );
   const { used: contextUsed, max: contextMax, pct: contextPct, tone: contextTone, ringPct: contextRingPct } = contextUsage;
 
@@ -331,12 +333,13 @@ export default function KovaStatusPanel({
       <button
         type="button"
         className="kova-tool-icon"
-        aria-label={workbenchOpen ? 'Hide right workbench' : 'Open right workbench'}
-        title={workbenchOpen ? 'Hide right panel' : 'Open / widen right panel (Browser, Terminal, Computer)'}
-        aria-pressed={workbenchOpen}
+        aria-label={historyOpen ? 'Hide workbench code history' : 'Open workbench code history'}
+        title={historyOpen ? 'Hide workbench code history' : 'Open workbench code history'}
+        aria-controls="kova-code-history"
+        aria-expanded={historyOpen}
         onClick={onToggleWorkbench}
       >
-        <PanelRightIcon size={15} filled={workbenchOpen} />
+        <PanelRightIcon size={15} filled={historyOpen} />
       </button>
 
       {mcpOpen && (
@@ -890,8 +893,8 @@ export default function KovaStatusPanel({
               </button>
             )}
             <button type="button" className="ksp-toggle-side" onClick={onToggleWorkbench}>
-              <span>{workbenchOpen ? 'Hide right panel' : 'Open right panel'}</span>
-              <PanelRightIcon size={12} filled={workbenchOpen} />
+              <span>{historyOpen ? 'Hide workbench code history' : 'Open workbench code history'}</span>
+              <PanelRightIcon size={12} filled={historyOpen} />
             </button>
           </div>
         </div>

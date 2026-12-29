@@ -92,6 +92,7 @@ export interface PromptBarProps {
   sources?: PromptBarSource[];
   commands?: PromptBarCommand[];
   models?: PromptBarModel[];
+  modelStatus?: string;
   defaultModel?: string;
   efforts?: string[];
   defaultEffort?: string;
@@ -287,6 +288,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   sources = DEFAULT_SOURCES,
   commands = DEFAULT_COMMANDS,
   models = DEFAULT_MODELS,
+  modelStatus,
   defaultModel = '',
   efforts: fallbackEfforts = DEFAULT_EFFORTS,
   defaultEffort = '',
@@ -1077,6 +1079,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                   />
                 </label>
               </div>
+              {modelStatus && <p className="prompt-bar__model-status" role="status">{modelStatus}</p>}
               <div className="prompt-bar__model-columns">
                 {modelGroups.length > 0 && (
                   <div className="prompt-bar__providers" role="radiogroup" aria-label="Model providers">

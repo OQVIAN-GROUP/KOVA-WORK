@@ -43,6 +43,7 @@ import './screens/ops-studio.css';
 import HomeComposer, { type PastedImage } from './HomeComposer';
 import KovaStatusPanel from './KovaStatusPanel';
 import KovaWorkRun from './KovaWorkRun';
+import FileChangePane, { type FileChange, type FileHistoryItem } from './FileChangePane';
 import KovaWorkbench from './KovaWorkbench';
 import { WORKBENCH_LAUNCHER_ITEMS, workbenchAllowed, type WorkbenchView, type WorkbenchWidthMode } from './workbenchLogic';
 import FloatingAgent from './FloatingAgent';
@@ -154,11 +155,9 @@ function App() {
   const [homeRunPrompt,setHomeRunPrompt] = useState('');
   const [homeRunImages,setHomeRunImages] = useState<PastedImage[] | undefined>(undefined);
   const [homeRunBusy,setHomeRunBusy] = useState(false);
-  const [homeCompacting,setHomeCompacting] = useState(false);
   const [homeHasTurns,setHomeHasTurns] = useState(false);
   const [homeStopSignal,setHomeStopSignal] = useState(0);
   const [homeCompactSignal,setHomeCompactSignal] = useState(0);
-  const [homeCompactFocus,setHomeCompactFocus] = useState<string | undefined>(undefined);
   const [recentRelayTick,setRecentRelayTick] = useState(0);
   const [savedModel,setSavedModel] = useState<LastModelSelection>(() => loadLastModel() ?? UNCONFIGURED_MODEL);
   const [homeModel,setHomeModel] = useState(() => savedModel.label);
@@ -178,23 +177,13 @@ function App() {
       && !isOpenCodeFreeModel(savedModel.engineProviderId, savedModel.engineModel)) ? 'cli' : 'engine'
   ));
   const [homePermissionMode,setHomePermissionMode] = useState<'plan'|'manual'|'ask'|'accept_edits'|'bypass'>('bypass');
-  const [homeSessionUsage,setHomeSessionUsage] = useState({ used: 0, max: 250_000 });
+  const [homeSessionUsage,setHomeSessionUsage] = useState({ used: 0, max: 0 });
   const updateHomeSessionUsage = useCallback((used: number, max: number) => {
     setHomeSessionUsage(current => current.used === used && current.max === max ? current : { used, max });
   }, []);
   const clearHomeRunPrompt = useCallback(() => {
     setHomeRunPrompt('');
     setHomeRunImages(undefined);
-  }, []);
-  const handleRunOpenChanges = useCallback((filePath?: string) => {
-    setWorkbenchOpen(true);
-    setWorkbenchView('changes');
-    if (filePath) {
-      workbenchFocusTokenRef.current += 1;
-      setWorkbenchFocusFile({ path: filePath, token: workbenchFocusTokenRef.current });
-    } else {
-      setWorkbenchFocusFile(null);
-    }
   }, []);
   const handleRunOpenSettings = useCallback((target?: 'models' | 'vault' | 'repos') => {
     openSettingsSection(target ?? 'repos');
@@ -230,7 +219,43 @@ function App() {
       .catch(() => {});
     return () => { alive = false; };
   }, []);
+  const [fileHistory, setFileHistory] = useState<FileHistoryItem[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [selectedChange, setSelectedChange] = useState<string | null>(null);
+  const historyTrigger = useRef<HTMLElement | null>(null);
   const [workbenchOpen,setWorkbenchOpen] = useState(false);
+  const openHistory = useCallback(() => {
+    historyTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setSection('KOVA Agent');
+    setWorkbenchOpen(false);
+    setSelectedChange(null);
+    setHistoryOpen(true);
+  }, []);
+  const openFileChange = useCallback((change: FileChange) => {
+    historyTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setWorkbenchOpen(false);
+    setSelectedChange(fileHistory.find(item => item.path === change.path && item.diff === change.diff)?.id ?? null);
+    setHistoryOpen(true);
+  }, [fileHistory]);
+  const closeHistory = useCallback(() => {
+    setHistoryOpen(false);
+    setSelectedChange(null);
+    requestAnimationFrame(() => historyTrigger.current?.focus());
+  }, []);
+  const toggleHistory = useCallback(() => {
+    if (historyOpen) closeHistory();
+    else openHistory();
+  }, [historyOpen, closeHistory, openHistory]);
+  const handleRunOpenChanges = useCallback((filePath?: string) => {
+    setWorkbenchOpen(true);
+    setWorkbenchView('changes');
+    if (filePath) {
+      workbenchFocusTokenRef.current += 1;
+      setWorkbenchFocusFile({ path: filePath, token: workbenchFocusTokenRef.current });
+    } else {
+      setWorkbenchFocusFile(null);
+    }
+  }, []);
   const [workbenchView,setWorkbenchView] = useState<WorkbenchView>('launcher');
   const [workbenchFocusFile,setWorkbenchFocusFile] = useState<{ path: string; token: number } | null>(null);
   const workbenchFocusTokenRef = useRef(0);
@@ -265,6 +290,8 @@ function App() {
   const [threadSearchOpen,setThreadSearchOpen] = useState(false);
   const [threadFilter,setThreadFilter] = useState<'all' | 'chats' | 'rooms'>('all');
   const [activeSessionId,setActiveSessionId] = useState<string | null>(null);
+  useEffect(() => { setHistoryOpen(false); setSelectedChange(null); }, [activeSessionId, workspaceId]);
+  useEffect(() => { if (workbenchOpen) setHistoryOpen(false); }, [workbenchOpen]);
   const [activeEngineSessionId,setActiveEngineSessionId] = useState<string | null>(null);
   const [memoryOpen,setMemoryOpen] = useState(false);
   const [sessionResetTick,setSessionResetTick] = useState(0);
@@ -693,8 +720,8 @@ function App() {
     inChat, inSettings, hasThread: Boolean(activeSessionId || homeHasTurns),
     busy: homeRunBusy, focused: focusMode, workbench: workbenchOpen ? activeWorkbench : null,
   });
-  const dockThreadLibrary = (layout === 'thread' || layout === 'activity') && !compactShell;
-  const showThreadLibrary = inChat && !workbenchOpen &&
+  const dockThreadLibrary = layout === 'thread' && !compactShell;
+  const showThreadLibrary = inChat && !workbenchOpen && !historyOpen &&
     (layout === 'focus' ? focusThreadsOpen : dockThreadLibrary ? !sidebarHidden : threadPeekOpen);
   const activeThread = chatSessions.find(s => s.id === activeSessionId);
   const pinnedSet = new Set(pinnedIds);
@@ -897,7 +924,8 @@ function App() {
     tasks={previewTasks}
     workbenchOpen={workbenchOpen}
     workbenchWidth={workbenchWidth}
-    onToggleWorkbench={() => setWorkbenchOpen(prev => !prev)}
+    historyOpen={historyOpen}
+    onToggleWorkbench={toggleHistory}
     onOpenSettings={() => navigateSection('Workspace settings')}
     onOpenExtensions={() => openSettingsSection('extensions')}
     sessionId={activeEngineSessionId}
@@ -911,6 +939,7 @@ function App() {
     data-in-settings={inSettings}
     data-thread-library={showThreadLibrary || undefined}
     data-release-update={inChat && availableUpdate && !updateDismissed ? 'true' : undefined}
+    data-code-pane={inChat && historyOpen && !workbenchOpen ? 'true' : undefined}
     data-workbench={inChat && workbenchOpen ? workbenchWidth : undefined}
     style={inChat && workbenchOpen ? ({ '--kwb-w': `${workbenchPx}px` } as React.CSSProperties) : undefined}
   >
@@ -955,6 +984,10 @@ function App() {
         )}
       </nav>
       <div className="astra-header-actions">
+        {layout === 'focus' && (
+          <button type="button" className="astra-icon" aria-label="Code history" title="Code history"
+            aria-controls="kova-code-history" aria-expanded={historyOpen} onClick={toggleHistory}><PageIcon name="code" size={19} /></button>
+        )}
         {(layout === 'thread' || layout === 'focus') && (
           <button type="button" className="astra-icon" title={focusMode ? 'Exit focus mode' : 'Enter focus mode'}
             aria-label="Focus mode" aria-pressed={focusMode}
@@ -990,7 +1023,8 @@ function App() {
                     onClick={() => { toggleThreadLibrary(); setMenu(null); }}><PageIcon name="board" size={16} />{showThreadLibrary ? 'Hide threads' : 'Show threads'}</button>
                 )}
                 <button type="button" onClick={() => { setMemoryOpen(true); setMenu(null); }}><PageIcon name="database" size={16} />Memory</button>
-                <button type="button" onClick={() => { openWorkbench('launcher'); setMenu(null); }}><PageIcon name="board" size={16} />Workbench</button>
+                <button type="button" onClick={() => { openHistory(); setMenu(null); }}><PageIcon name="board" size={16} />Workbench</button>
+                <button type="button" onClick={() => { openWorkbench('launcher'); setMenu(null); }}><PageIcon name="layers" size={16} />Tools</button>
                 {capabilities.kits && <button type="button" onClick={() => { openWorkbench('kits'); setMenu(null); }}><PageIcon name="layers" size={16} />Kits</button>}
                 <button type="button" onClick={() => { openSettingsSection('schedules'); setMenu(null); }}><PageIcon name="calendar" size={16} />Routines</button>
                 <button type="button" onClick={() => { openSettingsSection('capabilities'); setMenu(null); }}><PageIcon name="gear" size={16} />Capabilities</button>
@@ -1094,10 +1128,11 @@ function App() {
         <nav className="astra-activity-rail" aria-label="Activity shortcuts">
           <button type="button" className="astra-icon" aria-label="New thread" title="New thread" onClick={newThread}><PageIcon name="plus" size={20} /></button>
           <button type="button" className="astra-icon" aria-label="Search pages" title="Search pages" onClick={() => setPaletteOpen(true)}><PageIcon name="search" size={20} /></button>
-          <button type="button" className="astra-icon" aria-label="Open workbench" title="Open workbench" onClick={() => openWorkbench('launcher')}><PageIcon name="layers" size={20} /></button>
+          <button type="button" className="astra-icon" aria-label="Workbench code history" title="Workbench code history" aria-controls="kova-code-history" aria-expanded={historyOpen} onClick={toggleHistory}><PageIcon name="layers" size={20} /></button>
           <button type="button" className="astra-icon" aria-label="Open connectors" title="Open connectors" onClick={() => navigateSection('Connectors')}><PageIcon name="branch" size={20} /></button>
         </nav>
       )}
+      {historyOpen && !workbenchOpen && <FileChangePane changes={fileHistory} selected={selectedChange} onSelect={setSelectedChange} onClose={closeHistory} />}
       <KovaWorkbench
         open={inChat && workbenchOpen}
         widthMode={workbenchWidth}
@@ -1131,6 +1166,8 @@ function App() {
           onPermissionModeChange={setHomePermissionMode}
           onUsageChange={updateHomeSessionUsage}
           onOpenChanges={handleRunOpenChanges}
+          onOpenFileChange={openFileChange}
+          onFileChangesChange={setFileHistory}
           engineProviderId={homeEngineProviderId}
           engineModel={homeEngineModel}
           engineEffort={homeEffort}
@@ -1142,7 +1179,6 @@ function App() {
           onOpenSettings={handleRunOpenSettings}
           onOpenConnectors={handleRunOpenConnectors}
           onBusyChange={setHomeRunBusy}
-          onCompactingChange={setHomeCompacting}
           onActiveChange={setHomeHasTurns}
           onEngineSessionChange={setActiveEngineSessionId}
           stopSignal={homeStopSignal}
@@ -1153,33 +1189,6 @@ function App() {
           kitsEnabled={capabilities.kits}
           onOpenKit={handleRunOpenKit}
           onForkPrompt={prompt => {
-            if (activeEngineSessionId && available) {
-              void invoke<{ id: string; title?: string }>('engine_session_fork', {
-                sessionId: activeEngineSessionId,
-                atSeq: Number.MAX_SAFE_INTEGER,
-                title: `${(activeThread?.title ?? prompt).slice(0, 80)} (fork)`,
-              }).then(forked => {
-                const added = prependChatSession(chatSessions, forked.title ?? prompt);
-                if (added) {
-                  setChatSessions(added.sessions);
-                  setActiveSessionId(added.created.id);
-                  setActiveEngineSessionId(forked.id);
-                  saveChatSessions(sessionScope, added.sessions);
-                  pruneOrphanedSessionTurns(sessionScope, added.sessions.map(s => s.id));
-                }
-                emitToast({ category: 'product_updates', title: 'Forked session' });
-              }).catch(() => {
-                const added = prependChatSession(chatSessions, prompt);
-                if (added) {
-                  setChatSessions(added.sessions);
-                  setActiveSessionId(added.created.id);
-                  saveChatSessions(sessionScope, added.sessions);
-                  pruneOrphanedSessionTurns(sessionScope, added.sessions.map(s => s.id));
-                }
-                setHomeDraft(prompt);
-              });
-              return;
-            }
             const added = prependChatSession(chatSessions, prompt);
             if (added) {
               setChatSessions(added.sessions);
@@ -1242,8 +1251,7 @@ function App() {
             setHomeDraft('');
             setSessionResetTick(t => t + 1);
           }}
-          onCompactSession={focus => { setHomeCompactFocus(focus); setHomeCompactSignal(s => s + 1); }}
-          compacting={homeCompacting}
+          onCompactSession={() => setHomeCompactSignal(s => s + 1)}
           onExportSession={() => setHomeExportSignal(s => s + 1)}
           onPinSession={() => { if (activeSessionId) togglePinSession(activeSessionId); }}
           onUndoSession={() => setHomeUndoSignal(s => s + 1)}

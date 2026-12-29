@@ -1499,14 +1499,6 @@
   font-weight: 600;
 }
 
-.kova-meta-hint {
-  font-family: var(--font-mono);
-  font-size: 9.5px;
-  color: var(--muted);
-  opacity: 0.72;
-  white-space: nowrap;
-}
-
 .prompt-bar__cap-chips {
   display: inline-flex;
   align-items: center;
@@ -1529,4 +1521,10 @@
   letter-spacing: 0.02em;
   text-transform: uppercase;
   white-space: nowrap;
+}
+
+.prompt-bar__model-status {
+  margin: 8px 0 0;
+  color: var(--pb-muted);
+  font-size: 12px;
 }

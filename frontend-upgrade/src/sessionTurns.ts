@@ -17,6 +17,9 @@ export type SavedTurn = {
   endSeq?: number;
   fallbackFrom?: string;
   maxTokensBudget?: number;
+  contextTokens?: number;
+  contextWindowTokens?: number;
+  contextCompactions?: number;
   plan?: string;
   thinking?: string;
   compactStats?: string;
@@ -152,6 +155,9 @@ function sanitizeTurn(raw: unknown): SavedTurn | null {
     endSeq: sanitizeEndSeq(r.endSeq),
     fallbackFrom: sanitizeFallbackFrom(r.fallbackFrom),
     maxTokensBudget: sanitizeMaxTokensBudget(r.maxTokensBudget),
+    contextTokens: sanitizeEndSeq(r.contextTokens),
+    contextWindowTokens: sanitizeMaxTokensBudget(r.contextWindowTokens),
+    contextCompactions: sanitizeEndSeq(r.contextCompactions),
     plan: typeof r.plan === 'string' ? r.plan.slice(0, 4096) : undefined,
     thinking: typeof r.thinking === 'string' && r.thinking.length > 0 ? r.thinking.slice(0, 64_000) : undefined,
     compactStats: typeof r.compactStats === 'string' && r.compactStats.length > 0 ? r.compactStats.slice(0, 80) : undefined,
