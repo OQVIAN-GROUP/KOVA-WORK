@@ -55,14 +55,20 @@ test('checkpoint diff preserves unicode/whitespace paths and enforces the 500-fi
   assert.throws(() => parseCheckpointDiff({ ...value, fileCount: -1 }), /malformed checkpoint diff/);
 });
 
-test('replay history is capped to the newest 200 events', () => {
+test('replay history is capped to the newest REPLAY_EVENT_LIMIT events', () => {
+  assert.equal(REPLAY_EVENT_LIMIT, 1000);
   const events = Array.from({ length: REPLAY_EVENT_LIMIT + 5 }, (_, index) => ({ index }));
   const parsed = parseReplayDocument({ events });
-  assert.equal(parsed.total, 205);
-  assert.equal(parsed.events.length, 200);
+  assert.equal(parsed.total, REPLAY_EVENT_LIMIT + 5);
+  assert.equal(parsed.events.length, REPLAY_EVENT_LIMIT);
   assert.equal(parsed.truncated, true);
   assert.equal(parsed.events[0].index, 5);
-  assert.equal(parsed.events[199].index, 204);
+  assert.equal(parsed.events[REPLAY_EVENT_LIMIT - 1].index, REPLAY_EVENT_LIMIT + 4);
+  // An explicit lower limit keeps only the newest N events.
+  const tail = parseReplayDocument({ events: [{ index: 0 }, { index: 1 }, { index: 2 }] }, 2);
+  assert.deepEqual(tail.events, [{ index: 1 }, { index: 2 }]);
+  assert.equal(tail.total, 3);
+  assert.equal(tail.truncated, true);
   assert.throws(() => parseReplayDocument({ events: 'nope' }), /malformed replay/);
   assert.throws(() => parseReplayDocument([]), /malformed replay/);
 });

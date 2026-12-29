@@ -60,8 +60,9 @@ test('chat shell shortcuts: Shift+Esc focus, new chat, sidebar toggle, copy last
   assert.ok(main.includes("Ctrl/Cmd+N new chat"));
   // Ctrl/Cmd+B and Ctrl/Cmd+Shift+S toggle the sidebar
   assert.ok(main.includes("Ctrl/Cmd+B / Ctrl/Cmd+Shift+S toggle sidebar"));
-  // Ctrl/Cmd+Shift+C copies the last assistant response
-  assert.ok(main.includes("copy last assistant response"));
+  // Ctrl/Cmd+Shift+C copies the last agent response
+  assert.ok(main.includes("copy last agent response"));
+  assert.ok(main.includes("Copied last agent response"));
   // Global handler should not swallow native text-editing keys
   // The global keydown handler intercepts only , and k; other native keys pass through.
   // We verify it only checks for , and k
@@ -79,7 +80,7 @@ test('shortcuts help modal lists every shell and prompt shortcut', () => {
     'Focus the prompt box',
     'Start a new chat',
     'Toggle the left sidebar',
-    'Copy the last assistant response',
+    'Copy the last agent response',
   ];
   for (const label of labels) {
     assert.ok(shortcutsHelp.includes(label), `shortcuts help must mention "${label}"`);

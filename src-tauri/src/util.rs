@@ -34,6 +34,7 @@ fn filter_appdir_env_value(val: &str, appdir: &str) -> Option<String> {
     }
 }
 
+#[cfg(target_os = "linux")]
 const APPIMAGE_COLON_ENV_KEYS: &[&str] = &[
     "LD_LIBRARY_PATH",
     "LD_PRELOAD",
@@ -59,6 +60,7 @@ const APPIMAGE_COLON_ENV_KEYS: &[&str] = &[
     "SSL_CERT_FILE",
 ];
 
+#[cfg(target_os = "linux")]
 const APPIMAGE_REMOVE_ENV_KEYS: &[&str] = &["APPDIR", "APPIMAGE", "OWD"];
 
 /// Returns AppImage environment sanitization directives as `(key, Some(clean))`

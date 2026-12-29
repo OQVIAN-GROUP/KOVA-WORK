@@ -336,6 +336,7 @@ function KovaWorkRun({
   onForkPrompt,
   onRevertPrompt,
   onBusyChange,
+  onCompactingChange,
   stopSignal,
   compactSignal,
   compactFocus,
@@ -374,6 +375,7 @@ function KovaWorkRun({
   onForkPrompt: (prompt: string) => void;
   onRevertPrompt: (prompt: string) => void;
   onBusyChange?: (busy: boolean) => void;
+  onCompactingChange?: (busy: boolean) => void;
   stopSignal?: number;
   compactSignal?: number;
   compactFocus?: string;
@@ -2119,8 +2121,9 @@ function KovaWorkRun({
                 {turn.bin === 'compact' ? (
                   <div className="kova-compact-block" role="status">
                     <div className="kova-compact-divider">
-                      <span className="kova-compact-pill">Conversation compacted</span>
-                      {turn.compactStats && <span>{turn.compactStats}</span>}
+                      <span className="kova-compact-pill">
+                        {turn.compactStats ? `Conversation compacted · ${turn.compactStats}` : 'Conversation compacted'}
+                      </span>
                     </div>
                     {parsed.body && (
                       <details className="kova-compact-summary">

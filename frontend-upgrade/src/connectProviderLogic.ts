@@ -9,7 +9,7 @@ export type ApiKeyValidationResult =
 
 /**
  * Returns providers that can be connected via a single API key stored in Vault.
- * Requires `authMethod === 'api_key'` and a non-empty `secretName`.
+ * Requires `authMethod === 'api_key'`; `secretName` is optional and may be blank.
  */
 export function connectableProviders(items: readonly ProviderStatus[]): ProviderStatus[] {
   return items.filter((item) => item.authMethod === 'api_key');

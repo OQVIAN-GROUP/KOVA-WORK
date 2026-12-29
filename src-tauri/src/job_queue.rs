@@ -197,6 +197,7 @@ fn enqueue_in_conn(
     fetch_job(conn, workspace_id, conn.last_insert_rowid())
 }
 
+#[allow(dead_code)]
 fn claim_next_in_conn(
     conn: &Connection,
     workspace_id: &str,

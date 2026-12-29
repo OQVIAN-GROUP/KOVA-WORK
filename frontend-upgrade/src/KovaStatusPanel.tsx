@@ -731,7 +731,7 @@ export default function KovaStatusPanel({
                       } catch (e) { setRuntimeNotice(String(e)); }
                     }}
                   >
-                    Reset breakers
+                    Clear pauses
                   </button>
                   <button
                     type="button"

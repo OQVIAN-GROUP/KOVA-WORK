@@ -122,7 +122,7 @@ export function parseCheckpointDiff(value: unknown, limit = CHECKPOINT_DIFF_FILE
   };
 }
 
-/** Parses replay_read/replay_append output (`{ events: [...] }`), bounded to the newest 200. */
+/** Parses replay_read/replay_append output (`{ events: [...] }`), bounded to the newest REPLAY_EVENT_LIMIT (1000) events. */
 export function parseReplayDocument(value: unknown, limit = REPLAY_EVENT_LIMIT): ReplayDocument {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('The backend returned malformed replay history.');
