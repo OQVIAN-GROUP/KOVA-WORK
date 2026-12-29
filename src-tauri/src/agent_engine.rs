@@ -1758,6 +1758,73 @@ pub(crate) fn load_instruction_md_context(
     (global_out, project_out)
 }
 
+const MODEL_PROMPT_CLAUDE: &str = include_str!("../prompts/claude.md");
+const MODEL_PROMPT_GPT_CODEX: &str = include_str!("../prompts/gpt-codex.md");
+const MODEL_PROMPT_GEMINI: &str = include_str!("../prompts/gemini.md");
+const MODEL_PROMPT_GLM: &str = include_str!("../prompts/glm.md");
+const MODEL_PROMPT_KIMI: &str = include_str!("../prompts/kimi.md");
+const MODEL_PROMPT_DEEPSEEK: &str = include_str!("../prompts/deepseek.md");
+const MODEL_PROMPT_QWEN: &str = include_str!("../prompts/qwen.md");
+const MODEL_PROMPT_META: &str = include_str!("../prompts/meta.md");
+const MODEL_PROMPT_OPENWEIGHT: &str = include_str!("../prompts/openweight.md");
+
+pub(crate) fn resolve_model_prompt_key(provider: &str, model: &str) -> &'static str {
+    let p = provider.trim().to_ascii_lowercase();
+    let m = model.trim().to_ascii_lowercase();
+    if m.contains("claude") || p.contains("anthropic") {
+        "claude"
+    } else if m.contains("glm") || m.contains("z-ai") || p.contains("zhipu") {
+        "glm"
+    } else if m.contains("kimi") || p.contains("moonshot") || m.contains("k3") {
+        "kimi"
+    } else if m.contains("deepseek") {
+        "deepseek"
+    } else if m.contains("qwen") || m.contains("qwq") {
+        "qwen"
+    } else if m.contains("llama") || m.contains("muse") || m.contains("meta-llama") {
+        "meta"
+    } else if m.contains("gemini") || p.contains("gemini") {
+        "gemini"
+    } else if m.starts_with("gpt-")
+        || m.contains("/gpt-")
+        || m.starts_with("o1")
+        || m.starts_with("o3")
+        || m.starts_with("o4")
+        || m.contains("codex")
+        || m.contains("astra")
+        || p.contains("openai")
+    {
+        "gpt-codex"
+    } else {
+        "openweight"
+    }
+}
+
+pub(crate) fn load_model_prompt_md(
+    provider: &str,
+    model: &str,
+    override_dir: Option<&Path>,
+) -> (&'static str, String) {
+    let key = resolve_model_prompt_key(provider, model);
+    if let Some(dir) = override_dir {
+        if let Some(custom) = read_confined_md_file(dir, &format!("{key}.md"), 64 * 1024) {
+            return (key, custom);
+        }
+    }
+    let builtin = match key {
+        "claude" => MODEL_PROMPT_CLAUDE,
+        "gpt-codex" => MODEL_PROMPT_GPT_CODEX,
+        "gemini" => MODEL_PROMPT_GEMINI,
+        "glm" => MODEL_PROMPT_GLM,
+        "kimi" => MODEL_PROMPT_KIMI,
+        "deepseek" => MODEL_PROMPT_DEEPSEEK,
+        "qwen" => MODEL_PROMPT_QWEN,
+        "meta" => MODEL_PROMPT_META,
+        _ => MODEL_PROMPT_OPENWEIGHT,
+    };
+    (key, builtin.to_string())
+}
+
 pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static str {
     match tool_tier {
         ToolTier::None => {
@@ -10087,6 +10154,9 @@ pub(crate) fn start_engine_run_inner(
     if tool_tier != ToolTier::None {
         let profile = resolve_model_harness_profile(&provider, &model);
         let cap = effective_turn_tool_cap(&profile, MAX_TOOL_CALLS_PER_TURN);
+        let override_dir = dirs::home_dir().map(|h| h.join(".kova").join("prompts"));
+        let (_prompt_key, model_prompt) = load_model_prompt_md(&provider, &model, override_dir.as_deref());
+        system_parts.push(model_prompt);
         system_parts.push(format!("Model guidance (max {cap} tools/turn): {}", profile.prompt_hint));
         if profile.free_model_optimized || is_free_model_id(&model) {
             system_parts.push(FREE_MODEL_CODING_DISCIPLINE.to_string());
