@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import MeetingRoomBackend from './MeetingRoomBackend';
 import CommunicationActions from './CommunicationActions';
@@ -102,7 +102,7 @@ const INITIAL_ROOMS: Record<Workspace, Room[]> = {
       status: 'LIVE',
       participants: [
         { id: 'ahnaf', name: 'Ahnaf', role: 'Owner', initials: 'A' },
-        { id: 'lyra', name: 'LYRA', role: 'Personal AI assistant', initials: 'L', isAgent: true },
+        { id: 'lyra', name: 'LYRA', role: 'Personal AI agent', initials: 'L', isAgent: true },
       ],
       agenda: ['Sort personal goals for the week', 'Keep work items separated from company space'],
       actions: [
@@ -137,6 +137,13 @@ function MeetingRoomDemo({ workspace }: MeetingRoomProps) {
   const [agendaOpen, setAgendaOpen] = useState(true);
   const [actionsOpen, setActionsOpen] = useState(true);
   const [notice, setNotice] = useState('');
+
+  useEffect(() => {
+    setLeftCall(false);
+    setChatOpen(false);
+    setSharing(false);
+    setNotice('');
+  }, [workspace]);
 
   const rooms = roomsBySpace[workspace];
   const room = rooms.find((r) => r.id === activeIds[workspace]) ?? rooms[0];

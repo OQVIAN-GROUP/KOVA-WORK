@@ -431,7 +431,7 @@ function statusLabel(status: Status) {
 
 function actorBadge(actor: WorkActor) {
   if (actor.kind === 'agent') return 'AI';
-  if (actor.kind === 'assistant') return 'Assistant';
+  if (actor.kind === 'assistant') return 'Agent';
   return '';
 }
 

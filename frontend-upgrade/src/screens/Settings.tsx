@@ -797,7 +797,6 @@ export default function Settings({
   function applyLiveShellEffects(next: AppSettings) {
     applyTheme(next.theme);
     applyReducedMotion(next.reducedMotion);
-    onBotEnabledChange(next.showFloatingAgent);
     onSidebarHiddenChange(next.sidebarDefaultHidden);
   }
 

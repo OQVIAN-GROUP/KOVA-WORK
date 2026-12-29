@@ -48,9 +48,11 @@ export default function MeetingRoomBackend({
   const [noteDraft, setNoteDraft] = useState('');
   const [noteBusy, setNoteBusy] = useState(false);
   const [noteError, setNoteError] = useState('');
+  const [statusBusy, setStatusBusy] = useState(false);
 
   const loadGate = useRef(createRequestGate());
   const workspaceRef = useRef(workspaceId);
+  const prevWorkspaceRef = useRef(workspaceId);
   workspaceRef.current = workspaceId;
 
   const scopedMeetings = useMemo(
@@ -77,7 +79,32 @@ export default function MeetingRoomBackend({
   }, [scopedMeetings, query]);
 
   useEffect(() => {
-    if (!workspaceId) {
+    async function updateMeetingStatus(nextStatus: 'live' | 'ended') {
+    if (!workspaceId || !selected || statusBusy) return;
+    const activeWorkspace = workspaceId;
+    const meetingId = selected.id;
+    setStatusBusy(true);
+    setNotice('');
+    try {
+      const updated = await invoke<unknown>('meetings_update_status', {
+        workspaceId: activeWorkspace,
+        meetingId,
+        status: nextStatus,
+      });
+      if (updated === false) throw new Error('The meeting could not be found.');
+      if (workspaceRef.current !== activeWorkspace) return;
+      setMeetings((current) => current?.map((meeting) => meeting.id === meetingId
+        ? { ...meeting, status: nextStatus }
+        : meeting) ?? current);
+      setNotice(nextStatus === 'live' ? 'Meeting started.' : 'Meeting ended.');
+    } catch (reason) {
+      if (workspaceRef.current === activeWorkspace) setNotice(`Could not update meeting status: ${String(reason)}`);
+    } finally {
+      setStatusBusy(false);
+    }
+  }
+
+  if (!workspaceId) {
       setMeetings(null);
       setLoading(false);
       setError('');
@@ -89,17 +116,21 @@ export default function MeetingRoomBackend({
       setNoteError('');
       return;
     }
+    const workspaceChanged = prevWorkspaceRef.current !== workspaceId;
+    prevWorkspaceRef.current = workspaceId;
     const gate = loadGate.current;
     const token = gate.next();
-    setMeetings(null);
+    if (workspaceChanged) {
+      setMeetings(null);
+      setSelectedId('');
+      setNotice('');
+      setCreating(false);
+      setCreateError('');
+      setNoteDraft('');
+      setNoteError('');
+    }
     setLoading(true);
     setError('');
-    setSelectedId('');
-    setNotice('');
-    setCreating(false);
-    setCreateError('');
-    setNoteDraft('');
-    setNoteError('');
     invoke<unknown>('meetings_list', { workspaceId }).then((result) => {
       if (!gate.isCurrent(token)) return;
       if (!Array.isArray(result)) throw new Error('The backend returned a malformed meeting list.');
@@ -109,10 +140,10 @@ export default function MeetingRoomBackend({
           .filter((meeting) => meeting.workspaceId === workspaceId),
       );
       setMeetings(valid);
-      setSelectedId(valid[0]?.id ?? '');
+      setSelectedId((current) => (current && valid.some((meeting) => meeting.id === current) ? current : valid[0]?.id ?? ''));
     }).catch((reason) => {
       if (!gate.isCurrent(token)) return;
-      setMeetings([]);
+      if (workspaceChanged) setMeetings([]);
       setError(String(reason));
     }).finally(() => {
       if (gate.isCurrent(token)) setLoading(false);
@@ -219,6 +250,31 @@ export default function MeetingRoomBackend({
       if (workspaceRef.current === activeWorkspace) setNoteError(String(reason));
     } finally {
       setNoteBusy(false);
+    }
+  }
+
+  async function updateMeetingStatus(nextStatus: 'live' | 'ended') {
+    if (!workspaceId || !selected || statusBusy) return;
+    const activeWorkspace = workspaceId;
+    const meetingId = selected.id;
+    setStatusBusy(true);
+    setNotice('');
+    try {
+      const updated = await invoke<unknown>('meetings_update_status', {
+        workspaceId: activeWorkspace,
+        meetingId,
+        status: nextStatus,
+      });
+      if (updated === false) throw new Error('The meeting could not be found.');
+      if (workspaceRef.current !== activeWorkspace) return;
+      setMeetings((current) => current?.map((meeting) => meeting.id === meetingId
+        ? { ...meeting, status: nextStatus }
+        : meeting) ?? current);
+      setNotice(nextStatus === 'live' ? 'Meeting started.' : 'Meeting ended.');
+    } catch (reason) {
+      if (workspaceRef.current === activeWorkspace) setNotice(`Could not update meeting status: ${String(reason)}`);
+    } finally {
+      setStatusBusy(false);
     }
   }
 
@@ -354,7 +410,11 @@ export default function MeetingRoomBackend({
             <p className="people-meet-sub">Created {formatMeetingTime(selected.createdAt)}</p>
           </div>
           <CommunicationActions context="Participants" members={selected.participants.map(name => ({ name }))}
-            actions={loading ? [] : [{ label: 'Refresh meetings', run: refresh }]} />
+            actions={[
+              ...(selected.status !== 'live' ? [{ label: statusBusy ? 'Starting…' : 'Start live', run: () => void updateMeetingStatus('live') }] : []),
+              ...(selected.status !== 'ended' ? [{ label: statusBusy ? 'Ending…' : 'End meeting', run: () => void updateMeetingStatus('ended') }] : []),
+              ...(loading ? [] : [{ label: 'Refresh meetings', run: refresh }]),
+            ]} />
         </header>
 
         <div className="people-meeting-panel">

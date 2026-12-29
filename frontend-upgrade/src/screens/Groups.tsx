@@ -47,6 +47,14 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
   const [revision, setRevision] = useState(0);
   const [message, setMessage] = useState('');
   const pendingRoom = useRef<string | null>(null);
+  const mountedRef = useRef(true);
+  const workspaceIdRef = useRef(workspaceId);
+  workspaceIdRef.current = workspaceId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   useEffect(() => {
     if (!desktop || !workspaceId) return;
@@ -80,7 +88,14 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
     setBusy(true);
     setNotice('');
     try {
-      const selectedMembers = members.filter(member => chosen.includes(memberKey(member)));
+      const known = new Map<string, GroupMember>();
+      if (editing && current) {
+        for (const member of current.members) known.set(memberKey(member), member);
+      }
+      for (const member of members) known.set(memberKey(member), member);
+      const selectedMembers = chosen
+        .map(key => known.get(key))
+        .filter((member): member is GroupMember => !!member);
       let group: Group;
       if (editing && current) {
         if (desktop && workspaceId) {
@@ -88,7 +103,8 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
             workspaceId, id: current.id, name: name.trim(),
             members: selectedMembers.map(({ kind, id }) => ({ kind, id })),
           });
-          group = parseSharedGroup(record, workspaceId, members);
+          if (!mountedRef.current || workspaceIdRef.current !== workspaceId) return;
+          group = parseSharedGroup(record, workspaceId, [...known.values()]);
         } else {
           group = { ...current, name: name.trim(), members: selectedMembers };
         }
@@ -97,25 +113,33 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
       } else if (desktop && workspaceId) {
         const roomId = pendingRoom.current ??= GROUP_PREFIX + crypto.randomUUID();
         await invoke('relay_create_room', { workspaceId, roomId });
+        if (!mountedRef.current || workspaceIdRef.current !== workspaceId) return;
         const record = await invoke('groups_create', {
           workspaceId, name: name.trim(), roomId,
           members: selectedMembers.map(({ kind, id }) => ({ kind, id })),
         });
-        group = parseSharedGroup(record, workspaceId, members);
+        if (!mountedRef.current || workspaceIdRef.current !== workspaceId) return;
+        group = parseSharedGroup(record, workspaceId, [...known.values()]);
         setGroups(previous => [group, ...previous]);
         pendingRoom.current = null;
       } else {
         group = { id: GROUP_PREFIX + crypto.randomUUID(), name: name.trim(), members: selectedMembers, messages: [] };
         save([...groups, group]);
       }
+      if (!mountedRef.current || workspaceIdRef.current !== workspaceId) return;
       setSelected(group.id);
       setCreating(false);
       setEditing(false);
       setName('');
       setChosen([]);
       setMessage('');
-    } catch (reason) { setNotice('Could not save group. ' + String(reason)); }
-    finally { setBusy(false); }
+    } catch (reason) {
+      if (mountedRef.current && workspaceIdRef.current === workspaceId) {
+        setNotice('Could not save group. ' + String(reason));
+      }
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
   }
 
   const current = groups.find(group => group.id === selected);
@@ -139,7 +163,7 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
       ? <button type="button" onClick={() => { setNotice(''); setRevision(value => value + 1); }}>Retry loading groups</button>
       : <p role="status">Loading groups and members…</p>)}
     {creating && <form className="group-create" onSubmit={event => void create(event)}>
-      <label>Group name <input value={name} onChange={event => setName(event.target.value)} maxLength={64} required /></label>
+      <label>Group name <input value={name} onChange={event => setName(event.target.value)} maxLength={120} required /></label>
       <fieldset><legend>Members</legend>
         {(['person', 'agent'] as const).map(kind => <div key={kind}><strong>{kind === 'person' ? 'People' : 'Agents'}</strong>
           {members.filter(member => member.kind === kind).map(member => <label key={memberKey(member)}>
@@ -209,7 +233,7 @@ export default function Groups({ workspaceId, workspace }: { workspaceId: string
           {desktop ? <RelayChat key={current.id} workspaceId={workspaceId} fixedRoom={current.roomId} /> : <>
             <div className="group-messages" role="log" aria-label="Preview messages">
               {current.messages.map((text, index) => (
-                <div key={index} className="group-msg-bubble">
+                <div key={`${current.id}-msg-${index}-${text.slice(0, 16)}`} className="group-msg-bubble">
                   <span className="group-msg-author">You</span>
                   <p>{text}</p>
                 </div>

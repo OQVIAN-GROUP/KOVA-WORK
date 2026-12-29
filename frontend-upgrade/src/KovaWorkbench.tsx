@@ -45,8 +45,8 @@ type DesktopToolStatus = {
 type DirEntryInfo = { name: string; path: string; isDir: boolean; size: number };
 type GitDiffSummary = { ok: boolean; cwd: string; status: string; diff: string; truncated: boolean };
 
-const MAX_TERM_CHARS = 120_000;
-const MAX_FILE_PREVIEW_CHARS = 64_000;
+const MAX_TERM_CHARS = 1_000_000;
+const MAX_FILE_PREVIEW_CHARS = 512_000;
 const PTY_ID = 'kova-workbench-term';
 
 function TabGlyph({ id }: { id: WorkbenchTab }) {
@@ -337,11 +337,8 @@ export default function KovaWorkbench({
       if (!res.ok || isSelfFrameUrl(res.url, window.location.origin)) return;
       setUrlError('');
       setUrlInput(res.url);
-      setHistory(prev => {
-        const next = [...prev, res.url];
-        setHistIdx(next.length - 1);
-        return next;
-      });
+      setHistory(prev => [...prev, res.url]);
+      setHistIdx(prev => prev + 1);
       setFrameKey(k => k + 1);
       onSelectView('browser');
     }).then(fn => {
@@ -681,7 +678,7 @@ export default function KovaWorkbench({
       setPreviewPath(entry.path);
       setPreviewText(
         text.length > MAX_FILE_PREVIEW_CHARS
-          ? `${text.slice(0, MAX_FILE_PREVIEW_CHARS)}\n\n… truncated at 64 KB`
+          ? `${text.slice(0, MAX_FILE_PREVIEW_CHARS)}\n\n… truncated at 512 KB`
           : text,
       );
     } catch (err) {
@@ -837,6 +834,28 @@ export default function KovaWorkbench({
       <span>{tab.label}</span>
     </button>
   ));
+  useEffect(() => {
+    if (!panelTools) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPanelTools(false);
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest(`#${diffId}-tools`) || target.closest(`[aria-controls="${diffId}-tools"]`)) return;
+      setPanelTools(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [panelTools, diffId]);
+
   const panelToolsButton = (
     <button type="button" className="kwb-icon-btn" aria-label="Workbench options" title="Workbench options"
       aria-expanded={panelTools} aria-controls={panelTools ? `${diffId}-tools` : undefined}
@@ -871,7 +890,7 @@ export default function KovaWorkbench({
           aria-orientation="vertical" aria-label="Resize workbench"
           aria-valuemin={360} aria-valuemax={720} aria-valuenow={widthPx}
           data-dragging={resizing ? 'true' : undefined}
-          onPointerDown={startResizeDrag} onPointerMove={resizeDrag}
+          onPointerDown={startResizeDrag} onPointerMove={resizeDrag} onPointerUp={endResizeDrag}
           onPointerCancel={endResizeDrag} onLostPointerCapture={endResizeDrag}
           onDoubleClick={onToggleWidth}
           onKeyDown={event => {

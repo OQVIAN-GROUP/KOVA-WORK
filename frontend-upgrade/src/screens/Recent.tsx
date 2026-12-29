@@ -44,6 +44,7 @@ export default function Recent({ workspaceId, workspace, incomingDraft, onDraftI
   const log = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const previousThread = useRef('');
+  const lastOpenRelaySignal = useRef(openRelaySignal);
 
   useEffect(() => {
     if (!desktop) return;
@@ -52,7 +53,12 @@ export default function Recent({ workspaceId, workspace, incomingDraft, onDraftI
   }, [desktop, controller, workspaceId]);
   useEffect(() => () => { for (const url of urls.current) URL.revokeObjectURL(url); }, []);
   useEffect(() => { if (incomingDraft) setShared(true); }, [incomingDraft]);
-  useEffect(() => { if (openRelaySignal > 0) setShared(true); }, [openRelaySignal]);
+  useEffect(() => {
+    if (openRelaySignal > lastOpenRelaySignal.current) {
+      setShared(true);
+    }
+    lastOpenRelaySignal.current = openRelaySignal;
+  }, [openRelaySignal]);
 
   const people = desktop ? (state.people ?? []).filter(person => person.workspaceId === workspaceId) : previewPeople;
   const selected = desktop ? (state.workspaceId === workspaceId ? activePersonFor(state) : undefined)
@@ -78,6 +84,7 @@ export default function Recent({ workspaceId, workspace, incomingDraft, onDraftI
   }, [key, lastMessageId, shared]);
 
   function setDraft(value: string) {
+    if (fileError) setFileError('');
     if (desktop) controller.updateDraft(value);
     else setPreviewDrafts(current => ({ ...current, [key]: value }));
   }
@@ -144,8 +151,10 @@ export default function Recent({ workspaceId, workspace, incomingDraft, onDraftI
             <div className="recent-call-actions">
               {desktop && <button type="button" aria-label="Refresh messages" title="Refresh messages"
                 disabled={messages === null || sending} onClick={() => void controller.retryThreadMessages()}><Glyph name="refresh" /></button>}
-              <button type="button" aria-label="Audio call" title="Audio call" onClick={() => setCall('audio')}><Glyph name="audio" /></button>
-              <button type="button" aria-label="Video call" title="Video call" onClick={() => setCall('video')}><Glyph name="video" /></button>
+              {!desktop && <>
+                <button type="button" aria-label="Audio call" title="Audio call" onClick={() => setCall('audio')}><Glyph name="audio" /></button>
+                <button type="button" aria-label="Video call" title="Video call" onClick={() => setCall('video')}><Glyph name="video" /></button>
+              </>}
             </div>
           </header>
           {call && <div className="recent-call-notice" role="status">
@@ -174,12 +183,15 @@ export default function Recent({ workspaceId, workspace, incomingDraft, onDraftI
               <button type="button" aria-label={`Remove ${file.name}`} onClick={() => removeFile(file.id)}>×</button>
             </span>)}</div>}
             <div className="recent-compose-row">
-              <input ref={fileInput} type="file" multiple hidden onChange={event => { attach(event.target.files); event.target.value = ''; }} />
-              <button type="button" aria-label="Attach files or pictures" title="Attach files or pictures" onClick={() => fileInput.current?.click()}><Glyph name="attach" /></button>
-              <input aria-label="Message" placeholder={`Message ${selected.name}…`} value={draft} onChange={event => setDraft(event.target.value)} />
+              {!desktop && <>
+                <input ref={fileInput} type="file" multiple hidden onChange={event => { attach(event.target.files); event.target.value = ''; }} />
+                <button type="button" aria-label="Attach files or pictures" title="Attach files or pictures" onClick={() => fileInput.current?.click()}><Glyph name="attach" /></button>
+              </>}
+              <input aria-label="Message" maxLength={COMMS_MAX_BODY} placeholder={`Message ${selected.name}…`} value={draft} onChange={event => setDraft(event.target.value)} />
               <button type="submit" aria-label={`Send via ${channelLabel(selected.channel)}`} title={`Send via ${channelLabel(selected.channel)}`} disabled={sending || (desktop && messages === null) || (!draft.trim() && !pending.length)}><Glyph name="send" /></button>
             </div>
-            {(fileError || sendError) && <p role="alert">{fileError || sendError}</p>}
+            {fileError && <p role="alert">{fileError}</p>}
+            {sendError && <p role="alert">{sendError}</p>}
             {desktop && pending.length > 0 && <p role="status">Attachments are local previews until an upload service is connected.</p>}
           </form>
         </> : <div className="recent-empty">

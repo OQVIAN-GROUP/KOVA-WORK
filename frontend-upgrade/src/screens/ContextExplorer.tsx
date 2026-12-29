@@ -505,6 +505,7 @@ function SyntaxGatePanel() {
               disabled={loading}
               onChange={(event) => {
                 setExtension(event.target.value);
+                setFormError('');
                 setError('');
                 setResult(null);
               }}
@@ -633,6 +634,9 @@ function FilesConfigPanel() {
 
   async function openFile(target: string) {
     if (fileBusy) return;
+    if (selectedPath && content !== originalContent && !window.confirm('Discard unsaved changes to the current file?')) {
+      return;
+    }
     setFormError('');
     setError('');
     setNotice('');
@@ -704,8 +708,10 @@ function FilesConfigPanel() {
     try {
       const raw = await invoke<unknown>('config_read');
       if (!configGate.current.isCurrent(token)) return;
-      setConfigText(stringifyConfig(parseConfigObject(raw)));
-      setConfigNotice('Loaded config.json.');
+      const obj = { ...parseConfigObject(raw) };
+      delete obj.settings;
+      setConfigText(stringifyConfig(obj));
+      setConfigNotice('Loaded non-settings keys from config.json.');
     } catch (reason) {
       if (configGate.current.isCurrent(token)) setConfigError(`Could not read config: ${String(reason)}`);
     } finally {
@@ -730,7 +736,9 @@ function FilesConfigPanel() {
     try {
       const raw = await invoke<unknown>('config_write', { patch });
       if (!configGate.current.isCurrent(token)) return;
-      setConfigText(stringifyConfig(parseConfigObject(raw)));
+      const obj = { ...parseConfigObject(raw) };
+      delete obj.settings;
+      setConfigText(stringifyConfig(obj));
       setConfigNotice('Config patch merged and audited. Typed settings must be changed in Workspace settings.');
     } catch (reason) {
       if (configGate.current.isCurrent(token)) setConfigError(`Could not write config: ${String(reason)}`);
@@ -855,7 +863,7 @@ function SlicePreviewView({ path, startLine, endLine, repoCwd }: {
         <div>
           <h3 id="ctx-slice-heading">Code slice · <code>{path}</code></h3>
           <p className="ops-hint">
-            Lines {startLine}–{endLine} via <code>ox_read_slice</code>
+            Lines {result ? `${result.startLine}–${result.endLine}` : `${startLine}–${endLine}`} via <code>ox_read_slice</code>
             {result ? ` · file has ${result.totalLines} total line${result.totalLines === 1 ? '' : 's'}` : ''}.
           </p>
         </div>
@@ -983,8 +991,8 @@ function RepoMapPanel() {
           </div>
           {lines.length ? (
             <div className="ctx-code" role="region" aria-label="Repository map output" tabIndex={0}>
-              {lines.map((line) => (
-                <div key={line} className="ctx-code-line"><code>{line}</code></div>
+              {lines.map((line, index) => (
+                <div key={`${index}-${line}`} className="ctx-code-line"><code>{line}</code></div>
               ))}
             </div>
           ) : (
@@ -1002,6 +1010,8 @@ function RepoMapPanel() {
 function SymbolSearchPanel() {
   const [query, setQuery] = useState('');
   const [repoCwd, setRepoCwd] = useState('');
+  const [submittedQuery, setSubmittedQuery] = useState('');
+  const [submittedRepo, setSubmittedRepo] = useState('');
   const [hits, setHits] = useState<SymbolHit[] | null>(null);
   const [preview, setPreview] = useState<SymbolHit | null>(null);
   const [loading, setLoading] = useState(false);
@@ -1031,6 +1041,8 @@ function SymbolSearchPanel() {
     try {
       const raw = await invoke<unknown>('ox_symbol_search', { query: cleanQuery, repoCwd: cleanRepo });
       if (!gate.current.isCurrent(token)) return;
+      setSubmittedQuery(cleanQuery);
+      setSubmittedRepo(cleanRepo ?? '');
       setHits(parseSymbolHits(raw));
     } catch (reason) {
       if (!gate.current.isCurrent(token)) return;
@@ -1105,7 +1117,7 @@ function SymbolSearchPanel() {
         <section className="kova-ops-panel" aria-labelledby="ctx-symbols-result">
           <div className="kova-ops-head">
             <div>
-              <h3 id="ctx-symbols-result">Symbol hits for <code>{query.trim()}</code></h3>
+              <h3 id="ctx-symbols-result">Symbol hits for <code>{submittedQuery}</code></h3>
               <p className="ops-hint">Click a hit to toggle a code slice preview around that line.</p>
             </div>
             <span className="kova-ops-badge" data-state={hits.length ? 'ok' : 'open'}>
@@ -1132,7 +1144,7 @@ function SymbolSearchPanel() {
           ) : (
             <EmptyState
               title="No symbols found"
-              description={`No definitions matched “${query.trim()}”. Try a different name or check the repository root.`}
+              description={`No definitions matched “${submittedQuery}”. Try a different name or check the repository root.`}
             />
           )}
         </section>
@@ -1145,7 +1157,7 @@ function SymbolSearchPanel() {
             path={preview.file}
             startLine={window.startLine}
             endLine={window.endLine}
-            repoCwd={repoCwd.trim()}
+            repoCwd={submittedRepo}
           />
         );
       })()}
@@ -1156,6 +1168,8 @@ function SymbolSearchPanel() {
 function CallGraphPanel() {
   const [repoCwd, setRepoCwd] = useState('');
   const [path, setPath] = useState('');
+  const [submittedPath, setSubmittedPath] = useState('');
+  const [submittedRepo, setSubmittedRepo] = useState('');
   const [edges, setEdges] = useState<FunctionEdge[] | null>(null);
   const [preview, setPreview] = useState<FunctionEdge | null>(null);
   const [loading, setLoading] = useState(false);
@@ -1185,6 +1199,8 @@ function CallGraphPanel() {
     try {
       const raw = await invoke<unknown>('ox_function_edges', { path: cleanPath, repoCwd: cleanRepo });
       if (!gate.current.isCurrent(token)) return;
+      setSubmittedPath(cleanPath);
+      setSubmittedRepo(cleanRepo ?? '');
       setEdges(parseFunctionEdges(raw));
     } catch (reason) {
       if (!gate.current.isCurrent(token)) return;
@@ -1245,7 +1261,7 @@ function CallGraphPanel() {
             <Icon name="layers" size={15} />
             {loading ? 'Tracing calls…' : 'Trace call edges'}
           </button>
-          <span className="ops-hint">Tracks intra-file caller → callee pairs (up to 64 edges) for change-impact scoping.</span>
+          <span className="ops-hint">Tracks intra-file caller → callee pairs (up to 512 edges) for change-impact scoping.</span>
         </div>
         <div id="ctx-edges-error"><FormError message={formError} /></div>
       </form>
@@ -1257,7 +1273,7 @@ function CallGraphPanel() {
         <section className="kova-ops-panel" aria-labelledby="ctx-edges-result">
           <div className="kova-ops-head">
             <div>
-              <h3 id="ctx-edges-result">Call graph for <code>{path.trim()}</code></h3>
+              <h3 id="ctx-edges-result">Call graph for <code>{submittedPath}</code></h3>
               <p className="ops-hint">Click an edge to toggle a code slice preview of the call site.</p>
             </div>
             <span className="kova-ops-badge" data-state={edges.length ? 'ok' : 'open'}>
@@ -1306,10 +1322,10 @@ function CallGraphPanel() {
         const window = sliceWindowForLine(preview.line, preview.line + 20, 10);
         return (
           <SlicePreviewView
-            path={path.trim()}
+            path={submittedPath}
             startLine={window.startLine}
             endLine={window.endLine}
-            repoCwd={repoCwd.trim()}
+            repoCwd={submittedRepo}
           />
         );
       })()}

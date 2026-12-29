@@ -139,7 +139,7 @@ function sanitizeTurn(raw: unknown): SavedTurn | null {
   return {
     id: r.id.slice(0, 120),
     mode,
-    prompt: r.prompt.slice(0, 8000),
+    prompt: r.prompt.slice(0, 262_144),
     output: typeof r.output === 'string' ? r.output.slice(0, MAX_SAVED_TURN_OUTPUT) : '',
     error: errorText.slice(0, 2000),
     bin: typeof r.bin === 'string' ? r.bin.slice(0, 160) : '',
@@ -214,7 +214,7 @@ export function saveSessionTurns(
     return {
       ...t,
       id: t.id.slice(0, 120),
-      prompt: t.prompt.slice(0, 8000),
+      prompt: t.prompt.slice(0, 262_144),
       output: t.output.slice(0, MAX_SAVED_TURN_OUTPUT),
       error: errorText.slice(0, 2000),
       bin: t.bin.slice(0, 160),

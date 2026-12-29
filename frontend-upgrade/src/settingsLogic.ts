@@ -125,7 +125,7 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     description: 'Agent visibility, relay identity, and onboarding setup',
     icon: 'gear',
     resettable: true,
-    keywords: ['assistant', 'bot', 'floating', 'relay', 'sender', 'wizard', 'onboarding', 'setup'],
+    keywords: ['agent', 'bot', 'floating', 'relay', 'sender', 'wizard', 'onboarding', 'setup'],
   },
   {
     id: 'appearance',
@@ -428,8 +428,8 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
 
   const harness = asRecord(obj.harness);
   if (harness) {
-    base.harness.maxTurns = Math.round(readFiniteNumber(harness.maxTurns, base.harness.maxTurns, 1, 200));
-    base.harness.maxMinutes = Math.round(readFiniteNumber(harness.maxMinutes, base.harness.maxMinutes, 1, 480));
+    base.harness.maxTurns = Math.round(readFiniteNumber(harness.maxTurns, base.harness.maxTurns, 1, 10_000));
+    base.harness.maxMinutes = Math.round(readFiniteNumber(harness.maxMinutes, base.harness.maxMinutes, 1, 10_080));
     base.harness.maxCostUsd = Math.round(readFiniteNumber(harness.maxCostUsd, base.harness.maxCostUsd, 0, 1000) * 100) / 100;
     base.harness.autoVerify = readBool(harness.autoVerify, base.harness.autoVerify);
     base.harness.worktreeNonForceDefault = readBool(harness.worktreeNonForceDefault, base.harness.worktreeNonForceDefault);
@@ -479,11 +479,11 @@ export function validateAppSettings(settings: AppSettings): SettingsValidationEr
     }
   }
 
-  if (!Number.isInteger(settings.harness.maxTurns) || settings.harness.maxTurns < 1 || settings.harness.maxTurns > 200) {
-    errors['harness.maxTurns'] = 'Enter a whole number from 1 to 200';
+  if (!Number.isInteger(settings.harness.maxTurns) || settings.harness.maxTurns < 1 || settings.harness.maxTurns > 10_000) {
+    errors['harness.maxTurns'] = 'Enter a whole number from 1 to 10000';
   }
-  if (!Number.isInteger(settings.harness.maxMinutes) || settings.harness.maxMinutes < 1 || settings.harness.maxMinutes > 480) {
-    errors['harness.maxMinutes'] = 'Enter a whole number from 1 to 480';
+  if (!Number.isInteger(settings.harness.maxMinutes) || settings.harness.maxMinutes < 1 || settings.harness.maxMinutes > 10_080) {
+    errors['harness.maxMinutes'] = 'Enter a whole number from 1 to 10080';
   }
   if (!Number.isFinite(settings.harness.maxCostUsd) || settings.harness.maxCostUsd < 0 || settings.harness.maxCostUsd > 1000) {
     errors['harness.maxCostUsd'] = 'Enter an amount from 0 to 1000';

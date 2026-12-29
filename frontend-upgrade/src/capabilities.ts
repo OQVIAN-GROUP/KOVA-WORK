@@ -108,7 +108,7 @@ export const CAPABILITY_CATALOG: ReadonlyArray<CapabilityMeta> = [
   {
     id: 'floatingAssistant',
     group: 'Interface',
-    label: 'Floating assistant button',
+    label: 'Floating agent button',
     description: 'Dock the quick-prompt KOVA button in the bottom-right corner across screens',
     defaultEnabled: false,
   },

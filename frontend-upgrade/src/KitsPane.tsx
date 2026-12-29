@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import {
   buildKitDownloadFilename,
@@ -132,12 +132,26 @@ export default function KitsPane({
   const available = isTauri();
   const [viewMode, setViewMode] = useState<'preview' | 'code' | 'diff'>('preview');
   const [copied, setCopied] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const baselinesRef = useRef<Record<string, string>>({});
 
   const active = activeKitId ? kits.find(k => k.id === activeKitId) ?? null : null;
-  if (active && !(active.id in baselinesRef.current)) {
-    baselinesRef.current[active.id] = active.content;
-  }
+  useEffect(() => {
+    if (active && !(active.id in baselinesRef.current)) {
+      baselinesRef.current[active.id] = active.content;
+    }
+  }, [active]);
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onSelectKit(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [active, onSelectKit]);
   const diffLines = active && viewMode === 'diff'
     ? computeLineDiff(baselinesRef.current[active.id] ?? active.content, active.content)
     : [];
@@ -184,15 +198,36 @@ export default function KitsPane({
                     </span>
                   </span>
                 </button>
-                <button
-                  type="button"
-                  className="kwb-icon-btn"
-                  aria-label={`Delete ${item.title}`}
-                  title="Delete Kit"
-                  onClick={() => onDeleteKit(item.id)}
-                >
-                  ×
-                </button>
+                {confirmDeleteId === item.id ? (
+                  <>
+                    <button
+                      type="button"
+                      className="kwb-btn"
+                      aria-label={`Confirm delete ${item.title}`}
+                      onClick={() => { setConfirmDeleteId(null); onDeleteKit(item.id); }}
+                    >
+                      Delete
+                    </button>
+                    <button
+                      type="button"
+                      className="kwb-icon-btn"
+                      aria-label={`Cancel delete ${item.title}`}
+                      onClick={() => setConfirmDeleteId(null)}
+                    >
+                      Cancel
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className="kwb-icon-btn"
+                    aria-label={`Delete ${item.title}`}
+                    title="Delete Kit"
+                    onClick={() => setConfirmDeleteId(item.id)}
+                  >
+                    ×
+                  </button>
+                )}
               </div>
             ))}
           </div>
@@ -251,7 +286,7 @@ export default function KitsPane({
             onChange={e => onUpdateKit(active.id, { content: e.target.value })}
           />
         ) : viewMode === 'diff' ? (
-          <div className="kits-diff" aria-label="Canvas diff">
+          <div className="kits-diff" aria-label="Kit diff">
             {diffChanges === 0 ? (
               <p className="kits-html-note">No edits yet — switch to Edit to change this Kit and see live line diffs here.</p>
             ) : (

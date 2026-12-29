@@ -281,7 +281,7 @@ export function formatConversationMarkdown(
     if (t.usage?.totalTokens && t.usage.totalTokens > 0) meta.push(`${t.usage.totalTokens} tok`);
     if (meta.length > 0) parts.push(`- Stats: ${meta.join(' · ')}`);
     if (t.output.trim()) {
-      parts.push(`## Assistant\n\n${t.output.trim()}`);
+      parts.push(`## Agent\n\n${t.output.trim()}`);
     }
     return parts.join('\n\n');
   });

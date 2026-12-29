@@ -45,6 +45,7 @@ export default function PeopleBackend({
   workspaceId: string | null;
 }) {
   const [profileKey, setProfileKey] = useState<string | null>(null);
+  const threadRef = useRef<HTMLDivElement>(null);
   const controllerRef = useRef<ReturnType<typeof createPeopleController> | null>(null);
   if (!controllerRef.current) {
     controllerRef.current = createPeopleController({
@@ -97,6 +98,11 @@ export default function PeopleBackend({
   const sendStatus = activeKey ? sendStates[activeKey] : undefined;
   const sending = !!sendStatus?.sending;
   const sendError = sendStatus?.error ?? '';
+
+  useEffect(() => {
+    const el = threadRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [activeKey, messages?.length]);
   const filtered = useMemo(() => {
     const list = scopedPeople ?? [];
     const term = query.trim().toLowerCase();
@@ -235,11 +241,11 @@ export default function PeopleBackend({
           />
         </header>
 
-        <div className="people-thread" role="log" aria-live="polite">
+        <div className="people-thread" ref={threadRef} role="log" aria-live="polite">
           <div className="people-day-pill">{selected.email || selected.id}</div>
           {messagesError ? <div className="pv-error" role="alert">
             <span>Could not load messages. {messagesError}</span>
-            <button type="button" className="people-btn primary" onClick={() => void controller.retryThreadMessages()} disabled={peopleLoading}>Retry messages</button>
+            <button type="button" className="people-btn primary" onClick={() => void controller.retryThreadMessages()} disabled={messagesLoading}>Retry messages</button>
           </div>
             : messagesLoading || messages === null ? <div className="pv-thread-loading" role="status">
               <span className="pv-loading-label">Loading messages…</span>

@@ -18,7 +18,7 @@ const SHORTCUTS = [
   { keys: ['⌘/Ctrl', 'N'], label: 'Start a new chat' },
   { keys: ['⌘/Ctrl', 'B'], label: 'Toggle the left sidebar' },
   { keys: ['⌘/Ctrl', 'Shift', 'S'], label: 'Toggle the left sidebar' },
-  { keys: ['⌘/Ctrl', 'Shift', 'C'], label: 'Copy the last assistant response' },
+  { keys: ['⌘/Ctrl', 'Shift', 'C'], label: 'Copy the last agent response' },
 ];
 
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])';

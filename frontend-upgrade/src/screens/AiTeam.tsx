@@ -478,7 +478,7 @@ function personalTeam(): Agent[] {
   const lyra = makeAgent({
     id: 'personal-lyra',
     name: 'LYRA',
-    role: "Founder's assistant",
+    role: "Founder's agent",
     kind: 'assistant',
     department: 'Personal',
     icon: 'sparkle',
@@ -513,7 +513,7 @@ function personalTeam(): Agent[] {
       { id: 'lyra-a3', actor: 'Task assigned to LYRA (AI)', action: '', time: 'Today, 9:40 AM', detail: 'By you · personal workspace only', kind: 'system' },
     ],
     memory: [
-      { id: 'lyra-mem1', label: 'Role', value: "Founder's personal assistant — separate from the orchestrator." },
+      { id: 'lyra-mem1', label: 'Role', value: "Founder's personal agent — separate from the orchestrator." },
       { id: 'lyra-mem2', label: 'Privacy', value: 'Personal workspace only. Nothing is shared with OQVIAN or company agents.' },
       { id: 'lyra-mem3', label: 'Drafts', value: 'Personal follow-up draft awaits approval before sending.' },
     ],

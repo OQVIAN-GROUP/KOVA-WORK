@@ -28,6 +28,7 @@ import type { EncryptedEnvelope, PeerTrustState } from '../relayFederation';
 import {
   RELAY_E2E_DEFAULT_KEY_ID,
   RELAY_ENVELOPE_LIMIT,
+  RELAY_ENVELOPE_PLAINTEXT_MAX_BYTES,
   addEnvelopeEntry,
   belongsToEnvelopeScope,
   buildEncryptArgs,
@@ -47,10 +48,22 @@ import './relay-v1.css';
 import './page2.css';
 
 const SENDER_KEY = 'kova-relay-sender';
+const PEER_TRUST_KEY_PREFIX = 'kova-relay-trust:';
 const ROOM_ID_HELP = 'Room IDs must be 1–64 characters using letters, numbers, hyphens or underscores.';
 
 function readSavedSender(): string {
   return (safeGetItem(SENDER_KEY) ?? '').slice(0, RELAY_MAX_SENDER);
+}
+
+function readPeerTrust(workspaceId: string | null, roomId: string, keyId: string): PeerTrustState {
+  if (!workspaceId || !roomId) return 'unverified';
+  const saved = safeGetItem(`${PEER_TRUST_KEY_PREFIX}${workspaceId}:${roomId}:${keyId}`);
+  return saved === 'verified' || saved === 'pending' || saved === 'unverified' ? saved : 'unverified';
+}
+
+function writePeerTrust(workspaceId: string | null, roomId: string, keyId: string, trust: PeerTrustState): void {
+  if (!workspaceId || !roomId) return;
+  safeSetItem(`${PEER_TRUST_KEY_PREFIX}${workspaceId}:${roomId}:${keyId}`, trust);
 }
 
 type StatusAction = 'start' | 'stop';
@@ -73,6 +86,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
   const [sender, setSender] = useState(readSavedSender);
   const [pairingOpen, setPairingOpen] = useState(false);
   const [peerDigest, setPeerDigest] = useState('');
+  const [keyId, setKeyId] = useState(RELAY_E2E_DEFAULT_KEY_ID);
   const [peerTrust, setPeerTrust] = useState<PeerTrustState>('unverified');
   const [keyBusy, setKeyBusy] = useState(false);
   const [encryptedMode, setEncryptedMode] = useState(false);
@@ -80,6 +94,8 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
   const [envelopePhase, setEnvelopePhase] = useState<Record<string, { phase: 'idle' | 'loading' | 'loaded' | 'error'; error: string }>>({});
   const [envelopeListenerError, setEnvelopeListenerError] = useState('');
   const formattedSafety = formatSafetyNumber(peerDigest);
+  const activeKeyId = keyId.trim() || RELAY_E2E_DEFAULT_KEY_ID;
+  const maxBodyLength = encryptedMode ? RELAY_ENVELOPE_PLAINTEXT_MAX_BYTES : RELAY_MAX_BODY;
 
   const logRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
@@ -136,8 +152,8 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
     keyOpSeqRef.current += 1;
     setKeyBusy(false);
     setPeerDigest('');
-    setPeerTrust('unverified');
-  }, [workspaceId, selectedRoom]);
+    setPeerTrust(readPeerTrust(workspaceId, selectedRoom, activeKeyId));
+  }, [workspaceId, selectedRoom, activeKeyId]);
 
   useEffect(() => {
     if (workspaceId && fixedRoom && isValidRoomId(fixedRoom)) {
@@ -146,7 +162,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
   }, [workspaceId, fixedRoom]);
 
   useEffect(() => {
-    if (!available) return;
+    if (!available || fixedRoom) return;
     let active = true;
     setStatus(null);
     setStatusLoadError('');
@@ -161,10 +177,10 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
       if (active) setStatusLoadError(String(reason));
     });
     return () => { active = false; };
-  }, [available, revision]);
+  }, [available, revision, fixedRoom]);
 
   useEffect(() => {
-    if (!available || !workspaceId) return;
+    if (!available || !workspaceId || fixedRoom) return;
     let active = true;
     dispatch({ type: 'rooms_load_started', workspaceId });
     invoke<unknown>('relay_list_rooms', { workspaceId }).then(result => {
@@ -177,7 +193,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
       if (active) dispatch({ type: 'rooms_load_failed', workspaceId, error: String(reason) });
     });
     return () => { active = false; };
-  }, [available, workspaceId, revision]);
+  }, [available, workspaceId, revision, fixedRoom]);
 
   useEffect(() => {
     if (!available || !workspaceId || !selectedRoom) return;
@@ -240,7 +256,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
         list = parseEnvelopeList(raw, {
           workspaceId: workspace,
           roomId,
-          keyId: RELAY_E2E_DEFAULT_KEY_ID,
+          keyId: activeKeyId,
         }, RELAY_ENVELOPE_LIMIT);
       } catch (reason) {
         setEnvelopePhase(previous => ({ ...previous, [key]: { phase: 'error', error: String(reason) } }));
@@ -290,7 +306,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
       if (!cancelled) setEnvelopePhase(previous => ({ ...previous, [key]: { phase: 'error', error: String(reason) } }));
     });
     return () => { cancelled = true; };
-  }, [available, workspaceId, selectedRoom, encryptedMode, revision]);
+  }, [available, workspaceId, selectedRoom, encryptedMode, activeKeyId, revision]);
 
   // Live encrypted envelopes arrive on relay:envelope:<workspaceId> and are decrypted in place.
   useEffect(() => {
@@ -298,7 +314,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
     const workspace = workspaceId;
     const roomId = selectedRoom;
     const key = relayRoomKey(workspace, roomId);
-    const scope = { workspaceId: workspace, roomId, keyId: RELAY_E2E_DEFAULT_KEY_ID };
+    const scope = { workspaceId: workspace, roomId, keyId: activeKeyId };
     let disposed = false;
     let unlisten: (() => void) | undefined;
     setEnvelopeListenerError('');
@@ -344,7 +360,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
       disposed = true;
       unlisten?.();
     };
-  }, [available, workspaceId, selectedRoom, encryptedMode]);
+  }, [available, workspaceId, selectedRoom, encryptedMode, activeKeyId]);
 
   useEffect(() => {
     stickToBottom.current = true;
@@ -374,7 +390,10 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
     setActionMessage('');
     setActionError('');
     try {
-      const result = await invoke<unknown>(action === 'start' ? 'relay_start' : 'relay_stop');
+      const result = await invoke<unknown>(
+        action === 'start' ? 'relay_start' : 'relay_stop',
+        action === 'start' ? { host: status.host, port: status.port } : undefined,
+      );
       if (!isRelayStatus(result)) throw new Error('The relay returned a malformed status.');
       setStatus(result);
       setActionMessage(action === 'start' ? `Relay started at ${result.url}.` : 'Relay stopped.');
@@ -406,6 +425,11 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
     dispatch({ type: 'room_opened', workspaceId, room: id });
     setRoomInput('');
     setMessageQuery('');
+    if (available) {
+      void invoke<unknown>('relay_create_room', { workspaceId, roomId: id }).catch(reason => {
+        setActionError(`Could not persist room #${id}: ${String(reason)}`);
+      });
+    }
   }
 
   function updateDraft(value: string) {
@@ -441,9 +465,9 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
       const plaintext = validateEncryptedPlaintext(cleanBody);
       const rawEnvelope = await invoke<unknown>(
         'relay_e2e_encrypt',
-        buildEncryptArgs(workspace, roomId, RELAY_E2E_DEFAULT_KEY_ID, plaintext),
+        buildEncryptArgs(workspace, roomId, activeKeyId, plaintext),
       );
-      const scope = { workspaceId: workspace, roomId, keyId: RELAY_E2E_DEFAULT_KEY_ID };
+      const scope = { workspaceId: workspace, roomId, keyId: activeKeyId };
       if (!isEncryptedEnvelope(rawEnvelope) || !belongsToEnvelopeScope(rawEnvelope, scope)) {
         throw new Error('The backend returned a malformed encrypted envelope.');
       }
@@ -455,7 +479,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
         await invoke<unknown>('relay_send_envelope', { envelope: rawEnvelope }),
         rawEnvelope,
       );
-      if (receipt.workspaceId !== workspace || receipt.roomId !== roomId || receipt.keyId !== RELAY_E2E_DEFAULT_KEY_ID) {
+      if (receipt.workspaceId !== workspace || receipt.roomId !== roomId || receipt.keyId !== activeKeyId) {
         throw new Error('The relay returned a mismatched envelope receipt.');
       }
       if (activeScopeRef.current.workspaceId === workspace) {
@@ -465,7 +489,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
         }));
       }
       dispatch({ type: 'draft_cleared_if_unchanged', workspaceId: workspace, roomId, sentRawBody: rawBody });
-      safeSetItem(SENDER_KEY, cleanSender);
+      if (cleanSender) safeSetItem(SENDER_KEY, cleanSender);
     } catch (reason) {
       dispatch({ type: 'send_failed', workspaceId: workspace, roomId, error: String(reason) });
     } finally {
@@ -486,7 +510,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
       dispatch({ type: 'send_failed', workspaceId: workspace, roomId, error: 'Select a valid room before sending.' });
       return;
     }
-    if (!cleanSender) {
+    if (!cleanSender && !encryptedMode) {
       dispatch({ type: 'send_failed', workspaceId: workspace, roomId, error: 'Enter a sender name.' });
       return;
     }
@@ -510,7 +534,6 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
       if (!isRelayMessage(result) || !isRoomMessage(result, workspace, roomId)) {
         throw new Error('The relay returned a malformed message.');
       }
-      if (activeScopeRef.current.workspaceId !== workspace) return;
       dispatch({ type: 'send_succeeded', workspaceId: workspace, roomId, message: result, sentRawBody: rawBody });
       safeSetItem(SENDER_KEY, cleanSender);
     } catch (reason) {
@@ -634,6 +657,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
           </section>}
 
           <section className="relay-panel relay-conversation" aria-labelledby="relay-room-heading">
+            {fixedRoom && actionError && <p className="relay-alert" role="alert">{actionError}</p>}
             <div className="relay-room-head">
               <div>
                 <span className="relay-eyebrow">Conversation</span>
@@ -674,7 +698,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
                   }} /> Encrypted room (E2E)
                 </label>
                 <span className="relay-hint">{encryptedMode
-                  ? 'Uses relay_e2e_encrypt → relay_send_envelope and decrypts incoming envelopes.'
+                  ? 'Messages are end-to-end encrypted before leaving this device and decrypted locally.'
                   : 'Plaintext relay messages. Enable encrypted mode to send and read E2E envelopes.'}</span>
               </div>
               {encryptedMode ? <>
@@ -759,11 +783,11 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
                     autoComplete="off" onChange={event => onSenderChange(event.target.value)} />
                 </div>
                 <label htmlFor="relay-body-input">Message</label>
-                <textarea id="relay-body-input" value={body} maxLength={RELAY_MAX_BODY} rows={3}
+                <textarea id="relay-body-input" value={body} maxLength={maxBodyLength} rows={3}
                   placeholder={`Message #${selectedRoom}…`}
                   onChange={event => updateDraft(event.target.value)} onKeyDown={onBodyKeyDown} />
                 <div className="relay-toolbar">
-                  <button type="submit" className="relay-btn relay-primary" disabled={sending || !sender.trim() || !body.trim()}>
+                  <button type="submit" className="relay-btn relay-primary" disabled={sending || (!encryptedMode && !sender.trim()) || !body.trim()}>
                     <Icon name="send" size={14} />
                     {sending ? 'Sending…' : encryptedMode ? 'Send encrypted' : 'Send message'}
                   </button>
@@ -771,12 +795,14 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
                     <Icon name="shield" size={14} />
                     {trustBadgeLabel(peerTrust)}
                   </button>
-                  {encryptedMode && <span className="relay-hint">XChaCha20-Poly1305 · key {RELAY_E2E_DEFAULT_KEY_ID}</span>}
-                  <span className="relay-hint">Enter sends · Shift+Enter adds a new line · {body.length}/{RELAY_MAX_BODY}</span>
+                  {encryptedMode && <span className="relay-hint">XChaCha20-Poly1305 · key {activeKeyId}</span>}
+                  <span className="relay-hint">Enter sends · Shift+Enter adds a new line · {body.length}/{maxBodyLength}</span>
                 </div>
                 {pairingOpen && (
                   <div className="kova-ops-panel" role="region" aria-label="Peer safety-number verification">
                     <p className="relay-hint">Compare 16-block SHA-256 safety numbers out-of-band before marking a peer verified. Room keys are generated with <code>XChaCha20-Poly1305</code> and stay inside the OS keychain / <code>0o600</code> vault (never returned to the UI).</p>
+                    <label className="relay-hint" htmlFor="relay-e2e-key-id">Key ID (for rotation)</label>
+                    <input id="relay-e2e-key-id" aria-label="E2E key ID" value={keyId} maxLength={64} placeholder={RELAY_E2E_DEFAULT_KEY_ID} onChange={e => setKeyId(e.target.value)} />
                     {available && workspaceId && selectedRoom && (
                       <div className="relay-toolbar">
                         <button type="button" className="relay-btn" disabled={keyBusy} onClick={() => {
@@ -789,12 +815,13 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
                           void invoke<{ safetyNumber?: string }>('relay_e2e_generate_key', {
                             workspaceId: targetWs,
                             roomId: targetRoom,
-                            keyId: RELAY_E2E_DEFAULT_KEY_ID,
+                            keyId: activeKeyId,
                           }).then(res => {
                             if (opSeq !== keyOpSeqRef.current || activeScopeRef.current.workspaceId !== targetWs || activeScopeRef.current.selectedRoom !== targetRoom) return;
                             if (res.safetyNumber) {
                               setPeerDigest(res.safetyNumber.replaceAll(' ', ''));
                               setPeerTrust('pending');
+                              writePeerTrust(targetWs, targetRoom, activeKeyId, 'pending');
                             }
                             setRevision(value => value + 1);
                           }).catch(reason => {
@@ -814,7 +841,7 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
                           void invoke<{ safetyNumber?: string }>('relay_e2e_safety_number', {
                             workspaceId: targetWs,
                             roomId: targetRoom,
-                            keyId: RELAY_E2E_DEFAULT_KEY_ID,
+                            keyId: activeKeyId,
                           }).then(res => {
                             if (opSeq !== keyOpSeqRef.current || activeScopeRef.current.workspaceId !== targetWs || activeScopeRef.current.selectedRoom !== targetRoom) return;
                             if (res.safetyNumber) setPeerDigest(res.safetyNumber.replaceAll(' ', ''));
@@ -827,11 +854,11 @@ export default function RelayChat({ workspaceId, incomingDraft = '', onDraftImpo
                         }}>Show safety number</button>
                       </div>
                     )}
-                    <input aria-label="Peer SHA-256 fingerprint" value={peerDigest} placeholder="64 hex chars…" onChange={e => { setPeerDigest(e.target.value); setPeerTrust('pending'); }} />
+                    <input aria-label="Peer SHA-256 fingerprint" value={peerDigest} placeholder="64 hex chars…" onChange={e => { setPeerDigest(e.target.value); setPeerTrust('pending'); writePeerTrust(workspaceId, selectedRoom, activeKeyId, 'pending'); }} />
                     {formattedSafety && <p className="p2-safety-grid">{formattedSafety}</p>}
                     <div className="relay-toolbar">
-                      <button type="button" className="relay-btn" disabled={!formattedSafety} onClick={() => setPeerTrust('verified')}>Mark verified</button>
-                      <button type="button" className="relay-btn" onClick={() => { setPeerTrust('unverified'); setPeerDigest(''); }}>Reset</button>
+                      <button type="button" className="relay-btn" disabled={!formattedSafety} onClick={() => { setPeerTrust('verified'); writePeerTrust(workspaceId, selectedRoom, activeKeyId, 'verified'); }}>Mark verified</button>
+                      <button type="button" className="relay-btn" onClick={() => { setPeerTrust('unverified'); setPeerDigest(''); writePeerTrust(workspaceId, selectedRoom, activeKeyId, 'unverified'); }}>Reset</button>
                     </div>
                   </div>
                 )}

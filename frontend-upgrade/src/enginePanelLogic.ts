@@ -164,7 +164,7 @@ export function repoOverviewChips(overview: RepoOverviewSummary | null): RepoOve
 export function parseMemoryEntries(value: unknown): MemoryEntrySummary[] {
   if (!Array.isArray(value)) throw new Error('Malformed memory list response.');
   const out: MemoryEntrySummary[] = [];
-  for (const item of value.slice(0, 200)) {
+  for (const item of value.slice(0, 500)) {
     if (!isRecord(item)) continue;
     if (
       typeof item.id !== 'string' ||

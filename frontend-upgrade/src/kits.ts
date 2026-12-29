@@ -13,8 +13,8 @@ export type KitItem = {
   version: number;
 };
 
-export const MAX_KITS = 40;
-export const MAX_KIT_CHARS = 200_000;
+export const MAX_KITS = 200;
+export const MAX_KIT_CHARS = 1_000_000;
 
 const KIND_LABELS: Record<KitKind, string> = {
   html: 'HTML',
@@ -210,8 +210,8 @@ export function loadKits(scope: string): KitItem[] {
 }
 
 export function saveKits(scope: string, kits: KitItem[]): void {
-  const bounded = kits.filter(isKitItem).slice(0, MAX_KITS);
-  safeSetItem(kitsStorageKey(scope), JSON.stringify(bounded));
+  const valid = kits.filter(isKitItem);
+  safeSetItem(kitsStorageKey(scope), JSON.stringify(valid));
 }
 
 export function buildKitDownloadFilename(kit: KitItem): string {
@@ -224,7 +224,7 @@ export function buildKitDownloadFilename(kit: KitItem): string {
 }
 
 /** Parses CSV text safely into rows (RFC-4180 style quotes supported, bounded). */
-export function parseCsvRows(content: string, maxRows = 120): { headers: string[]; rows: string[][] } {
+export function parseCsvRows(content: string, maxRows = 1000): { headers: string[]; rows: string[][] } {
   const lines: string[][] = [];
   let row: string[] = [];
   let field = '';

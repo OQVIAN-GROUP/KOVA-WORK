@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   clearMemories,
@@ -37,22 +37,35 @@ export default function MemoryBrowser({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const mountedRef = useRef(true);
+  const loadSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadSeqRef.current += 1;
+    };
+  }, []);
 
   const load = useCallback(async () => {
     if (!available) {
       setLoading(false);
       return;
     }
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError('');
     try {
-      const raw = await listMemories(workspaceId, 100);
+      const raw = await listMemories(workspaceId, 500);
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setItems(parseMemoryEntries(raw));
     } catch (reason) {
+      if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setItems([]);
       setError(errorText(reason));
     } finally {
-      setLoading(false);
+      if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
     }
   }, [available, workspaceId]);
 
@@ -62,11 +75,23 @@ export default function MemoryBrowser({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key !== 'Escape') return;
+      if (editId) {
+        event.preventDefault();
+        setEditId(null);
+      } else if (confirmDeleteId) {
+        event.preventDefault();
+        setConfirmDeleteId(null);
+      } else if (confirmClear) {
+        event.preventDefault();
+        setConfirmClear(false);
+      } else {
+        onClose();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, editId, confirmDeleteId, confirmClear]);
 
   function beginEdit(item: MemoryEntrySummary) {
     setEditId(item.id);

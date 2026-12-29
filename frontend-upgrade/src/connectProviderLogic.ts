@@ -1,7 +1,7 @@
 import type { ProviderStatus } from './providersCatalog.ts';
 
 export const PROVIDERS_CHANGED_EVENT = 'kova:providers-changed';
-export const MAX_API_KEY_LENGTH = 512;
+export const MAX_API_KEY_LENGTH = 4096;
 
 export type ApiKeyValidationResult =
   | { ok: true; value: string }
@@ -12,12 +12,7 @@ export type ApiKeyValidationResult =
  * Requires `authMethod === 'api_key'` and a non-empty `secretName`.
  */
 export function connectableProviders(items: readonly ProviderStatus[]): ProviderStatus[] {
-  return items.filter(
-    (item) =>
-      item.authMethod === 'api_key' &&
-      typeof item.secretName === 'string' &&
-      item.secretName.trim().length > 0,
-  );
+  return items.filter((item) => item.authMethod === 'api_key');
 }
 
 /**

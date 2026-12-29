@@ -28,11 +28,11 @@ export type SyntaxCheckResult = {
 
 export const CONTEXT_MAX_PATH_CHARS = 512;
 export const CONTEXT_MAX_REPO_CHARS = 1024;
-export const CONTEXT_MAX_ITEMS = 200;
+export const CONTEXT_MAX_ITEMS = 2000;
 export const CONTEXT_MAX_RELATED_PATH_CHARS = 1024;
 export const CONTEXT_MAX_OUTLINE_CHARS = 256 * 1024;
 export const CONTEXT_MAX_SYNTAX_CHARS = 256 * 1024;
-export const CONTEXT_MAX_PREVIEW_LINES = 400;
+export const CONTEXT_MAX_PREVIEW_LINES = 2000;
 
 export const MALFORMED_RELATED_FILES = 'The backend returned malformed dependency data.';
 export const MALFORMED_OUTLINE = 'The backend returned a malformed outline.';
@@ -108,10 +108,10 @@ export function validateSyntaxContent(raw: unknown): string {
 }
 
 function parseRelativePathArray(value: unknown, field: string): string[] {
-  if (!Array.isArray(value) || value.length > CONTEXT_MAX_ITEMS) {
+  if (!Array.isArray(value)) {
     throw new Error(`${MALFORMED_RELATED_FILES} Invalid ${field}.`);
   }
-  return value.map((item) => {
+  return value.slice(0, CONTEXT_MAX_ITEMS).map((item) => {
     if (!isSafeRelativePath(item, CONTEXT_MAX_RELATED_PATH_CHARS)) {
       throw new Error(`${MALFORMED_RELATED_FILES} Invalid ${field} entry.`);
     }
@@ -301,7 +301,7 @@ export type SliceResult = {
 
 export const CONTEXT_MAX_MAP_CHARS = 256 * 1024;
 export const CONTEXT_MAX_SYMBOL_HITS = 500;
-export const CONTEXT_MAX_FUNCTION_EDGES = 64;
+export const CONTEXT_MAX_FUNCTION_EDGES = 512;
 export const CONTEXT_MAX_SLICE_LINES = 5000;
 export const CONTEXT_MAX_SYMBOL_QUERY_CHARS = 1024;
 
@@ -321,25 +321,25 @@ export function parseRepoMap(value: unknown): RepoMapResult {
     typeof record.truncated !== 'boolean' ||
     (record.cached !== undefined && typeof record.cached !== 'boolean') ||
     typeof record.map !== 'string' ||
-    record.map.length > CONTEXT_MAX_MAP_CHARS ||
     record.map.includes('\0')
   ) {
     throw new Error(MALFORMED_REPO_MAP);
   }
+  const overLimit = record.map.length > CONTEXT_MAX_MAP_CHARS;
   return {
     filesScanned: record.filesScanned,
     bytes: record.bytes,
-    truncated: record.truncated,
+    truncated: record.truncated || overLimit,
     cached: record.cached === true,
-    map: record.map,
+    map: overLimit ? record.map.slice(0, CONTEXT_MAX_MAP_CHARS) : record.map,
   };
 }
 
 export function parseSymbolHits(value: unknown): SymbolHit[] {
-  if (!Array.isArray(value) || value.length > CONTEXT_MAX_SYMBOL_HITS) {
+  if (!Array.isArray(value)) {
     throw new Error(MALFORMED_SYMBOLS);
   }
-  return value.map((item) => {
+  return value.slice(0, CONTEXT_MAX_SYMBOL_HITS).map((item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
       throw new Error(MALFORMED_SYMBOLS);
     }
@@ -360,10 +360,10 @@ export function parseSymbolHits(value: unknown): SymbolHit[] {
 }
 
 export function parseFunctionEdges(value: unknown): FunctionEdge[] {
-  if (!Array.isArray(value) || value.length > CONTEXT_MAX_FUNCTION_EDGES) {
+  if (!Array.isArray(value)) {
     throw new Error(MALFORMED_FUNCTION_EDGES);
   }
-  return value.map((item) => {
+  return value.slice(0, CONTEXT_MAX_FUNCTION_EDGES).map((item) => {
     if (!item || typeof item !== 'object' || Array.isArray(item)) {
       throw new Error(MALFORMED_FUNCTION_EDGES);
     }

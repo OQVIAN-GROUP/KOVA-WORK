@@ -73,28 +73,34 @@ function ProviderHealthCheck() {
   const [id, setId] = useState('');
   const [result, setResult] = useState('');
   const [busy, setBusy] = useState(false);
+  const mountedRef = useRef(true);
   useEffect(() => {
-    let active = true;
+    mountedRef.current = true;
     invoke<ProviderStatus[]>('providers_list').then(items => {
-      if (!active) return;
-      const candidates = items.filter(p => p.enabled && (p.ready || p.authMethod === 'local'));
+      if (!mountedRef.current) return;
+      const candidates = items.filter(p => p.enabled && (
+        p.ready ||
+        p.authMethod === 'local' ||
+        p.authMethod === 'subscription'
+      ));
       setProviders(candidates);
       setId(candidates[0]?.id ?? '');
-    }).catch(() => { if (active) setResult('Could not detect configured providers.'); });
-    return () => { active = false; };
+    }).catch(() => { if (mountedRef.current) setResult('Could not detect configured providers.'); });
+    return () => { mountedRef.current = false; };
   }, []);
   async function check() {
     setBusy(true);
     setResult('Checking live model catalog…');
     try {
       const catalog = await invoke<ModelCatalogResult>('providers_fetch_catalog', { providerId: id });
+      if (!mountedRef.current) return;
       const status = catalog.statuses.find(s => s.providerId === id);
       setResult(status?.ok && status.modelCount > 0
         ? `Connected · ${status.modelCount} models available.`
         : 'Provider could not return a live model catalog. Check its login, key, or local server.');
     } catch {
-      setResult('Live provider check failed. Check provider settings.');
-    } finally { setBusy(false); }
+      if (mountedRef.current) setResult('Live provider check failed. Check provider settings.');
+    } finally { if (mountedRef.current) setBusy(false); }
   }
   async function copyDiagnostics() {
     setBusy(true);
@@ -102,9 +108,9 @@ function ProviderHealthCheck() {
       const bundle = await invoke<unknown>('engine_export_diagnostics');
       if (!bundle || typeof bundle !== 'object' || !('schemaVersion' in bundle)) throw new Error();
       await navigator.clipboard.writeText(JSON.stringify(bundle, null, 2));
-      setResult('Diagnostics copied.');
-    } catch { setResult('Could not copy diagnostics. Use Save diagnostics in Diagnostics.'); }
-    finally { setBusy(false); }
+      if (mountedRef.current) setResult('Diagnostics copied.');
+    } catch { if (mountedRef.current) setResult('Could not copy diagnostics. Use Save diagnostics in Diagnostics.'); }
+    finally { if (mountedRef.current) setBusy(false); }
   }
   return <div className="wizard-result-block">
     <p>Configured providers</p>

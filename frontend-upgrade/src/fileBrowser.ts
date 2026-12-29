@@ -2,7 +2,7 @@
 
 export const FS_MAX_PATH_CHARS = 1024;
 export const FS_MAX_WRITE_BYTES = 10 * 1024 * 1024;
-export const FS_DIR_DISPLAY_LIMIT = 500;
+export const FS_DIR_DISPLAY_LIMIT = 2000;
 export const CONFIG_MAX_TEXT_CHARS = 256 * 1024;
 
 export type DirEntryInfo = {

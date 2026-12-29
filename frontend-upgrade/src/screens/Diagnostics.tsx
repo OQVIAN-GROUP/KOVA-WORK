@@ -333,7 +333,7 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
         { icon: 'activity', title: 'Usage & token summary', description: 'Track turns, input/output tokens, cache hit rate, estimated savings, and spend.', command: 'usage_summary' },
         { icon: 'layers', title: 'Agent & model breakdown', description: 'Compare relative token consumption and cost grouped by agent and model.', command: 'usage_list' },
         { icon: 'list', title: 'Audit trail view', description: 'Filter recorded audit entries by category and export global JSONL logs.', command: 'audit_list' },
-        { icon: 'shield', title: 'Harness diagnostics', description: 'Inspect active file leases, agent handoffs, and circuit breaker states.', command: 'harness_lease_list' },
+        { icon: 'shield', title: 'Harness diagnostics', description: 'Inspect active file leases, agent handoffs, and agent health states.', command: 'harness_lease_list' },
       ]}
     /> : <>
       <nav className="ops-tabs" aria-label="Diagnostics views">{tabs.map(item => <button type="button" key={item}
@@ -381,7 +381,7 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
             <strong>{handoff.taskId}</strong> · {handoff.fromAgent} → {handoff.toAgent} · {handoff.verifyStatus}
             <p>{handoff.goal} · {handoff.nextStep}</p><small>{date(handoff.createdAt)}</small>
           </li>)}</ul>{data.totalHandoffs > data.handoffs.length && <p className="settings-truncation" role="status">Showing the first {data.handoffs.length} of {data.totalHandoffs} handoffs.</p>}</> : <p>No handoffs.</p>}</section>
-          <section><h3>Circuit breakers</h3>{data.breakers.length ? <><ul>{data.breakers.map(breaker => <li key={breaker.agentId}>
+          <section><h3>Agent health guards</h3>{data.breakers.length ? <><ul>{data.breakers.map(breaker => <li key={breaker.agentId}>
             {breaker.agentId} · {breaker.state} · {breaker.consecutiveFailures} consecutive failures
           </li>)}</ul>{data.totalBreakers > data.breakers.length && <p className="settings-truncation" role="status">Showing the first {data.breakers.length} of {data.totalBreakers} breaker records.</p>}</> : <p>No breaker records.</p>}</section>
         </>}

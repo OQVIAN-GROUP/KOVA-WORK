@@ -1,5 +1,5 @@
 export const WEBHOOK_DEFAULT_PORT = 47821;
-export const WEBHOOK_MAX_EVENTS = 100;
+export const WEBHOOK_MAX_EVENTS = 1000;
 export const WEBHOOK_MAX_SECRET_BYTES = 16384;
 export const WEBHOOK_SECRET_PREFIX = 'webhook_';
 export const WEBHOOK_HOOK_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
@@ -118,7 +118,7 @@ export function webhookSecretValidationError(hookId: string, secret: string): st
   if (!isValidWebhookHookId(id)) {
     return 'Hook IDs must be 1-128 characters using letters, numbers, hyphens or underscores.';
   }
-  if (!secret) return 'Enter a secret value.';
+  if (!secret.trim()) return 'Enter a secret value.';
   if (new TextEncoder().encode(secret).length > WEBHOOK_MAX_SECRET_BYTES) {
     return `Secret value must be ${WEBHOOK_MAX_SECRET_BYTES} bytes or fewer.`;
   }

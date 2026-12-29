@@ -885,10 +885,10 @@ const PromptBar: React.FC<PromptBarProps> = ({
       }
     }
 
-    // --- Backspace on empty prompt (or at index 0) removes last attached file/context chip ---
+    // --- Backspace on empty prompt (or at index 0 with no selection) removes last attached file/context chip ---
     if (e.key === 'Backspace') {
       const input = inputRef.current;
-      if (input && (!draft?.trim() || input.selectionStart === 0)) {
+      if (input && input.selectionStart === 0 && input.selectionEnd === 0 && !draft?.trim()) {
         if (attachments.length > 0) {
           e.preventDefault();
           setAttachments(prev => prev.slice(0, -1));
@@ -915,11 +915,13 @@ const PromptBar: React.FC<PromptBarProps> = ({
     if (e.key === 'Escape') {
       if (open) {
         e.preventDefault();
+        e.stopPropagation();
         setDismissed(true);
         closeMenus();
       } else if (busy && latest.current.onStop) {
         // Nothing open: stop active generation
         e.preventDefault();
+        e.stopPropagation();
         latest.current.onStop();
       }
       return;

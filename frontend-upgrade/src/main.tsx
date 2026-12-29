@@ -523,7 +523,6 @@ function App() {
   const [refreshTick,setRefreshTick] = useState(0);
 
   async function handlePaletteAction(actionId: string) {
-    setPaletteStatus('');
     if (actionId === 'shortcuts-open') {
       setShortcutsOpen(true);
       return;
@@ -559,7 +558,8 @@ function App() {
         await invoke('evals_benchmark_context');
         setPaletteStatus('Context benchmark complete. Open Evals for details.');
       } else if (actionId === 'checkpoint-save') {
-        await invoke('checkpoint_save', { label: 'palette-snapshot' });
+        const repoCwd = safeGetItem('kova-repo-cwd')?.trim() || undefined;
+        await invoke('checkpoint_save', repoCwd ? { label: 'palette-snapshot', repoCwd } : { label: 'palette-snapshot' });
         setPaletteStatus('Saved rollback checkpoint.');
       }
     } catch (reason) {
@@ -665,16 +665,17 @@ function App() {
         menuTriggerRef.current?.focus();
       }
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'c' && e.shiftKey && !e.isComposing) {
-        // Ctrl/Cmd+Shift+C copy last assistant response
+        // Ctrl/Cmd+Shift+C copy last agent response
         e.preventDefault();
-        const lastMsg = document.querySelector<HTMLElement>('.kova-msg-ai');
+        const msgs = document.querySelectorAll<HTMLElement>('.kova-msg-ai');
+        const lastMsg = msgs.length > 0 ? msgs[msgs.length - 1] : null;
         if (lastMsg) {
           void navigator.clipboard.writeText(lastMsg.textContent ?? '').then(
-            () => emitToast({ category: 'product_updates', title: 'Copied last assistant response' }),
+            () => emitToast({ category: 'product_updates', title: 'Copied last agent response' }),
             () => emitToast({ category: 'question_permission', title: 'Failed to copy last response' })
           );
         } else {
-          emitToast({ category: 'product_updates', title: 'No assistant response found' });
+          emitToast({ category: 'product_updates', title: 'No agent response found' });
         }
         return;
       }

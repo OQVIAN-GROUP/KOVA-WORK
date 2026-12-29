@@ -18,7 +18,7 @@ export function parseGroups(raw: string | null): Group[] {
     if (!Array.isArray(value)) return [];
     return value.filter((item): item is Group => !!item && typeof item === 'object' &&
       typeof item.id === 'string' && isValidRoomId(item.id) && item.id.startsWith(GROUP_PREFIX) &&
-      typeof item.name === 'string' && !!item.name.trim() && item.name.length <= 64 &&
+      typeof item.name === 'string' && !!item.name.trim() && item.name.length <= 120 &&
       Array.isArray(item.members) && item.members.every(isGroupMember) &&
       Array.isArray(item.messages) && item.messages.every((message: unknown) => typeof message === 'string'));
   } catch { return []; }

@@ -56,6 +56,7 @@ export default function WebhookServer({
   const [hookId, setHookId] = useState('');
   const [secretValue, setSecretValue] = useState('');
   const [savingSecret, setSavingSecret] = useState(false);
+  const [deletingSecret, setDeletingSecret] = useState<string | null>(null);
   const [secretError, setSecretError] = useState('');
   const [secretNotice, setSecretNotice] = useState('');
   const [statusRevision, setStatusRevision] = useState(0);
@@ -88,6 +89,15 @@ export default function WebhookServer({
   }, [available, workspaceId, statusRevision]);
 
   useEffect(() => {
+    setEvents(null);
+    setEventsError('');
+    setSecretKeys(null);
+    setSecretsError('');
+    setStatus(null);
+    setStatusError('');
+  }, [workspaceId]);
+
+  useEffect(() => {
     if (!available || !workspaceId) return;
     const gate = eventsGate.current;
     const token = gate.next();
@@ -96,7 +106,7 @@ export default function WebhookServer({
     invoke<unknown>('webhook_events_list').then((result) => {
       if (!gate.isCurrent(token)) return;
       const loaded = parseWebhookEventList(result);
-      setEvents((current) => mergeWebhookEvents(current ?? [], loaded));
+      setEvents(mergeWebhookEvents([], loaded));
     }).catch((reason) => {
       if (gate.isCurrent(token)) setEventsError(String(reason));
     }).finally(() => {
@@ -147,11 +157,14 @@ export default function WebhookServer({
     };
   }, [available, workspaceId]);
 
-  useEffect(() => () => {
-    mountedRef.current = false;
-    statusGate.current.invalidate();
-    eventsGate.current.invalidate();
-    secretsGate.current.invalidate();
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      statusGate.current.invalidate();
+      eventsGate.current.invalidate();
+      secretsGate.current.invalidate();
+    };
   }, []);
 
   const loading = available && Boolean(workspaceId) && (statusLoading || eventsLoading || secretsLoading
@@ -241,6 +254,25 @@ export default function WebhookServer({
     }
   }
 
+  async function deleteHookSecret(key: string) {
+    if (!available || secretBusyRef.current) return;
+    secretBusyRef.current = true;
+    setDeletingSecret(key);
+    setSecretError('');
+    setSecretNotice('');
+    try {
+      await invoke<unknown>('secrets_delete', { name: key });
+      if (!mountedRef.current) return;
+      setSecretNotice(`Deleted webhook secret ${key} from the Vault.`);
+      setSecretsRevision((value) => value + 1);
+    } catch (reason) {
+      if (mountedRef.current) setSecretError(`Could not delete ${key}: ${String(reason)}`);
+    } finally {
+      secretBusyRef.current = false;
+      if (mountedRef.current) setDeletingSecret(null);
+    }
+  }
+
   return <main className="kova-diagnostics kova-ops ops-v1 webhook-screen">
     <header>
       <div>
@@ -261,8 +293,8 @@ export default function WebhookServer({
           message="Open the Tauri desktop app to start the loopback webhook listener and manage hook secrets."
           capabilities={[
             { icon: 'branch', title: 'Loopback HTTP listener', description: 'Bind strictly to 127.0.0.1 with configurable port and live start/stop control.', command: 'webhook_server_start' },
-            { icon: 'shield', title: 'Write-only hook secrets', description: 'Store webhook_<hookId> secrets in the Vault for x-md-webhook-secret validation.', command: 'secrets_set' },
-            { icon: 'activity', title: 'Inbound event buffer', description: 'Inspect up to 100 recent inbound webhook payloads with expandable JSON.', command: 'webhook_events_list' },
+            { icon: 'shield', title: 'Write-only hook secrets', description: 'Store webhook_<hookId> secrets in the Vault for x-kova-webhook-secret validation.', command: 'secrets_set' },
+            { icon: 'activity', title: 'Inbound event buffer', description: 'Inspect up to 1000 recent inbound webhook payloads with expandable JSON.', command: 'webhook_events_list' },
           ]}
         />
       : !workspaceId
@@ -306,7 +338,7 @@ export default function WebhookServer({
                 <div className="ops-stat">
                   <span className="ops-stat-label">Events</span>
                   <strong>{events?.length ?? status.eventCount}</strong>
-                  <small>Buffered inbound events · max 100</small>
+                  <small>Buffered inbound events · max 1000</small>
                 </div>
               </div>
               <div className="wh-controls">
@@ -356,7 +388,7 @@ export default function WebhookServer({
                 <span className="kova-ops-meta">Vault key · webhook_&lt;hookId&gt;</span>
               </div>
               <p className="kova-ops-meta">
-                Inbound <code>POST /hooks/&lt;hookId&gt;</code> requests must send header <code>x-md-webhook-secret</code> matching
+                Inbound <code>POST /hooks/&lt;hookId&gt;</code> requests must send header <code>x-kova-webhook-secret</code> matching
                 the Vault entry <code>webhook_&lt;hookId&gt;</code>. Values are write-only and never shown here.
               </p>
               <form className="kova-ops-form" onSubmit={saveHookSecret} noValidate>
@@ -375,7 +407,7 @@ export default function WebhookServer({
                   <span className="ops-hint">Saved to the Vault and never displayed again.</span>
                 </div>
                 <div className="kova-ops-row">
-                  <button type="submit" className="kova-ops-primary" disabled={savingSecret || !hookId.trim() || !secretValue}>
+                  <button type="submit" className="kova-ops-primary" disabled={savingSecret || !hookId.trim() || !secretValue.trim()}>
                     <Icon name="shield" size={14} />
                     {savingSecret ? 'Saving…' : 'Save hook secret'}
                   </button>
@@ -404,6 +436,10 @@ export default function WebhookServer({
                     return <li key={key}>
                       <span className="ops-code-chip">{key}</span>
                       {hook && <span className="ops-hint">hook {hook}</span>}
+                      <button type="button" className="ops-btn ops-btn--sm" disabled={deletingSecret !== null || savingSecret}
+                        onClick={() => void deleteHookSecret(key)}>
+                        {deletingSecret === key ? 'Deleting…' : 'Delete'}
+                      </button>
                     </li>;
                   })}</ul>
                   : <p className="kova-ops-meta">No webhook_* secrets are stored in the Vault yet. Save one above before sending webhook requests.</p>}

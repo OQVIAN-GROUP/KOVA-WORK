@@ -262,7 +262,7 @@ const INITIAL_CONVERSATIONS: Record<Workspace, Conversation[]> = {
       group: 'Recent conversations',
       name: 'LYRA',
       initials: 'L',
-      role: 'Personal AI assistant',
+      role: 'Personal AI agent',
       department: 'Personal',
       isAgent: true,
       agentKind: 'personal-assistant',
@@ -277,7 +277,7 @@ const INITIAL_CONVERSATIONS: Record<Workspace, Conversation[]> = {
           author: 'LYRA',
           initials: 'L',
           time: '10:15 AM',
-          text: 'Good morning. I am your personal AI assistant (distinct from any company orchestrator). Demo messages stay local only.',
+          text: 'Good morning. I am your personal AI agent (distinct from any company orchestrator). Demo messages stay local only.',
         },
       ],
     },
@@ -675,10 +675,10 @@ function PeopleDemo({ workspace }: PeopleProps) {
             <button
               type="button"
               className="people-btn icon-only"
-              aria-label="Insert checkmark emoji"
+              aria-label="Insert thumbs up emoji"
               onClick={() => setDraft((prev) => `${prev}${prev ? ' ' : ''}👍`)}
             >
-              ☺
+              👍
             </button>
             <button
               type="submit"
@@ -760,7 +760,7 @@ function PeopleDemo({ workspace }: PeopleProps) {
               <span className="people-info-label">Role type</span>
               <span className="people-badge blue">
                 {active.agentKind === 'personal-assistant'
-                  ? 'Personal AI assistant'
+                  ? 'Personal AI agent'
                   : 'Orchestrator'}
               </span>
             </div>

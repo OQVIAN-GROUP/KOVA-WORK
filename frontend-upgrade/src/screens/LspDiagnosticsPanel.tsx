@@ -41,7 +41,7 @@ export default function LspDiagnosticsPanel() {
   }
 
   return <div className="ctx-panel">
-    <section className="kova-ops-panel ctx-form" aria-labelledby="ctx-lsp-heading">
+    <form className="kova-ops-panel ctx-form" aria-labelledby="ctx-lsp-heading" onSubmit={e => { e.preventDefault(); void run(); }} noValidate>
       <div className="kova-ops-head"><div>
         <h2 id="ctx-lsp-heading">Compiler diagnostics</h2>
         <p className="ops-hint">Run local Rust, TypeScript and Python checks for a trusted repository.</p>
@@ -77,12 +77,12 @@ export default function LspDiagnosticsPanel() {
         </div>
       </div>
       <div className="kova-ops-row">
-        <button type="button" className="ops-btn ctx-primary" disabled={loading} onClick={() => void run()}>
+        <button type="submit" className="ops-btn ctx-primary" disabled={loading}>
           {loading ? 'Running checks…' : 'Run diagnostics'}
         </button>
         <span className="ops-hint">Compiler checks run locally and may execute project build scripts.</span>
       </div>
-    </section>
+    </form>
     {loading && <LoadingSkeleton label="Running compiler checks…" count={3} variant="row" />}
     {error && <div className="ops-alert" role="alert">{error}</div>}
     {report && <section className="kova-ops-panel ctx-form" aria-labelledby="ctx-lsp-results">
@@ -102,7 +102,7 @@ export default function LspDiagnosticsPanel() {
             <span>{d.message}</span><small>{d.source}</small>
           </li>)}
         </ul> : <EmptyState title="No matching diagnostics" description="Try changing the filters to see more results." />}</>}
-      {report.diagnostics.length === 60 && <p className="ops-hint">Showing up to 60 diagnostics.</p>}
+      {report.diagnostics.length === 500 && <p className="ops-hint">Showing up to 500 diagnostics.</p>}
     </section>}
   </div>;
 }

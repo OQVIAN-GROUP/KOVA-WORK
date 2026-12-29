@@ -185,7 +185,7 @@ export function createPeopleController({ invoke }: { invoke: PeopleInvoker }): P
     }
   }
 
-  async function loadPeople(): Promise<void> {
+  async function loadPeople(preserveCurrent = false): Promise<void> {
     const workspaceId = state.workspaceId;
     if (!workspaceId) {
       peopleGate.invalidate();
@@ -203,15 +203,19 @@ export function createPeopleController({ invoke }: { invoke: PeopleInvoker }): P
     const token = gate.next();
     const preferred = selectAfterLoad;
     selectAfterLoad = null;
-    messageGate.invalidate();
-    update({
-      people: null,
-      peopleLoading: true,
-      peopleError: '',
-      selectedId: '',
-      addError: '',
-      messageState: emptyMessages(),
-    });
+    if (!preserveCurrent) {
+      messageGate.invalidate();
+      update({
+        people: null,
+        peopleLoading: true,
+        peopleError: '',
+        selectedId: '',
+        addError: '',
+        messageState: emptyMessages(),
+      });
+    } else {
+      update({ peopleLoading: true, peopleError: '' });
+    }
     try {
       const result = await invoke('people_list', { workspaceId });
       if (!gate.isCurrent(token)) return;
@@ -225,10 +229,14 @@ export function createPeopleController({ invoke }: { invoke: PeopleInvoker }): P
         : valid[0]?.id ?? '';
       update({ people: valid, selectedId: nextSelectedId, peopleLoading: false });
       const selectedPerson = valid.find((person) => person.id === nextSelectedId);
-      if (selectedPerson) void loadMessagesFor(workspaceId, selectedPerson);
+      if (selectedPerson && (!preserveCurrent || state.messageState.key !== recordKey(workspaceId, selectedPerson.id))) {
+        void loadMessagesFor(workspaceId, selectedPerson);
+      }
     } catch (reason) {
       if (!gate.isCurrent(token)) return;
-      update({ people: [], peopleLoading: false, peopleError: String(reason) });
+      update(preserveCurrent
+        ? { peopleLoading: false, peopleError: String(reason) }
+        : { people: [], peopleLoading: false, peopleError: String(reason) });
     }
   }
 
@@ -363,7 +371,7 @@ export function createPeopleController({ invoke }: { invoke: PeopleInvoker }): P
         };
       });
       revisions = bumpContactsRevision(revisions);
-      reload = loadPeople();
+      reload = loadPeople(true);
       succeeded = true;
     } catch (reason) {
       if (gate.isCurrent(token)) update({ addError: String(reason) });

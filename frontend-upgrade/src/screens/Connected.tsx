@@ -103,9 +103,24 @@ export default function Connected({ workspaceId, workspace }: { workspaceId: str
   const [channel, setChannel] = useState<CommsChannel>('internal');
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  const mountedRef = useRef(true);
+  const workspaceIdRef = useRef(workspaceId);
+  workspaceIdRef.current = workspaceId;
 
   useEffect(() => {
-    if (!desktop || !workspaceId) return;
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!desktop) return;
+    if (!workspaceId) {
+      setPeople([]);
+      setLoading(false);
+      setError('');
+      setAdding(false);
+      return;
+    }
     let active = true;
     setLoading(true); setError(''); setPeople([]);
     void invoke<unknown>('people_list', { workspaceId }).then(raw => {
@@ -126,13 +141,21 @@ export default function Connected({ workspaceId, workspace }: { workspaceId: str
       const person = desktop ? await invoke<unknown>('people_upsert', {
         workspaceId: scope, id, name: name.trim(), role: role.trim(), email: email.trim(), channel,
       }) : { workspaceId: scope, id, name: name.trim(), role: role.trim(), email: email.trim(), channel, updatedAt: Date.now() };
+      if (!mountedRef.current || (desktop && workspaceIdRef.current !== scope)) return;
       if (!isPersonRecord(person) || person.workspaceId !== scope) throw new Error('Invalid contact response.');
-      const next = [person, ...people];
-      if (!desktop && !savePreviewContacts(scope, next)) throw new Error('Could not save this preview contact on this device.');
-      setPeople(next);
+      setPeople(prev => {
+        const next = [person, ...prev];
+        if (!desktop && !savePreviewContacts(scope, next)) {
+          setError('Could not save this preview contact on this device.');
+        }
+        return next;
+      });
       setName(''); setRole(''); setEmail(''); setChannel('internal'); setAdding(false);
-    } catch (reason) { setError(String(reason)); }
-    finally { setBusy(false); }
+    } catch (reason) {
+      if (mountedRef.current && (!desktop || workspaceIdRef.current === scope)) setError(String(reason));
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
   }
 
   return <main className="connected-page">

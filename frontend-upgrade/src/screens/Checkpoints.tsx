@@ -35,6 +35,7 @@ export default function Checkpoints() {
   const [diff, setDiff] = useState<CheckpointDiff | null>(null);
   const [diffError, setDiffError] = useState('');
   const [diffBusy, setDiffBusy] = useState(false);
+  const [diffLoadingId, setDiffLoadingId] = useState<string | null>(null);
   const [worktreeCwd, setWorktreeCwd] = useState('');
   const [summary, setSummary] = useState<GitDiffSummary | null>(null);
   const [summaryError, setSummaryError] = useState('');
@@ -128,7 +129,8 @@ export default function Checkpoints() {
   }
   async function pruneOldCheckpoints() {
     if (!available || !repoCwd || busy || pruning) return;
-    const keep = Math.max(1, Math.min(200, Math.round(Number(pruneKeep) || 20)));
+    const rawKeep = Number(pruneKeep);
+    const keep = Number.isFinite(rawKeep) ? Math.max(1, Math.min(200, Math.round(rawKeep))) : 20;
     if (!window.confirm(`Permanently prune older checkpoints in ${repoCwd}, keeping the newest ${keep}?`)) return;
     setPruning(true);
     setMessage('');
@@ -167,6 +169,7 @@ export default function Checkpoints() {
   async function loadCheckpointDiff(id: string) {
     if (!available || !loadedPath || diffBusy) return;
     setDiffBusy(true);
+    setDiffLoadingId(id);
     setDiffError('');
     try {
       const raw = await invoke<unknown>('checkpoint_diff', { id, repoCwd: loadedPath });
@@ -176,6 +179,7 @@ export default function Checkpoints() {
       setDiffError(`Could not load checkpoint diff: ${String(error)}`);
     } finally {
       setDiffBusy(false);
+      setDiffLoadingId(null);
     }
   }
   async function loadWorktreeDiff() {
@@ -267,7 +271,7 @@ export default function Checkpoints() {
           <button type="button" className="ops-btn" disabled={!available || !repoCwd || busy || pruning} onClick={() => run('list')}>Load checkpoints</button>
         </div>
         <div className="ops-form-row">
-          <label>Checkpoint label <input placeholder="before-refactor" value={label} onChange={e => setLabel(e.target.value)} maxLength={80} disabled={busy || pruning} /></label>
+          <label>Checkpoint label <input placeholder="before-refactor" value={label} onChange={e => setLabel(e.target.value)} maxLength={160} disabled={busy || pruning} /></label>
           <button className="kova-ops-primary" type="button" disabled={!available || !repoCwd || busy || pruning} onClick={() => run('save')}>Save checkpoint</button>
         </div>
       </section>
@@ -316,9 +320,9 @@ export default function Checkpoints() {
       </div>
     </section>}
     {loadedPath && <section><h2>Saved checkpoints</h2>{items.length ? <><ul>{items.map(item => <li key={item.id} className="settings-row">
-      <div><strong>{item.label || item.id}{isProtectedCheckpoint(item.label || item.id) && <span className="cp-badge cp-badge--prot">Prot</span>}</strong><small>{item.id}</small><small>{new Date(item.createdAt).toLocaleString()}</small></div>
+      <div><strong>{item.label || item.id}{isProtectedCheckpoint(item.label) && <span className="cp-badge cp-badge--prot">Prot</span>}</strong><small>{item.id}</small><small>{new Date(item.createdAt).toLocaleString()}</small></div>
       <div className="settings-form">
-        <button type="button" disabled={busy || diffBusy} onClick={() => void loadCheckpointDiff(item.id)}>{diffBusy && diff && diff.id === item.id ? 'Loading diff…' : 'View diff'}</button>
+        <button type="button" disabled={busy || diffBusy} onClick={() => void loadCheckpointDiff(item.id)}>{diffBusy && diffLoadingId === item.id ? 'Loading diff…' : 'View diff'}</button>
         <button type="button" disabled={busy} onClick={() => requestRestore(item.id)}>Restore</button>
       </div>
     </li>)}</ul>{total > items.length && <p className="settings-truncation" role="status">Showing the newest {items.length} of {total} checkpoints. Older snapshots remain in Git refs.</p>}</> : <p className="settings-state">No checkpoints found. Save one to record tracked changes.</p>}</section>}
@@ -339,43 +343,45 @@ export default function Checkpoints() {
             </table>
           </>}
     </section>}
-    <section>
-      <h2>Working tree diff</h2>
-      <p className="settings-hint">Read-only <code>git status --short</code> and <code>git diff</code> for the chosen directory. Large diffs are truncated at 512 KB.</p>
-      <div className="settings-form">
-        <label>Directory (optional) <input value={worktreeCwd} onChange={e => { setWorktreeCwd(e.target.value); setSummaryError(''); }} placeholder={repoCwd || 'Backend working directory'} disabled={summaryBusy} /></label>
-        <button type="button" disabled={!available || summaryBusy} onClick={() => void loadWorktreeDiff()}>{summaryBusy ? 'Loading…' : 'Load diff summary'}</button>
-      </div>
-      {summaryError && <p role="alert">{summaryError}</p>}
-      {summary && <>
-        <p role="status">{summary.ok ? `Status and diff loaded for ${summary.cwd}.` : `Git status failed for ${summary.cwd}.`}</p>
-        {summary.truncated && <p role="status">Diff truncated to the first 512 KB.</p>}
-        <h3>Status</h3>
-        <pre aria-label="Working tree status">{summary.status || 'Working tree clean.'}</pre>
-        <h3>Diff</h3>
-        <pre aria-label="Working tree diff">{summary.diff || 'No tracked changes.'}</pre>
-      </>}
-    </section>
-    <section>
-      <h2>Replay timeline</h2>
-      <p className="settings-hint">Replay events are stored in <code>replay.json</code> and capped at the newest 200 events. Events are opaque JSON supplied by callers.</p>
-      <div className="settings-form">
-        <button type="button" disabled={!available || replayBusy} onClick={() => void loadReplay()}>{replayBusy ? 'Working…' : 'Load replay timeline'}</button>
-      </div>
-      <form onSubmit={appendReplay} noValidate>
-        <label htmlFor="checkpoint-replay-event">Append replay event (JSON)</label>
-        <textarea id="checkpoint-replay-event" rows={3} value={replayEvent} disabled={replayBusy} placeholder={'{"type":"note","detail":"reviewed diff"}'} onChange={e => { setReplayEvent(e.target.value); setReplayError(''); setReplayNotice(''); }} />
+    {available && <>
+      <section>
+        <h2>Working tree diff</h2>
+        <p className="settings-hint">Read-only <code>git status --short</code> and <code>git diff</code> for the chosen directory. Large diffs are truncated at 512 KB.</p>
         <div className="settings-form">
-          <button type="submit" disabled={!available || replayBusy || !replayEvent.trim()}>Append event</button>
+          <label>Directory (optional) <input value={worktreeCwd} onChange={e => { setWorktreeCwd(e.target.value); setSummaryError(''); }} placeholder={repoCwd || 'Backend working directory'} disabled={summaryBusy} /></label>
+          <button type="button" disabled={summaryBusy} onClick={() => void loadWorktreeDiff()}>{summaryBusy ? 'Loading…' : 'Load diff summary'}</button>
         </div>
-      </form>
-      {replayError && <p role="alert">{replayError}</p>}
-      {replayNotice && <p role="status">{replayNotice}</p>}
-      {replay && (replay.events.length
-        ? <><p className="settings-hint">{replay.events.length} of {replay.total} event{replay.total === 1 ? '' : 's'} shown{replay.truncated ? ' (limited to newest 200)' : ''}.</p>
-          <ol>{replay.events.map((event, index) => <li key={index}><pre>{formatReplayEvent(event)}</pre></li>)}</ol></>
-        : <p className="settings-state">No replay events recorded yet.</p>)}
-    </section>
+        {summaryError && <p role="alert">{summaryError}</p>}
+        {summary && <>
+          <p role="status">{summary.ok ? `Status and diff loaded for ${summary.cwd}.` : `Git status failed for ${summary.cwd}.`}</p>
+          {summary.truncated && <p role="status">Diff truncated to the first 512 KB.</p>}
+          <h3>Status</h3>
+          <pre aria-label="Working tree status">{summary.status || 'Working tree clean.'}</pre>
+          <h3>Diff</h3>
+          <pre aria-label="Working tree diff">{summary.diff || 'No tracked changes.'}</pre>
+        </>}
+      </section>
+      <section>
+        <h2>Replay timeline</h2>
+        <p className="settings-hint">Replay events are stored in <code>replay.json</code> and capped at the newest 1000 events. Events are opaque JSON supplied by callers.</p>
+        <div className="settings-form">
+          <button type="button" disabled={replayBusy} onClick={() => void loadReplay()}>{replayBusy ? 'Working…' : 'Load replay timeline'}</button>
+        </div>
+        <form onSubmit={appendReplay} noValidate>
+          <label htmlFor="checkpoint-replay-event">Append replay event (JSON)</label>
+          <textarea id="checkpoint-replay-event" rows={3} value={replayEvent} disabled={replayBusy} placeholder={'{"type":"note","detail":"reviewed diff"}'} onChange={e => { setReplayEvent(e.target.value); setReplayError(''); setReplayNotice(''); }} />
+          <div className="settings-form">
+            <button type="submit" disabled={replayBusy || !replayEvent.trim()}>Append event</button>
+          </div>
+        </form>
+        {replayError && <p role="alert">{replayError}</p>}
+        {replayNotice && <p role="status">{replayNotice}</p>}
+        {replay && (replay.events.length
+          ? <><p className="settings-hint">{replay.events.length} of {replay.total} event{replay.total === 1 ? '' : 's'} shown{replay.truncated ? ' (limited to newest 1000)' : ''}.</p>
+            <ol>{replay.events.map((event, index) => <li key={index}><pre>{formatReplayEvent(event)}</pre></li>)}</ol></>
+          : <p className="settings-state">No replay events recorded yet.</p>)}
+      </section>
+    </>}
     {confirmId && <CheckpointRestoreDialog key={confirmId} id={confirmId} repoCwd={loadedPath}
       onCancel={cancelRestore} onConfirm={() => void confirmRestore()} />}
   </main>;

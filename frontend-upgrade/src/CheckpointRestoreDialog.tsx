@@ -8,8 +8,10 @@ export default function CheckpointRestoreDialog({ id, repoCwd, onCancel, onConfi
   const [preview, setPreview] = useState<CheckpointRestorePreview | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
-    dialog.current?.showModal();
-    return () => dialog.current?.close();
+    const el = dialog.current;
+    if (!el) return;
+    if (!el.open) el.showModal();
+    return () => { if (el.open) el.close(); };
   }, []);
   useEffect(() => {
     let active = true;
@@ -19,7 +21,7 @@ export default function CheckpointRestoreDialog({ id, repoCwd, onCancel, onConfi
     );
     return () => { active = false; };
   }, [id, repoCwd]);
-  return <dialog ref={dialog} className="settings-dialog-card kova-tool-dialog" onCancel={onCancel} aria-labelledby="restore-preview-title">
+  return <dialog ref={dialog} className="settings-dialog-card kova-tool-dialog" onCancel={e => { e.preventDefault(); onCancel(); }} aria-labelledby="restore-preview-title">
     <h2 id="restore-preview-title">Restore checkpoint?</h2>
     <p>Restore {id} in {repoCwd}. This resets the index to the snapshot and removes tracked files added since it. HEAD stays intact. Untracked or ignored collisions abort the restore.</p>
     {error ? <p role="alert">Preview failed: {error}</p> : !preview ? <p role="status">Loading preview…</p> : <>

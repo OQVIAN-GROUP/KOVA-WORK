@@ -470,6 +470,7 @@ function KovaWorkRun({
   const prevCompactRef = useRef(compactSignal ?? 0);
   const [compacting, setCompacting] = useState(false);
   const compactingRef = useRef(false);
+  const [openToolCalls, setOpenToolCalls] = useState<Record<string, boolean>>({});
   const emittedKitTurnsRef = useRef(new Set<string>());
   const notifiedTurnsRef = useRef(new Set<string>());
   useEffect(() => {
@@ -748,7 +749,7 @@ function KovaWorkRun({
               const compactTurn: MessageTurn = {
                 id: `compact-${Date.now()}`,
                 mode: 'engine',
-                prompt: '/compact',
+                prompt: '',
                 output: res.summary
                   ? `**Context compacted** (summarized ${res.summarizedEvents ?? 0} event(s))\n\n${res.summary}`
                   : `**Context compacted** (summarized ${res.summarizedEvents ?? 0} event(s)).`,
@@ -1771,11 +1772,6 @@ function KovaWorkRun({
   return (
     <div className="kova-transcript">
     <section ref={runScrollRef} onScroll={handleRunScroll} className="kova-run" aria-label="Live agent output">
-      {compacting && (
-        <div className="kova-compact-status" role="status" aria-live="polite">
-          Compacting conversation…
-        </div>
-      )}
       {interruptedRun && turns.length === 0 && !running && !trustPrompt && (
         <div className="kova-trust-card" role="status" aria-label="Interrupted run">
           <strong className="kova-trust-title">Interrupted run detected</strong>
@@ -1931,11 +1927,6 @@ function KovaWorkRun({
                         {(turn.error.includes('not trusted') || turn.error.includes('Trusted repos')) && (
                           <button type="button" className="kova-run-link" onClick={() => void pickFolderAndRetry(turn.prompt)}>Choose folder…</button>
                         )}
-                        {turn.error.includes('Circuit breaker is open') && (
-                          <button type="button" className="kova-run-link" onClick={() => void resetBreakerAndRetry(turn.error, turn.prompt)}>
-                            Reset breaker &amp; retry
-                          </button>
-                        )}
                         {isWebSearchBlocked && onOpenConnectors && (
                           <button type="button" className="kova-run-link" onClick={onOpenConnectors}>Set up search connector</button>
                         )}
@@ -1967,7 +1958,7 @@ function KovaWorkRun({
                         <img src={kovaLogo} alt="" width={20} height={20} />
                       </span>
                       <div className="kova-ai-body">
-                        {todoList && todoList.length > 0 && idx === visibleTurns.length - 1 && (
+                        {todoList && todoList.length > 0 && idx === turns.length - 1 && (
                           <div className="kova-todo-card">
                             <button
                               type="button"
@@ -2038,7 +2029,16 @@ function KovaWorkRun({
                                   const duration = formatToolDuration(tc.duration_ms);
                                   const lang = detectToolLanguage(tc.name, tc.change?.path ?? tc.summary);
                                   return (
-                                    <details className="kova-activity-item" key={tc.call_id} data-state={state.toLowerCase()} open={tc.running && Boolean(tc.output?.trim())}>
+                                    <details
+                                      className="kova-activity-item"
+                                      key={tc.call_id}
+                                      data-state={state.toLowerCase()}
+                                      open={openToolCalls[tc.call_id] ?? (tc.running && Boolean(tc.output?.trim()))}
+                                      onToggle={e => {
+                                        const isOpen = (e.currentTarget as HTMLDetailsElement).open;
+                                        setOpenToolCalls(prev => (prev[tc.call_id] === isOpen ? prev : { ...prev, [tc.call_id]: isOpen }));
+                                      }}
+                                    >
                                       <summary>
                                         <Icon name={icon} size={15} strokeWidth={1.55} />
                                         <span>{label}</span>
@@ -2337,6 +2337,11 @@ function KovaWorkRun({
           {virtualWindow && virtualWindow.bottomSpacer > 0 && (
             <div className="kova-turns-spacer" style={{ height: virtualWindow.bottomSpacer }} aria-hidden="true" />
           )}
+        </div>
+      )}
+      {compacting && (
+        <div className="kova-compact-status" role="status" aria-live="polite">
+          Compacting conversation…
         </div>
       )}
       {queuedPrompts.length > 0 && (

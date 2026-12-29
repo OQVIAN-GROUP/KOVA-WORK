@@ -1,7 +1,7 @@
 /** Frontend contracts for git diff, checkpoints diff and replay history (Issue #250, §21.4). */
 
 export const CHECKPOINT_DIFF_FILE_LIMIT = 500;
-export const REPLAY_EVENT_LIMIT = 200;
+export const REPLAY_EVENT_LIMIT = 1000;
 export const MAX_DIFF_SUMMARY_CHARS = 512 * 1024;
 export const MAX_REPLAY_EVENT_TEXT_CHARS = 2000;
 export const MAX_REPLAY_EVENT_JSON_CHARS = 32 * 1024;

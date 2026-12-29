@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import {
@@ -39,10 +39,22 @@ export default function Terminal() {
   const [error, setError] = useState('');
   const [formError, setFormError] = useState('');
   const [listenerError, setListenerError] = useState('');
+  const mountedRef = useRef(true);
+  const preRef = useRef<HTMLPreElement>(null);
 
   const activeOutput = activeId ? outputs[activeId] ?? '' : '';
   const activeExit = activeId ? exited[activeId] : undefined;
   const sessionKey = sessions.join('\u0000');
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  useEffect(() => {
+    const el = preRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [activeId, activeOutput]);
 
   useEffect(() => {
     if (!available) return;
@@ -101,10 +113,11 @@ export default function Terminal() {
     setError('');
     try {
       const list = parsePtySessionList(await invoke<unknown>('pty_list'));
+      if (!mountedRef.current) return;
       setSessions(list);
       setActiveId(current => current && list.includes(current) ? current : list[0] ?? '');
     } catch (reason) {
-      setError(`Could not list PTY sessions: ${String(reason)}`);
+      if (mountedRef.current) setError(`Could not list PTY sessions: ${String(reason)}`);
     }
   }
 
@@ -139,6 +152,7 @@ export default function Terminal() {
     setBusy(true);
     try {
       const result = await invoke<unknown>('pty_spawn', { opts });
+      if (!mountedRef.current) return;
       if (!isPtySpawnResult(result) || !result.ok) {
         throw new Error('The backend returned a malformed PTY spawn result.');
       }
@@ -152,9 +166,23 @@ export default function Terminal() {
       });
       setNotice(`Started PTY session ${result.id}.`);
     } catch (reason) {
-      setError(`Could not start PTY session: ${String(reason)}`);
+      if (mountedRef.current) setError(`Could not start PTY session: ${String(reason)}`);
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
+    }
+  }
+
+  async function sendRaw(data: string) {
+    if (!available || !activeId || activeExit || busy) return;
+    setError('');
+    setNotice('');
+    setBusy(true);
+    try {
+      await invoke('pty_write', { id: activeId, data });
+    } catch (reason) {
+      if (mountedRef.current) setError(`Could not write to ${activeId}: ${String(reason)}`);
+    } finally {
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -165,12 +193,12 @@ export default function Terminal() {
     setNotice('');
     setBusy(true);
     try {
-      await invoke('pty_write', { id: activeId, data: `${input}\n` });
-      setInput('');
+      await invoke('pty_write', { id: activeId, data: `${input}\r` });
+      if (mountedRef.current) setInput('');
     } catch (reason) {
-      setError(`Could not write to ${activeId}: ${String(reason)}`);
+      if (mountedRef.current) setError(`Could not write to ${activeId}: ${String(reason)}`);
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -191,30 +219,33 @@ export default function Terminal() {
     setBusy(true);
     try {
       await invoke('pty_resize', { id: activeId, cols: cleanCols, rows: cleanRows });
-      setNotice(`Resized ${activeId} to ${cleanCols}×${cleanRows}.`);
+      if (mountedRef.current) setNotice(`Resized ${activeId} to ${cleanCols}×${cleanRows}.`);
     } catch (reason) {
-      setError(`Could not resize ${activeId}: ${String(reason)}`);
+      if (mountedRef.current) setError(`Could not resize ${activeId}: ${String(reason)}`);
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   async function kill() {
     if (!available || !activeId || busy) return;
+    const targetId = activeId;
     setError('');
     setNotice('');
     setBusy(true);
     try {
-      const removed = await invoke<unknown>('pty_kill', { id: activeId });
-      setSessions(previous => previous.filter(item => item !== activeId));
-      setActiveId(current => current === activeId ? '' : current);
+      const removed = await invoke<unknown>('pty_kill', { id: targetId });
+      if (!mountedRef.current) return;
+      const remaining = sessions.filter(item => item !== targetId);
+      setSessions(remaining);
+      setActiveId(current => current === targetId ? (remaining[0] ?? '') : current);
       setNotice(typeof removed === 'boolean' && removed
-        ? `Stopped PTY session ${activeId}.`
-        : `PTY session ${activeId} was no longer running.`);
+        ? `Stopped PTY session ${targetId}.`
+        : `PTY session ${targetId} was no longer running.`);
     } catch (reason) {
-      setError(`Could not stop ${activeId}: ${String(reason)}`);
+      if (mountedRef.current) setError(`Could not stop ${targetId}: ${String(reason)}`);
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   }
 
@@ -257,8 +288,8 @@ export default function Terminal() {
 
       <section>
         <div className="settings-row"><h2>Active sessions</h2><button type="button" disabled={busy} onClick={() => void refreshSessions()}>Refresh sessions</button></div>
-        {sessions.length ? <div className="settings-form" role="list" aria-label="PTY sessions">
-          {sessions.map(sessionId => <button key={sessionId} type="button" role="listitem" aria-pressed={sessionId === activeId} onClick={() => { setActiveId(sessionId); setFormError(''); }}>{sessionId}</button>)}
+        {sessions.length ? <div className="settings-form" role="group" aria-label="PTY sessions">
+          {sessions.map(sessionId => <button key={sessionId} type="button" aria-pressed={sessionId === activeId} onClick={() => { setActiveId(sessionId); setFormError(''); }}>{sessionId}</button>)}
         </div> : <p className="settings-state">No live PTY sessions. Start one above{activeId ? ` to replace “${activeId}”` : ''}.</p>}
       </section>
 
@@ -268,11 +299,14 @@ export default function Terminal() {
             {activeExit ? <small>{`Process exited${activeExit.exitCode === null ? '' : ` with code ${activeExit.exitCode}`}.`}</small> : activeId ? <small>Connected to the local PTY backend.</small> : null}
           </div>
           <div className="settings-form">
+            <button type="button" disabled={busy || !activeId} onClick={() => setOutputs(prev => ({ ...prev, [activeId]: '' }))}>Clear</button>
+            <button type="button" disabled={busy || !activeId || Boolean(activeExit)} onClick={() => void sendRaw('\x03')}>Ctrl+C</button>
+            <button type="button" disabled={busy || !activeId || Boolean(activeExit)} onClick={() => void sendRaw('\x04')}>Ctrl+D</button>
             <button type="button" disabled={busy || !activeId || Boolean(activeExit)} onClick={() => void resize()}>Resize to {cols}×{rows}</button>
             <button type="button" disabled={busy || !activeId || Boolean(activeExit)} onClick={() => void kill()}>Stop session</button>
           </div>
         </div>
-        <pre aria-label={`Terminal output for ${activeId || 'no session'}`} tabIndex={0}>{activeOutput || (activeId ? 'No output yet.' : 'Start a session to view output.')}</pre>
+        <pre ref={preRef} aria-label={`Terminal output for ${activeId || 'no session'}`} tabIndex={0}>{activeOutput || (activeId ? 'No output yet.' : 'Start a session to view output.')}</pre>
         <form className="settings-form" onSubmit={sendInput} noValidate>
           <label>Input <input aria-label="Terminal input" value={input} disabled={busy || !activeId || Boolean(activeExit)} onChange={e => setInput(e.target.value)} placeholder="Type a command and press Enter" autoComplete="off" spellCheck={false} /></label>
           <button type="submit" disabled={busy || !activeId || Boolean(activeExit)}>Send input</button>

@@ -68,8 +68,9 @@ export default function ConnectProviderModal({
           setProviders(list);
         }
       })
-      .catch(() => {
-        // Keep preview catalog visible if live status cannot be read.
+      .catch((reason) => {
+        if (!alive) return;
+        setError(`Could not load live provider status: ${reason instanceof Error ? reason.message : String(reason)}`);
       })
       .finally(() => {
         if (alive) setLoading(false);
@@ -109,12 +110,14 @@ export default function ConnectProviderModal({
     setError('');
   }
 
+  function handleDialogKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== 'Escape' || saving) return;
+    event.preventDefault();
+    if (selected) backToList();
+    else onClose();
+  }
+
   function handleSearchKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      onClose();
-      return;
-    }
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       setActiveIndex((prev) => (filtered.length ? (prev + 1) % filtered.length : 0));
@@ -128,13 +131,6 @@ export default function ConnectProviderModal({
     if (event.key === 'Enter' && filtered[activeIndex]) {
       event.preventDefault();
       openProvider(filtered[activeIndex]);
-    }
-  }
-
-  function handleKeyInputKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      backToList();
     }
   }
 
@@ -193,6 +189,7 @@ export default function ConnectProviderModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="connect-provider-title"
+        onKeyDown={handleDialogKeyDown}
       >
         <header className="cp-head">
           <div className="cp-head-title">
@@ -241,6 +238,9 @@ export default function ConnectProviderModal({
                 onKeyDown={handleSearchKeyDown}
               />
             </div>
+            {error && (
+              <p className="cp-error" role="alert" style={{ padding: '0 16px' }}>{error}</p>
+            )}
             {filtered.length === 0 ? (
               <div className="cp-empty">
                 {loading ? 'Loading providers…' : 'No matching API-key providers found.'}
@@ -250,7 +250,7 @@ export default function ConnectProviderModal({
                 {filtered.map((item, idx) => {
                   const connected = isProviderConnected(item);
                   return (
-                    <li key={item.id}>
+                    <li key={item.id} role="none">
                       <button
                         type="button"
                         role="option"
@@ -305,7 +305,6 @@ export default function ConnectProviderModal({
                   setApiKeyDraft(e.target.value);
                   if (error) setError('');
                 }}
-                onKeyDown={handleKeyInputKeyDown}
               />
               <p className="cp-hint">
                 Stored write-only in the OS Keychain / Vault

@@ -22,6 +22,7 @@ type Props = {
 
 const PAGE_ICONS: Record<string, WorkIconName> = {
   'KOVA Agent': 'home',
+  'Kova Work': 'sparkle',
   Report: 'file-text',
   'Recent': 'message',
   Agents: 'users',
@@ -32,6 +33,7 @@ const PAGE_ICONS: Record<string, WorkIconName> = {
   Jobs: 'board',
   'Audit log': 'file-text',
   'Context explorer': 'layers',
+  Context: 'layers',
   'AI Team': 'sparkle',
   Tasks: 'check-square',
   Meetings: 'calendar',
@@ -40,7 +42,12 @@ const PAGE_ICONS: Record<string, WorkIconName> = {
   'Swarm graph': 'branch',
   Diagnostics: 'database',
   'Workspace settings': 'gear',
+  Settings: 'gear',
   Extensions: 'cube',
+  Plugins: 'cube',
+  Connectors: 'external',
+  Terminal: 'activity',
+  Memory: 'database',
   Checkpoints: 'branch',
   Vault: 'wallet',
 };
@@ -143,7 +150,10 @@ export default function CommandPalette({
     onClick={e => {
       if (e.target !== e.currentTarget) return;
       const bounds = e.currentTarget.getBoundingClientRect();
-      if (e.clientX < bounds.left || e.clientX > bounds.right || e.clientY < bounds.top || e.clientY > bounds.bottom) onClose();
+      if (e.clientX < bounds.left || e.clientX > bounds.right || e.clientY < bounds.top || e.clientY > bounds.bottom) {
+        if (pendingConfirm) dismissConfirm();
+        else onClose();
+      }
     }}>
     <div className="palette-head">
       <span className="palette-mark" aria-hidden="true"><Icon name="search" size={18} /></span>
@@ -167,6 +177,14 @@ export default function CommandPalette({
           e.preventDefault();
           const dir = e.key === 'ArrowDown' ? 1 : -1;
           setIndex(i => nextPaletteIndex(clampPaletteIndex(i, flatEntries.length), dir, flatEntries.length));
+        } else if (e.key === 'Home') {
+          if (!flatEntries.length) return;
+          e.preventDefault();
+          setIndex(0);
+        } else if (e.key === 'End') {
+          if (!flatEntries.length) return;
+          e.preventDefault();
+          setIndex(flatEntries.length - 1);
         } else if (e.key === 'Enter' && flatEntries[activeIndex]) {
           e.preventDefault();
           selectEntry(flatEntries[activeIndex]);
@@ -251,7 +269,7 @@ export default function CommandPalette({
       {pendingConfirm ? (
         <>
           <span><kbd>Tab</kbd> Switch</span>
-          <span><kbd>↵</kbd> Confirm</span>
+          <span><kbd>↵</kbd> Activate</span>
           <span><kbd>Esc</kbd> Back</span>
         </>
       ) : (

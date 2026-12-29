@@ -10,10 +10,10 @@ export const EXTENSION_MAX_URL_CHARS = 2048;
 export const EXTENSION_MAX_SECRET_NAME_CHARS = 96;
 export const EXTENSION_MAX_BUNDLE_PATH_CHARS = 1024;
 export const EXTENSION_MAX_MANIFEST_CHARS = 16 * 1024;
-export const EXTENSION_MAX_TOOLS = 256;
+export const EXTENSION_MAX_TOOLS = 1024;
 export const EXTENSION_MAX_TOOL_NAME_CHARS = 128;
 export const EXTENSION_MAX_TOOL_DESCRIPTION_CHARS = 1024;
-export const EXTENSION_MAX_BUNDLES = 200;
+export const EXTENSION_MAX_BUNDLES = 1000;
 
 export type McpTransport = 'stdio' | 'https';
 

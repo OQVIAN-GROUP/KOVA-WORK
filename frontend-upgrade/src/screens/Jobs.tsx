@@ -63,7 +63,7 @@ export default function Jobs({ workspaceId }: { workspaceId: string | null }) {
 
   const filtered = jobs.filter(j => statusFilter === 'all' || j.status === statusFilter);
 
-  const statuses: JobStatus[] = ['queued', 'running', 'completed', 'failed', 'cancelled'];
+  const statuses: (JobStatus | 'all')[] = ['all', 'queued', 'running', 'completed', 'failed', 'cancelled'];
 
   async function handleEnqueue(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -97,6 +97,7 @@ export default function Jobs({ workspaceId }: { workspaceId: string | null }) {
       const res = await invoke<unknown>('job_claim_next', {
         workspaceId: workspaceId!,
         agentId: 'kova-worker',
+        jobId: id,
       });
       if (res === null || res === undefined) {
         setError('No queued job available to claim.');
@@ -145,7 +146,7 @@ export default function Jobs({ workspaceId }: { workspaceId: string | null }) {
     }
   }
 
-  function statusChip(status: JobStatus) {
+  function statusChip(status: JobStatus | 'all') {
     const active = statusFilter === status;
     return (
       <button

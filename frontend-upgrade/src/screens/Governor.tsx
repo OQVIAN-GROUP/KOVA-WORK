@@ -369,7 +369,7 @@ export default function Governor() {
     setBreakersNotice('');
     try {
       const count = await resetAllBreakers();
-      setBreakersNotice(`Reset ${count} circuit breaker${count === 1 ? '' : 's'}.`);
+      setBreakersNotice(`Reset ${count} agent cooldown${count === 1 ? '' : 's'}.`);
       await Promise.all([loadBreakers(), loadRuntimeHealth()]);
     } catch (reason) {
       setBreakersError(`Could not reset all breakers: ${String(reason)}`);
@@ -452,8 +452,10 @@ export default function Governor() {
     setSelectResult(null);
     try {
       const res = await invoke<unknown>('router_select_model', {
-        model: selectModel.trim() || null,
-        preferTier: preferTier.trim() || null,
+        request: {
+          prompt: selectModel.trim(),
+          preferred_tier: preferTier.trim() || null,
+        },
       });
       if (!isRouterSelectResult(res)) throw new Error('Malformed model select response.');
       setSelectResult(res);
@@ -471,10 +473,9 @@ export default function Governor() {
     setEstimateResult(null);
     try {
       const res = await invoke<unknown>('router_estimate_cost', {
-        model: estimateModel.trim() || null,
+        routeId: estimateRoute.trim() || estimateModel.trim(),
         inputTokens: Number(estimateInputTokens) || 0,
         outputTokens: Number(estimateOutputTokens) || 0,
-        route: estimateRoute.trim() || null,
       });
       if (!isRouterEstimateResult(res)) throw new Error('Malformed cost estimate response.');
       setEstimateResult(res);
@@ -492,7 +493,7 @@ export default function Governor() {
     setCardResult(null);
     try {
       const res = await invoke<unknown>('harness_agent_card_match', {
-        skill: cardSkill.trim(),
+        requiredSkill: cardSkill.trim(),
       });
       if (!isAgentCardMatchResult(res)) throw new Error('Malformed agent card match response.');
       setCardResult(res);
@@ -510,9 +511,17 @@ export default function Governor() {
     setRetryPlan(null);
     try {
       const res = await invoke<unknown>('runner_retry_plan', {
-        taskId: retryTaskId.trim(),
-        failureCount: Number(retryFailures) || 0,
+        prompt: retryTaskId.trim() || 'retry-plan',
+        domain: null,
+        agentId: agentId.trim() || 'kova-lead',
+        attempt: Number(retryFailures) || 0,
+        maxAttempts: 3,
+        usedTurns: 0,
+        usedMinutes: 0,
+        usedCostUsd: 0,
         lastError: retryLastError.trim() || null,
+        repoCwd: null,
+        includeDiagnostics: false,
       });
       if (!isRunnerRetryPlanResult(res)) throw new Error('Malformed retry plan response.');
       setRetryPlan(res);
@@ -693,7 +702,7 @@ export default function Governor() {
       <div>
         <span className="ops-eyebrow">Operations · Governance</span>
         <h1>Governor &amp; CLI readiness</h1>
-        <p>Circuit breakers, model routing, agent cards, retry planning, and local CLI availability.</p>
+        <p>Agent health, model routing, agent cards, retry planning, and local CLI availability.</p>
       </div>
       <button type="button" className="ops-btn" disabled={!available || refreshing} onClick={() => void refreshAll()}>
         <Icon name="activity" size={15} />
@@ -704,7 +713,7 @@ export default function Governor() {
     {!available ? <OpsPreviewGrid
       message="Open the Tauri desktop app to inspect live harness breakers, routing, and local CLIs."
       capabilities={[
-        { icon: 'shield', title: 'Agent circuit breakers', description: 'Track open, half-open, and closed breakers per agent with failure counts and resets.', command: 'harness_breaker_status' },
+        { icon: 'shield', title: 'Agent health guards', description: 'Track open, half-open, and closed health guards per agent with failure counts and resets.', command: 'harness_breaker_status' },
         { icon: 'branch', title: 'Smart Model Router', description: 'Configure task-tier routing rules backed by Vault-stored provider key names.', command: 'router_health_stats' },
         { icon: 'layers', title: 'Harness² agent cards', description: 'Review per-agent roles, guardrails, and runtime retry policies.', command: 'harness_agents' },
         { icon: 'calendar', title: 'Scheduled routines', description: 'Manage cron schedules and preview upcoming trigger times locally.', command: 'scheduler_list' },
@@ -714,7 +723,7 @@ export default function Governor() {
       <section className="kova-ops-panel" aria-labelledby="gov-breakers-heading">
         <div className="kova-ops-head">
           <div>
-            <h2 id="gov-breakers-heading">Agent circuit breakers</h2>
+            <h2 id="gov-breakers-heading">Agent health guards</h2>
             <p className="kova-ops-meta">
               {runtimeHealth
                 ? `Warm MCP sessions: ${runtimeHealth.warmMcpSessions} · Open breakers: ${runtimeHealth.openBreakers.length}`
@@ -731,7 +740,7 @@ export default function Governor() {
               disabled={!available || resettingAll}
               onClick={() => void resetEveryBreaker()}
             >
-              {resettingAll ? 'Resetting…' : 'Reset all breakers'}
+              {resettingAll ? 'Resetting…' : 'Reset all cooldowns'}
             </button>
           </div>
         </div>
@@ -740,7 +749,7 @@ export default function Governor() {
           <span>{breakersError}</span>
           <button type="button" className="ops-btn ops-btn--sm" onClick={() => void loadBreakers()} disabled={breakersLoading}>Retry breakers</button>
         </div>}
-        {breakersLoading && !breakers.length ? <LoadingSkeleton label="Loading circuit breakers…" count={3} variant="card" />
+        {breakersLoading && !breakers.length ? <LoadingSkeleton label="Loading agent health guards…" count={3} variant="card" />
           : breakers.length === 0 ? <EmptyState
             title="No breaker state recorded yet"
             description="Breakers trip automatically when an agent hits consecutive failures."
@@ -756,7 +765,7 @@ export default function Governor() {
             </p>
             <p className="kova-ops-meta">Updated {formatEpochMs(b.updatedAtMs)}</p>
             <button type="button" className="ops-btn ops-btn--sm" disabled={resettingAgent === b.agentId} onClick={() => void resetBreaker(b.agentId)}>
-              {resettingAgent === b.agentId ? 'Resetting…' : 'Reset breaker'}
+              {resettingAgent === b.agentId ? 'Resetting…' : 'Reset cooldown'}
             </button>
           </article>)}</div>}
       </section>

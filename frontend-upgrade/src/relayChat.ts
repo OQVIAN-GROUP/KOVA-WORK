@@ -19,7 +19,7 @@ export type RelayMessage = {
 
 export const RELAY_MAX_BODY = 8192;
 export const RELAY_MAX_SENDER = 64;
-export const RELAY_MAX_MESSAGES = 200;
+export const RELAY_MAX_MESSAGES = 2000;
 export const RELAY_MAX_UNREAD = 999;
 export const RELAY_ROOM_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 

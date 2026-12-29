@@ -442,7 +442,7 @@ export default function KovaStatusPanel({
                     </div>
                     <div className="ksp-row">
                       <span className="ksp-row-key"><span>Turns</span></span>
-                      <span className="ksp-row-val">{sessionStats.userTurns} user · {sessionStats.assistantTurns} assistant</span>
+                      <span className="ksp-row-val">{sessionStats.userTurns} user · {sessionStats.assistantTurns} agent</span>
                     </div>
                     <div className="ksp-row">
                       <span className="ksp-row-key"><span>Tool calls</span></span>
@@ -696,7 +696,7 @@ export default function KovaStatusPanel({
                   <span className="ksp-row-val">{runtimeHealth ? runtimeHealth.warmMcpSessions : '—'}</span>
                 </div>
                 <div className="ksp-row">
-                  <span className="ksp-row-key"><span>Open breakers</span></span>
+                  <span className="ksp-row-key"><span>Paused agents</span></span>
                   <span className="ksp-row-val">{runtimeHealth ? runtimeHealth.openBreakers.length : '—'}</span>
                 </div>
                 <div className="ksp-row">
@@ -710,12 +710,12 @@ export default function KovaStatusPanel({
                     onClick={async () => {
                       try {
                         const r = await resetAllBreakers();
-                        setRuntimeNotice(`Reset ${r} breaker(s)`);
+                        setRuntimeNotice(`Cleared ${r} pause(s)`);
                         await loadLiveStatus();
                       } catch (e) { setRuntimeNotice(String(e)); }
                     }}
                   >
-                    Reset breakers
+                    Clear pauses
                   </button>
                   <button
                     type="button"

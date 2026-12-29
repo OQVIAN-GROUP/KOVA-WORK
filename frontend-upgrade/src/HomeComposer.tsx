@@ -108,7 +108,7 @@ const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; category: SlashCommandCategor
   { cmd: '/doctor', category: 'Claude Code', target: { kind: 'nav', page: 'Diagnostics', description: 'Run system & environment diagnostics' } },
   { cmd: '/cost', category: 'Claude Code', target: { kind: 'nav', page: 'Report', description: 'View token usage & cost report' } },
   { cmd: '/usage', category: 'Claude Code', target: { kind: 'nav', page: 'Report', description: 'View token usage & metrics' } },
-  { cmd: '/permissions', category: 'Claude Code', target: { kind: 'nav', page: 'Governor', description: 'Manage permissions, policies & breakers' } },
+  { cmd: '/permissions', category: 'Claude Code', target: { kind: 'nav', page: 'Governor', description: 'Manage permissions, policies & limits' } },
   { cmd: '/approvals', category: 'Claude Code', target: { kind: 'nav', page: 'Governor', description: 'Configure approval & sandbox policies' } },
   { cmd: '/status', category: 'Claude Code', target: { kind: 'nav', page: 'Live dashboard', description: 'View active runs & workspace status' } },
   { cmd: '/resume', category: 'Claude Code', target: { kind: 'nav', page: 'Recent', description: 'Resume a recent conversation' } },
@@ -147,7 +147,7 @@ const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; category: SlashCommandCategor
   { cmd: '/report', category: 'Navigation', target: { kind: 'nav', page: 'Report', description: 'Open Workspace report' } },
   { cmd: '/operations', category: 'Navigation', target: { kind: 'nav', page: 'Operations', description: 'Open Operations hub' } },
   { cmd: '/livedashboard', category: 'Navigation', target: { kind: 'nav', page: 'Live dashboard', description: 'Open Live dashboard' } },
-  { cmd: '/governor', category: 'Navigation', target: { kind: 'nav', page: 'Governor', description: 'Breakers & budgets' } },
+  { cmd: '/governor', category: 'Navigation', target: { kind: 'nav', page: 'Governor', description: 'Limits & budgets' } },
   { cmd: '/evals', category: 'Navigation', target: { kind: 'nav', page: 'Evals', description: 'Evals & benchmarks' } },
   { cmd: '/checkpoints', category: 'Navigation', target: { kind: 'nav', page: 'Checkpoints', description: 'Git checkpoints & diffs' } },
   { cmd: '/audit', category: 'Navigation', target: { kind: 'nav', page: 'Audit log', description: 'Security & action audit log' } },
@@ -168,7 +168,7 @@ const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; category: SlashCommandCategor
 const SLASH_MAP = new Map(SLASH_COMMANDS.map(item => [item.cmd, item.target]));
 
 const BASE_SOURCES: PromptBarSource[] = [
-  { key: 'files', name: 'files', description: 'Attach a text or code file (< 8 KB)', icon: Attachment01Icon, attach: true },
+  { key: 'files', name: 'files', description: 'Attach a text or code file (< 256 KB)', icon: Attachment01Icon, attach: true },
   { key: 'browser', name: 'browser', description: 'Reference the built-in Browser pane', icon: Globe02Icon },
   { key: 'terminal', name: 'terminal', description: 'Reference Terminal output / shell', icon: CommandIcon },
   { key: 'computer', name: 'computer', description: 'Reference desktop Computer status', icon: CpuIcon },
@@ -336,6 +336,8 @@ export default function HomeComposer({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.shiftKey && e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        const active = document.activeElement;
+        if (active?.closest('dialog[open], [aria-modal="true"]') || document.querySelector('dialog[open], [aria-modal="true"]')) return;
         e.preventDefault();
         onPermissionModeChange?.(nextPermissionMode(permissionMode));
         return;

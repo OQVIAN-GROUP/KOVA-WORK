@@ -70,10 +70,6 @@ function errorMessage(reason: unknown): string {
   return text || 'Request failed';
 }
 
-function utf8Bytes(value: string): number {
-  return new TextEncoder().encode(value).length;
-}
-
 function serverTransportSummary(server: McpServer): string {
   if (server.transport === 'stdio') {
     const args = server.args.length ? ` ${server.args.join(' ')}` : '';
@@ -171,30 +167,30 @@ export default function Extensions({
     }
 
     if (errors.length) setError(errors.join(' · '));
+    if (mode === 'skills') {
+      invoke<SkillDraftSuggestion[]>('skills_suggest_from_reflections').then(
+        list => { if (mountedRef.current && seq === loadSeqRef.current && Array.isArray(list)) setSkillDrafts(list); },
+        () => {},
+      );
+      invoke<string[]>('harness_trusted_repos_list').then(
+        list => { if (mountedRef.current && seq === loadSeqRef.current && Array.isArray(list) && list[0]) setTrustedRepo(list[0]); },
+        () => {},
+      );
+    }
     setLoading(false);
     setRefreshing(false);
-  }, [available]);
+  }, [available, mode]);
 
   useEffect(() => {
     mountedRef.current = true;
     if (available) {
       void loadAll(true);
-      if (mode === 'skills') {
-        invoke<SkillDraftSuggestion[]>('skills_suggest_from_reflections').then(
-          list => { if (mountedRef.current && Array.isArray(list)) setSkillDrafts(list); },
-          () => {},
-        );
-        invoke<string[]>('harness_trusted_repos_list').then(
-          list => { if (mountedRef.current && Array.isArray(list) && list[0]) setTrustedRepo(list[0]); },
-          () => {},
-        );
-      }
     } else setLoading(false);
     return () => {
       mountedRef.current = false;
       loadSeqRef.current += 1;
     };
-  }, [available, loadAll, mode]);
+  }, [available, loadAll]);
 
   async function browseBundleFolder() {
     if (!available) return;
@@ -1068,7 +1064,7 @@ export default function Extensions({
                   <div className="kova-ops-head">
                     <div>
                       <h2 id="extensions-skill-drafts-heading">Suggested skills from winning runs</h2>
-                      <p className="kova-ops-meta">Auto-drafted <code>SKILL.md</code> candidates from repeated Harness² reflections{trustedRepo ? ` · target: ${trustedRepo}` : ' · choose a folder on Kova Work first'}.</p>
+                      <p className="kova-ops-meta">Auto-drafted <code>SKILL.md</code> candidates from repeated successful runs{trustedRepo ? ` · target: ${trustedRepo}` : ' · choose a folder on Kova Work first'}.</p>
                     </div>
                   </div>
                   {skillDrafts.length === 0 ? (

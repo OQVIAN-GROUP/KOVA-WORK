@@ -4,8 +4,8 @@ import { isEncryptedEnvelope } from './relayFederation.ts';
 import type { EncryptedEnvelope } from './relayFederation.ts';
 
 export const RELAY_E2E_DEFAULT_KEY_ID = 'k-default';
-export const RELAY_ENVELOPE_LIMIT = 200;
-export const RELAY_ENVELOPE_PLAINTEXT_MAX_BYTES = 48 * 1024;
+export const RELAY_ENVELOPE_LIMIT = 2000;
+export const RELAY_ENVELOPE_PLAINTEXT_MAX_BYTES = 49152;
 
 export type EnvelopeEntryStatus = 'pending' | 'ready' | 'error';
 
@@ -85,11 +85,12 @@ export function addEnvelopeEntry(entries: EnvelopeEntry[], envelope: EncryptedEn
   return sorted.length > safeLimit ? sorted.slice(sorted.length - safeLimit) : sorted;
 }
 
-/** Replaces or inserts one envelope entry while keeping nonce deduplication. */
+/** Replaces or inserts one envelope entry while keeping nonce deduplication and capping the buffer. */
 export function upsertEnvelopeEntry(
   entries: EnvelopeEntry[],
   envelope: EncryptedEnvelope,
   patch: { status: EnvelopeEntryStatus; plaintext?: string; error?: string },
+  limit = RELAY_ENVELOPE_LIMIT,
 ): EnvelopeEntry[] {
   const id = envelopeId(envelope);
   const next: EnvelopeEntry = {
@@ -99,10 +100,10 @@ export function upsertEnvelopeEntry(
     ...(patch.error !== undefined ? { error: patch.error } : {}),
   };
   const index = entries.findIndex(entry => envelopeId(entry.envelope) === id);
-  if (index === -1) return sortEntries([...entries, next]);
-  const copy = [...entries];
-  copy[index] = next;
-  return sortEntries(copy);
+  const merged = index === -1 ? [...entries, next] : entries.map((entry, idx) => (idx === index ? next : entry));
+  const sorted = sortEntries(merged);
+  const safeLimit = Number.isFinite(limit) ? Math.max(1, Math.min(RELAY_ENVELOPE_LIMIT, Math.floor(limit))) : RELAY_ENVELOPE_LIMIT;
+  return sorted.length > safeLimit ? sorted.slice(sorted.length - safeLimit) : sorted;
 }
 
 export function validateEncryptedPlaintext(raw: unknown): string {

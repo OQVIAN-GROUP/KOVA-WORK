@@ -265,7 +265,7 @@ const AGENT_STATUS: Record<Workspace, StatusMember[]> = {
     { id: 'ag3', name: 'TestPilot', role: 'Quality and test agent', initials: 'X', status: 'Working', isAi: true },
   ],
   personal: [
-    { id: 'pag1', name: 'LYRA', role: 'Personal AI assistant', initials: 'L', status: 'Working', isAi: true },
+    { id: 'pag1', name: 'LYRA', role: 'Personal AI agent', initials: 'L', status: 'Working', isAi: true },
   ],
 };
 
@@ -581,7 +581,7 @@ function EmployeeOverviewDemo({ workspace }: EmployeeOverviewProps) {
               <p className="ov-panel-sub">
                 {workspace === 'company'
                   ? 'Engineering team and active AI agents'
-                  : 'Your personal AI assistant'}
+                  : 'Your personal AI agent'}
               </p>
             </div>
           </div>

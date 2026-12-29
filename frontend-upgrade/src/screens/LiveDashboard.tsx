@@ -57,7 +57,7 @@ function MetricCard({ icon, label, value, detail, tone }: {
   </div>;
 }
 
-export default function LiveDashboard() {
+export default function LiveDashboard({ workspaceId }: { workspaceId?: string | null } = {}) {
   const available = isTauri();
   const [connection, setConnection] = useState(available ? 'Connecting' : 'Preview');
   const [streamError, setStreamError] = useState('');
@@ -232,11 +232,11 @@ export default function LiveDashboard() {
 
   // Load usage breakdown for the Token & Cost Flamegraph (#101).
   useEffect(() => {
-    if (!available) return;
+    if (!available || !workspaceId) return;
     let alive = true;
     invoke<{ byAgent?: Array<{ key: string; turns: number; inputTokens: number; outputTokens: number; cacheReadTokens?: number; costUsd: number }> }>(
       'usage_summary',
-      { workspaceId: 'company' },
+      { workspaceId },
     ).then(summary => {
       if (!alive || !Array.isArray(summary?.byAgent)) return;
       setFlameSegments(buildFlamegraphSegments(summary.byAgent));
@@ -244,7 +244,7 @@ export default function LiveDashboard() {
       if (alive) setFlameSegments([]);
     });
     return () => { alive = false; };
-  }, [available, revision]);
+  }, [available, revision, workspaceId]);
 
   useEffect(() => () => {
     dataGate.current.invalidate();

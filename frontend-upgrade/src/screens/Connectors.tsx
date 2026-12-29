@@ -104,7 +104,7 @@ export default function Connectors({
     setRegistryLoading(true);
     setError('');
     try {
-      const res = await invoke<RegistryItem[]>('mcp_registry_search', { query: q.trim(), limit: 30 });
+      const res = await invoke<RegistryItem[]>('mcp_registry_search', { query: q.trim(), limit: 100 });
       if (!registryGate.current.isCurrent(token)) return;
       setRegistryItems(Array.isArray(res) ? res : []);
     } catch (reason) {
@@ -160,7 +160,7 @@ export default function Connectors({
       const connected = serverMap.has(item.id);
       if (filter === 'connected' && !connected) return false;
       if (filter === 'remote' && item.transport !== 'https') return false;
-      if (filter === 'local' && item.transport !== 'stdio') return false;
+      if (filter === 'local' && item.category !== 'Local' && item.transport !== 'stdio') return false;
       if (['Engineering', 'Productivity', 'Design', 'Data', 'Cloud', 'Local'].includes(filter) && item.category !== filter) return false;
       if (q && !(`${item.name} ${item.vendor} ${item.description} ${item.category}`).toLowerCase().includes(q)) return false;
       return true;
@@ -253,6 +253,7 @@ export default function Connectors({
     }
   }
 
+  const connectedCount = servers.length;
   const connectedCatalogCount = CONNECTOR_CATALOG.filter(c => serverMap.has(c.id)).length;
   const customServers = servers.filter(s => !CONNECTOR_CATALOG.some(c => c.id === s.id));
   const anythingCloudPreset = CONNECTOR_CATALOG.find(c => c.id === 'anythingmcp');
@@ -304,7 +305,7 @@ export default function Connectors({
         <div className="conn-chips" role="group" aria-label="Filter app connectors">
           {([
             ['all', 'All', CONNECTOR_CATALOG.length],
-            ['connected', 'Connected', connectedCatalogCount],
+            ['connected', 'Connected', connectedCount],
             ['remote', 'Remote', null],
             ['local', 'Local', null],
             ['Engineering', 'Engineering', null],
@@ -388,7 +389,7 @@ export default function Connectors({
               const connectable = Boolean(item.url || item.packageName);
               const isBusy = Boolean(busyIds[item.id]);
               return (
-                <li key={item.name} className="conn-card">
+                <li key={item.id} className="conn-card">
                   <div className="conn-card-head">
                     <div className="conn-head-left">
                       <ConnectorLogo id={item.id} name={item.title || item.name} />
@@ -438,23 +439,25 @@ export default function Connectors({
         </section>
       ) : (
         <BlurFade duration={0.2} offset={4} blur="1.5px">
-          {filter === 'connected' && filtered.length === 0 ? (
+          {filtered.length === 0 ? (
             <section className="kova-ops-panel">
               <EmptyState
-                title={connectedCatalogCount === 0 ? 'No catalog connectors connected yet' : 'No matching connected connectors'}
-                description={connectedCatalogCount === 0
+                title={filter === 'connected' && connectedCatalogCount === 0
+                  ? 'No catalog connectors connected yet'
+                  : 'No matching connectors'}
+                description={filter === 'connected' && connectedCatalogCount === 0
                   ? 'Connect an official MCP server from All or Live Registry to bind external tools into KOVA.'
-                  : 'Try clearing your search filter to see connected connectors.'}
+                  : 'Try clearing your search filter or switching categories.'}
                 action={(
                   <button
                     type="button"
                     className="ops-btn ops-btn--sm"
                     onClick={() => {
                       setFilter('all');
-                      if (connectedCatalogCount > 0) setQuery('');
+                      setQuery('');
                     }}
                   >
-                    {connectedCatalogCount === 0 ? 'Browse connectors' : 'Clear filters'}
+                    {filter === 'connected' && connectedCatalogCount === 0 ? 'Browse connectors' : 'Clear filters'}
                   </button>
                 )}
               />
