@@ -9,7 +9,7 @@ import {
   validateApiKey,
 } from '../src/connectProviderLogic.ts';
 
-test('connectableProviders includes only api_key providers with non-empty secretName', () => {
+test('connectableProviders includes every api_key provider regardless of secretName', () => {
   const list = connectableProviders([
     ...PREVIEW_PROVIDERS,
     {
@@ -21,11 +21,12 @@ test('connectableProviders includes only api_key providers with non-empty secret
   ]);
 
   assert.ok(list.length > 0);
-  assert.ok(list.every((p) => p.authMethod === 'api_key' && p.secretName && p.secretName.trim().length > 0));
+  // Only the auth method gates connectability now; a blank/optional secretName is allowed.
+  assert.ok(list.every((p) => p.authMethod === 'api_key'));
   assert.ok(!list.some((p) => p.id === 'claude-sub'));
   assert.ok(!list.some((p) => p.id === 'gemini-sub'));
   assert.ok(!list.some((p) => p.id === 'ollama-local'));
-  assert.ok(!list.some((p) => p.id === 'missing-secret'));
+  assert.ok(list.some((p) => p.id === 'missing-secret'));
   assert.ok(list.some((p) => p.id === 'openrouter-api'));
   assert.ok(list.some((p) => p.id === 'gemini-api'));
 });

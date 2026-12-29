@@ -39,7 +39,7 @@ test('formatSandboxLabel reports active, off, unavailable, and checking states',
   );
 });
 
-test('summarizeRuntimeHealth highlights open breakers, active runs, and idle state', () => {
+test('summarizeRuntimeHealth highlights open guards, active runs, and idle state', () => {
   assert.deepEqual(summarizeRuntimeHealth(null), { state: 'off', label: 'Offline' });
   assert.deepEqual(
     summarizeRuntimeHealth({
@@ -49,7 +49,17 @@ test('summarizeRuntimeHealth highlights open breakers, active runs, and idle sta
       openBreakers: ['openai-api'],
       platform: 'linux',
     }),
-    { state: 'warn', label: '1 breaker open' },
+    { state: 'warn', label: '1 guard open' },
+  );
+  assert.deepEqual(
+    summarizeRuntimeHealth({
+      activeRuns: 0,
+      backgroundProcs: 0,
+      warmMcpSessions: 0,
+      openBreakers: ['openai-api', 'openrouter-api'],
+      platform: 'linux',
+    }),
+    { state: 'warn', label: '2 guards open' },
   );
   assert.deepEqual(
     summarizeRuntimeHealth({

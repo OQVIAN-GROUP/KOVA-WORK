@@ -1,0 +1,146 @@
+{
+  "issue": 424,
+  "title": "Fix the 9 remaining stale frontend unit tests so CI is 100% green",
+  "date": "2026-12-30",
+  "tester": "@hsaif2208-a11y",
+  "baseCommit": "c295ff3 (merge of 6ced7f5 + ae08513 #423) on origin/main",
+  "host": {
+    "os": "Windows 11 Home 10.0.26300 x64",
+    "node": "v24.20.0",
+    "npm": "11.19.0"
+  },
+  "rootCauses": [
+    "Stale test assertions after commit b9a3ea9 (uncapping + copy updates): connectableProviders no longer requires a non-empty secretName; CONTEXT_MAX_ITEMS 200->2000 and CONTEXT_MAX_PREVIEW_LINES 400->2000 (arrays/preview now slice instead of throw); REPLAY_EVENT_LIMIT 200->1000; formatConversationMarkdown now emits '## Agent' instead of '## Assistant'; Status panel button 'Reset breakers' renamed to 'Clear pauses'; copy 'copy/copy the last assistant response' -> 'agent response'; summarizeRuntimeHealth label 'N breaker(s) open' -> 'N guard(s) open'.",
+    "Pre-existing merge damage on main (c295ff3): merge of 6ced7f5 with #423's rewrite of KovaWorkRun.tsx/main.tsx dropped the compact-wiring imports/ref/prop/state that the auto-compact effect still references, so `tsc --noEmit` (npm run build) failed with 9 TS2304/TS2353 errors unrelated to the 9 unit tests. Restored the missing compact wiring (KovaWorkRun.tsx, main.tsx, HomeComposer.tsx /compact focus arg).",
+    "`npm run relay:test` on a fresh checkout fails with ERR_MODULE_NOT_FOUND 'libp2p' until relay dependencies are installed (`npm ci --prefix relay`, 124 packages, node_modules gitignored); with deps installed relay tests are 4/4 green.",
+    "Rust merge damage on main c295ff3: `cargo test --lib` did not compile (5 errors) because the merge mixed 6ced7f5's agent_engine.rs (fb763d3 tools + compact backend) with #423's older alternative agent_engine.rs (which had deleted preview_servers/session_search/create_skill and used a 3-arg compact_engine_session_inner): E0425 model_ctx_tokens undefined, E0061 compact_engine_session_inner called with 4 args (old backend) vs 3-arg merged signature, E0425 preview_servers undefined (engine_bg_list), E0063 x2 MountedMcpTool test fixtures missing input_schema. Restored src-tauri/src/agent_engine.rs from c295ff3^1 (6ced7f5, the mainline backend that passes the Rust suite).",
+    "`npm run check:links` (step of the CI Typecheck job) fails on c295ff3: package.json was bumped to 0.9.9 (1095299) but RELEASE.md heading / 'Current release' line and docs/llms.txt still name 0.9.6. Synced those three version strings to 0.9.9 (release links consistent at v0.9.9).",
+    "After restoring the backend, `cargo test --lib` on Windows ran 465 tests with 1 failure: agent_engine::tests::lifecycle_hooks_load_match_and_execute (hook_ran.flag missing) because run_lifecycle_hooks always spawned `sh -c` (no `sh` on a stock Windows PATH) and the test used the POSIX-only `touch`. Fix: lifecycle_hook_command() uses `sh -c` when sh/sh.exe is on PATH, otherwise `cmd /C` on Windows; the test uses portable `echo ran > hook_ran.flag`. (The issue's 474 count is the Linux/unix suite; 9 tests are unix-only, so Windows runs 465.)"
+  ],
+  "before": {
+    "frontendTests": {
+      "tests": 498,
+      "pass": 489,
+      "fail": 9,
+      "failing": [
+        "connectableProviders includes only api_key providers with non-empty secretName",
+        "dependency graph guard accepts valid data and rejects malformed or escaped paths",
+        "syntax preview is bounded and marks only requested lines",
+        "Status panel wires the Waves 5-11 runtime, QA, and checkpoint controls",
+        "formatConversationMarkdown exports clean markdown thread",
+        "replay history is capped to the newest 200 events",
+        "chat shell shortcuts: Shift+Esc focus, new chat, sidebar toggle, copy last response",
+        "shortcuts help modal lists every shell and prompt shortcut",
+        "summarizeRuntimeHealth highlights open breakers, active runs, and idle state"
+      ]
+    },
+    "frontendBuild": {
+      "exitCode": 2,
+      "errors": [
+        "src/KovaWorkRun.tsx(835,24): error TS2304: Cannot find name 'modelContextWindow'.",
+        "src/KovaWorkRun.tsx(838,9): error TS2304: Cannot find name 'lastAutoCompactKeyRef'.",
+        "src/KovaWorkRun.tsx(839,5): error TS2304: Cannot find name 'lastAutoCompactKeyRef'.",
+        "src/KovaWorkRun.tsx(842,5): error TS2304: Cannot find name 'onCompactingChange'.",
+        "src/KovaWorkRun.tsx(861,46): error TS2304: Cannot find name 'formatCompactTokens'.",
+        "src/KovaWorkRun.tsx(861,79): error TS2304: Cannot find name 'formatCompactTokens'.",
+        "src/KovaWorkRun.tsx(871,11): error TS2353: Object literal may only specify known properties, and 'compactStats' does not exist in type 'MessageTurn'.",
+        "src/KovaWorkRun.tsx(887,9): error TS2304: Cannot find name 'onCompactingChange'.",
+        "src/main.tsx(1186,25): error TS2304: Cannot find name 'homeCompactFocus'."
+      ]
+    },
+    "relayTests": {
+      "exitCode": 1,
+      "error": "ERR_MODULE_NOT_FOUND: Cannot find package 'libp2p' imported from relay/server.test.mjs (relay/node_modules not installed)"
+    },
+    "checkLinks": {
+      "exitCode": 1,
+      "problems": [
+        "RELEASE.md heading must name v0.9.9",
+        "RELEASE.md \"Current release\" line must name v0.9.9",
+        "docs/llms.txt says current version 0.9.6, package.json says 0.9.9"
+      ]
+    },
+    "cargoTestLib": {
+      "exitCode": 101,
+      "compileErrors": [
+        "E0425 src/agent_engine.rs:9342 cannot find value `model_ctx_tokens` in this scope",
+        "E0061 src/agent_engine.rs:9348 compact_engine_session_inner takes 3 arguments but 4 were supplied",
+        "E0425 src/agent_engine.rs:11794 cannot find function `preview_servers` in this scope",
+        "E0063 src/agent_engine.rs:13758 missing field `input_schema` in initializer of `MountedMcpTool`",
+        "E0063 src/agent_engine.rs:13788 missing field `input_schema` in initializer of `MountedMcpTool`"
+      ]
+    }
+  },
+  "changes": {
+    "testsUpdated": [
+      "frontend-upgrade/test/connectProvider.test.mjs - api_key-only contract; blank secretName provider is now connectable",
+      "frontend-upgrade/test/contextExplorer.test.mjs - dependency lists cap at CONTEXT_MAX_ITEMS (2000) instead of rejecting 201; preview uses CONTEXT_MAX_PREVIEW_LINES (2000) plus explicit maxLines=400 bound",
+      "frontend-upgrade/test/enginePanels.test.mjs - 'Reset breakers' -> 'Clear pauses' + asserts resetAllBreakers stays wired",
+      "frontend-upgrade/test/engineRouting.test.mjs - '## Assistant' -> '## Agent'",
+      "frontend-upgrade/test/gitReplay.test.mjs - cap is REPLAY_EVENT_LIMIT (1000), newest-N tail kept, explicit lower limit honored",
+      "frontend-upgrade/test/promptKeyBindings.test.mjs - 'copy last assistant response' -> 'copy last agent response' (main.tsx comment + toast copy) and shortcuts help label 'Copy the last agent response'",
+      "frontend-upgrade/test/runtimeStatusLogic.test.mjs - '1 guard open' + plural '2 guards open'"
+    ],
+    "sourceFixes": [
+      "frontend-upgrade/src/KovaWorkRun.tsx - restore modelContextWindow + formatCompactTokens imports, onCompactingChange prop/type, lastAutoCompactKeyRef, compactStats on MessageTurn, compact pill stats",
+      "frontend-upgrade/src/main.tsx - restore homeCompactFocus state and pass focus to setHomeCompactFocus via onCompactSession",
+      "frontend-upgrade/src/HomeComposer.tsx - onCompactSession?: (focus?: string) => void and forward the /compact argument",
+      "frontend-upgrade/src/connectProviderLogic.ts - stale doc comment (secretName optional)",
+      "frontend-upgrade/src/gitReplay.ts - stale doc comment (newest REPLAY_EVENT_LIMIT)",
+      "src-tauri/src/agent_engine.rs - restored from c295ff3^1 (6ced7f5) to undo the broken c295ff3 merge (matching the compact API: contextTokens/contextWindowTokens/contextCompacting + engine_session_compact focus arg)",
+      "src-tauri/src/agent_engine.rs - new lifecycle_hook_command(): sh -c when available, cmd /C fallback on stock Windows; lifecycle_hooks test uses portable echo redirect instead of touch",
+      "RELEASE.md + docs/llms.txt - version strings synced to 0.9.9 to match package.json so `npm run check:links` passes on main"
+    ],
+    "filesChanged": [
+      "RELEASE.md",
+      "docs/llms.txt"
+    ]
+  },
+  "after": {
+    "frontendTests": {
+      "tests": 498,
+      "pass": 498,
+      "fail": 0
+    },
+    "frontendBuild": {
+      "exitCode": 0,
+      "builtInSec": 8.92,
+      "errors": []
+    },
+    "relayTests": {
+      "tests": 4,
+      "pass": 4,
+      "fail": 0,
+      "note": "after `npm ci --prefix relay` (relay/node_modules gitignored)"
+    },
+    "cargoTestLib": {
+      "raw_tail": [
+        "test harness::tests::worktree_remove_guards_dirty_allows_clean_and_explicit_force ... ok",
+        "test checkpoint::tests::checkpoint_save_list_and_restore_round_trip ... ok",
+        "test checkpoint::tests::checkpoint_restore_aborts_on_file_dir_conflicts_both_directions ... ok",
+        "test checkpoint::tests::checkpoint_works_from_repository_subdirectory ... ok",
+        "",
+        "test result: ok. 465 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 28.25s"
+      ],
+      "status": "ok",
+      "passed": 465,
+      "failed": 0,
+      "ignored": 0
+    },
+    "checkLinks": {
+      "exitCode": 0,
+      "output": "release links consistent at v0.9.9"
+    }
+  },
+  "verdict": "PASS",
+  "screenshots": [
+    "automations/evidence/issue424-pr-before.png",
+    "automations/evidence/issue424-pr-after.png"
+  ],
+  "verificationCommands": [
+    "npm test  (-> npm --prefix frontend-upgrade test)",
+    "npm --prefix frontend-upgrade run build",
+    "npm run relay:test  (needs `npm ci --prefix relay` once)",
+    "cargo test --lib --manifest-path src-tauri/Cargo.toml"
+  ]
+}

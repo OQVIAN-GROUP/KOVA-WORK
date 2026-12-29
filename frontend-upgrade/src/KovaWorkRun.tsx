@@ -6,7 +6,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, formatConversationMarkdown, formatToolDuration, resolveRunTarget, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
+import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, formatConversationMarkdown, formatToolDuration, modelContextWindow, resolveRunTarget, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
+import { formatCompactTokens } from './contextGauge';
 import { runPollDelay } from './agentRun';
 import { DEFAULT_TURN_GAP, THREAD_VIRTUAL_OVERSCAN, THREAD_VIRTUALIZE_THRESHOLD, computeVirtualWindow, estimateTurnHeight } from './threadVirtualization';
 import { createStreamBatcher } from './streamBatch';
@@ -133,6 +134,7 @@ type MessageTurn = {
   contextWindowTokens?: number;
   contextCompacting?: boolean;
   contextCompactions?: number;
+  compactStats?: string;
   permissionMode?: PermissionMode;
   steeredMessages?: string[];
   chainStatus?: 'ok' | 'broken' | 'error';
@@ -320,6 +322,7 @@ function KovaWorkRun({
   onForkPrompt,
   onRevertPrompt,
   onBusyChange,
+  onCompactingChange,
   stopSignal,
   compactSignal,
   compactFocus,
@@ -357,6 +360,7 @@ function KovaWorkRun({
   onForkPrompt: (prompt: string) => void;
   onRevertPrompt: (prompt: string) => void;
   onBusyChange?: (busy: boolean) => void;
+  onCompactingChange?: (busy: boolean) => void;
   stopSignal?: number;
   compactSignal?: number;
   compactFocus?: string;
@@ -493,6 +497,7 @@ function KovaWorkRun({
   const prevCompactRef = useRef(compactSignal ?? 0);
   const [compacting, setCompacting] = useState(false);
   const compactingRef = useRef(false);
+  const lastAutoCompactKeyRef = useRef<string | null>(null);
   const [openToolCalls, setOpenToolCalls] = useState<Record<string, boolean>>({});
   const emittedKitTurnsRef = useRef(new Set<string>());
   const notifiedTurnsRef = useRef(new Set<string>());
@@ -2040,7 +2045,9 @@ function KovaWorkRun({
                 {turn.bin === 'compact' ? (
                   <div className="kova-compact-block" role="status">
                     <div className="kova-compact-divider">
-                      <span className="kova-compact-pill">Conversation compacted</span>
+                      <span className="kova-compact-pill">
+                        {turn.compactStats ? `Conversation compacted · ${turn.compactStats}` : 'Conversation compacted'}
+                      </span>
                     </div>
                     {parsed.body && (
                       <details className="kova-compact-summary">

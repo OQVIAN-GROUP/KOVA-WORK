@@ -1019,6 +1019,7 @@ pub(crate) fn call_enabled_mcp_tool_for_repo(
     call_mcp_with_retry(&server, &sid, &tname, &arguments, secret.as_deref())
 }
 
+#[allow(dead_code)]
 pub(crate) fn call_enabled_mcp_tool(
     server_id: &str,
     tool_name: &str,
@@ -1516,13 +1517,12 @@ fn parse_external_mcp_entry(raw_id: &str, entry: &Value) -> Option<McpServer> {
             })
             .unwrap_or_default();
         (cmd_str.to_string(), a)
-    } else if let Some(arr) = obj.get("command").and_then(Value::as_array) {
+    } else {
+        let arr = obj.get("command").and_then(Value::as_array)?;
         let mut iter = arr.iter().filter_map(Value::as_str);
         let cmd_str = iter.next()?.to_string();
         let a = iter.map(str::to_string).collect::<Vec<_>>();
         (cmd_str, a)
-    } else {
-        return None;
     };
     if command.trim().is_empty() {
         return None;

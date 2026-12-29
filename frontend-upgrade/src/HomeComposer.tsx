@@ -308,7 +308,7 @@ export default function HomeComposer({
   onOpenWorkbench?: (tab: WorkbenchTab) => void;
   onNewSession?: () => void;
   onClearSession?: () => void;
-  onCompactSession?: () => void;
+  onCompactSession?: (focus?: string) => void;
   onExportSession?: () => void;
   onPinSession?: () => void;
   onUndoSession?: () => void;
@@ -952,7 +952,7 @@ export default function HomeComposer({
     } else if (target.id === 'clear') {
       onClearSession?.();
     } else if (target.id === 'compact') {
-      onCompactSession?.();
+      onCompactSession?.(arg || undefined);
     } else if (target.id === 'export') {
       onExportSession?.();
     } else if (target.id === 'pin') {
