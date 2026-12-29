@@ -356,7 +356,7 @@ pub fn ox_repo_map(
     max_bytes: Option<usize>,
 ) -> Result<RepoMapResult, String> {
     let root = resolve_repo(repo_cwd)?;
-    let cap = max_bytes.unwrap_or(DEFAULT_MAX_MAP_BYTES).clamp(512, 64 * 1024);
+    let cap = max_bytes.unwrap_or(DEFAULT_MAX_MAP_BYTES).clamp(512, 256 * 1024);
 
     let mut files = Vec::new();
     collect_source_files(&root, &mut files);
@@ -396,7 +396,7 @@ pub fn ox_trim_output(raw: String, max_lines: Option<usize>) -> TrimResult {
     } else {
         &raw
     };
-    let limit = max_lines.unwrap_or(60).clamp(10, 400);
+    let limit = max_lines.unwrap_or(60).clamp(10, 2000);
     let clean = strip_ansi(bounded);
 
     let mut deduped: Vec<String> = Vec::new();
@@ -1115,7 +1115,7 @@ pub fn ox_related_files(
     })
 }
 
-const MAX_FUNCTION_EDGES: usize = 64;
+const MAX_FUNCTION_EDGES: usize = 512;
 
 // ---------------------------------------------------------------------------
 // Function-level Code Graph (`ox_function_edges`)
@@ -2042,7 +2042,7 @@ pub fn index_repo_symbols(
         .then_with(|| a.file.cmp(&b.file))
         .then_with(|| a.line.cmp(&b.line))
     });
-    symbols.truncate(limit.clamp(1, 200));
+    symbols.truncate(limit.clamp(1, 1000));
     Ok(symbols)
 }
 
@@ -2619,7 +2619,7 @@ pub fn search_codebase_bm25(
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| a.file.cmp(&b.file))
     });
-    hits.truncate(limit.clamp(1, 50));
+    hits.truncate(limit.clamp(1, 500));
     Ok(hits)
 }
 

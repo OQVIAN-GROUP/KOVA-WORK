@@ -1967,7 +1967,7 @@ function KovaWorkRun({
                         <img src={kovaLogo} alt="" width={20} height={20} />
                       </span>
                       <div className="kova-ai-body">
-                        {todoList && todoList.length > 0 && (
+                        {todoList && todoList.length > 0 && idx === visibleTurns.length - 1 && (
                           <div className="kova-todo-card">
                             <button
                               type="button"

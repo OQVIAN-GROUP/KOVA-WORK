@@ -40,7 +40,7 @@ export type PastedImage = {
   dataBase64: string;
 };
 
-const MAX_AGENT_PROMPT_BYTES = 32 * 1024;
+const MAX_AGENT_PROMPT_BYTES = 2 * 1024 * 1024;
 const MAX_PASTED_IMAGE_BYTES = 10 * 1024 * 1024;
 import {
   AGENT_RUN_POLL_MS,

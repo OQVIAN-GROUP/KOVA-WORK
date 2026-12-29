@@ -122,7 +122,7 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     id: 'general',
     group: 'app',
     label: 'General',
-    description: 'Assistant visibility, relay identity, and onboarding setup',
+    description: 'Agent visibility, relay identity, and onboarding setup',
     icon: 'gear',
     resettable: true,
     keywords: ['assistant', 'bot', 'floating', 'relay', 'sender', 'wizard', 'onboarding', 'setup'],

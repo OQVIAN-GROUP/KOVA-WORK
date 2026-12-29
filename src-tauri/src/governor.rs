@@ -542,7 +542,7 @@ fn filter_reflections(
         return domain_filtered
             .into_iter()
             .rev()
-            .take(limit.clamp(1, 50))
+            .take(limit.clamp(1, 500))
             .map(|(_, r)| r)
             .collect();
     };
@@ -592,7 +592,7 @@ fn filter_reflections(
     });
     scored
         .into_iter()
-        .take(limit.clamp(1, 50))
+        .take(limit.clamp(1, 500))
         .map(|(_, _, r)| r)
         .collect()
 }
