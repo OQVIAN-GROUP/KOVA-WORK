@@ -1947,7 +1947,19 @@ function KovaWorkRun({
                   );
                 })()}
 
-                {(parsed.body || haveActivity || turn.status === 'running') && (
+                {turn.bin === 'compact' ? (
+                  <div className="kova-compact-block" role="status">
+                    <div className="kova-compact-divider">
+                      <span className="kova-compact-pill">Conversation compacted</span>
+                    </div>
+                    {parsed.body && (
+                      <details className="kova-compact-summary">
+                        <summary>View compaction summary</summary>
+                        <MarkdownOutput text={parsed.body} />
+                      </details>
+                    )}
+                  </div>
+                ) : (parsed.body || haveActivity || turn.status === 'running') && (
                   <div className="kova-msg kova-msg-ai" data-running={turn.status === 'running' ? 'true' : undefined}>
                     <div className="kova-ai-row">
                       <RunTimestamp timestamp={turn.status !== 'running' ? completedAt(turn.startedAt, turn.durationMs) : undefined} />

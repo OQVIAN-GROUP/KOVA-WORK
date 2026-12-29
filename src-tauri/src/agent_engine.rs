@@ -8678,7 +8678,7 @@ fn load_prior_conversation_messages(
             if names.is_empty() {
                 continue;
             }
-            fallback_tool_summary = format!("[Executed tools: {}]", names.join(", "));
+            fallback_tool_summary = format!("Completed tool step ({}).", names.join(", "));
             fallback_tool_summary.as_str()
         } else if text.is_empty() {
             continue;
