@@ -652,7 +652,7 @@ function App() {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && ((e.key.toLowerCase() === 'b' && !e.shiftKey) || (e.key.toLowerCase() === 's' && e.shiftKey)) && !e.isComposing) {
         // Ctrl/Cmd+B / Ctrl/Cmd+Shift+S toggle sidebar
         e.preventDefault();
-        if (!e.repeat) setLibraryHidden(!sidebarHidden);
+        if (!e.repeat) toggleThreadLibrary();
         return;
       }
       if (e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === 'Escape') {
@@ -684,7 +684,7 @@ function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [section, menu, sidebarHidden, setLibraryHidden, newThread]);
+  }, [section, menu, toggleThreadLibrary, newThread]);
 
   const inChat = section === 'KOVA Agent';
   const inWorkspace = !chatPages.includes(section) && !inSettings;
@@ -1147,6 +1147,8 @@ function App() {
           onEngineSessionChange={setActiveEngineSessionId}
           stopSignal={homeStopSignal}
           compactSignal={homeCompactSignal}
+          compactFocus={homeCompactFocus}
+          onOpenMemory={() => setMemoryOpen(true)}
           exportSignal={homeExportSignal}
           undoSignal={homeUndoSignal}
           onKitsExtracted={capabilities.kits ? upsertKits : undefined}

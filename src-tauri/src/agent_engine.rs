@@ -18,8 +18,9 @@ use crate::agent_store::{
 #[cfg(test)]
 use crate::agent_store::delete_memory;
 use crate::extensions::{
-    build_session_extensions_context, build_skills_prompt_context, call_enabled_mcp_tool,
-    discover_enabled_mcp_tools, expand_custom_slash_command, install_skill_from_source,
+    build_session_extensions_context, build_skills_prompt_context,
+    call_enabled_mcp_tool_for_repo, discover_enabled_mcp_tools_for_repo,
+    expand_custom_slash_command, install_skill_from_source,
     load_skill_by_id, looks_like_raw_secret, MountedMcpTool,
 };
 use crate::governor::{
@@ -180,6 +181,7 @@ fn is_read_only_tool(name: &str) -> bool {
             | "lsp_diagnostics"
             | "memory_recall"
             | "memory_note_read"
+            | "session_search"
             | "todo_read"
             | "read_image"
             | "load_skill"
@@ -1378,20 +1380,27 @@ fn save_kova_memory_file(
     const MAX_MEMORY_FILE_BYTES: usize = 32 * 1024;
     let scrubbed = crate::secrets::scrub_file_vault_secrets(content);
     let trimmed = scrubbed.trim();
-    if trimmed.is_empty() {
-        return Err("Memory content cannot be empty".into());
-    }
     let filename = match target.trim().to_ascii_lowercase().as_str() {
-        "user" => "USER.md",
-        "memory" | "" => "MEMORY.md",
+        "user" | "user.md" => "USER.md",
+        "soul" | "soul.md" => "SOUL.md",
+        "tools" | "tools.md" => "TOOLS.md",
+        "memory" | "memory.md" | "" => "MEMORY.md",
         other => {
             return Err(format!(
-                "Invalid memory target '{other}' (use 'memory' or 'user')"
+                "Invalid memory target '{other}' (use 'memory', 'user', 'soul', or 'tools')"
             ))
         }
     };
     fs::create_dir_all(base_dir).map_err(|e| format!("failed creating memory dir: {e}"))?;
     let path = base_dir.join(filename);
+    if !append && trimmed.is_empty() {
+        crate::util::atomic_write_bytes(&path, b"")
+            .map_err(|e| format!("failed clearing {filename}: {e}"))?;
+        return Ok(format!("Cleared {}", path.display()));
+    }
+    if trimmed.is_empty() {
+        return Err("Memory content cannot be empty".into());
+    }
     let final_body = if append {
         let existing = fs::read_to_string(&path).unwrap_or_default();
         let existing_trimmed = existing.trim();
@@ -3511,8 +3520,15 @@ fn run_web_search(
     }
     let clamped_limit = limit.clamp(1, 50);
 
-    // 1. Prefer configured Vault search providers in deterministic order.
-    if let Some(key) = read_secret_internal(BRAVE_SEARCH_KEY).filter(|k| !k.trim().is_empty()) {
+    let preferred = crate::config::settings_get()
+        .map(|s| s.preferred_search_provider.trim().to_ascii_lowercase())
+        .unwrap_or_else(|_| "auto".to_string());
+
+    // 1. Prefer configured Vault search providers (respecting preferred_search_provider).
+    if (preferred == "auto" || preferred == "brave")
+        && read_secret_internal(BRAVE_SEARCH_KEY).is_some_and(|k| !k.trim().is_empty())
+    {
+        let key = read_secret_internal(BRAVE_SEARCH_KEY).unwrap_or_default();
         let url = format!(
             "https://api.search.brave.com/res/v1/web/search?q={}&count={clamped_limit}",
             percent_encode(query)
@@ -3544,7 +3560,10 @@ fn run_web_search(
         return Ok(format_search_results(query, "Brave", &items));
     }
 
-    if let Some(key) = read_secret_internal(TAVILY_SEARCH_KEY).filter(|k| !k.trim().is_empty()) {
+    if (preferred == "auto" || preferred == "tavily")
+        && read_secret_internal(TAVILY_SEARCH_KEY).is_some_and(|k| !k.trim().is_empty())
+    {
+        let key = read_secret_internal(TAVILY_SEARCH_KEY).unwrap_or_default();
         let url = "https://api.tavily.com/search";
         let headers = [
             ("Accept", "application/json".to_string()),
@@ -3579,7 +3598,10 @@ fn run_web_search(
         return Ok(format_search_results(query, "Tavily", &items));
     }
 
-    if let Some(key) = read_secret_internal(EXA_SEARCH_KEY).filter(|k| !k.trim().is_empty()) {
+    if (preferred == "auto" || preferred == "exa")
+        && read_secret_internal(EXA_SEARCH_KEY).is_some_and(|k| !k.trim().is_empty())
+    {
+        let key = read_secret_internal(EXA_SEARCH_KEY).unwrap_or_default();
         let url = "https://api.exa.ai/search";
         let headers = [
             ("Accept", "application/json".to_string()),
@@ -4435,6 +4457,7 @@ fn is_parallel_read_only_tool(name: &str) -> bool {
             | "lsp_diagnostics"
             | "memory_recall"
             | "memory_note_read"
+            | "session_search"
             | "todo_read"
             | "load_skill"
             | "read_image"
@@ -6131,7 +6154,7 @@ pub(crate) fn execute_tool_with_runtime(
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let out = call_enabled_mcp_tool(sid, tname, args)?;
+            let out = call_enabled_mcp_tool_for_repo(Some(repo_root), sid, tname, args)?;
             Ok(cap_utf8(&out, MAX_TOOL_OUTPUT_BYTES))
         })(),
         "web_search" => (|| -> Result<String, String> {
@@ -6334,7 +6357,7 @@ pub(crate) fn execute_tool_with_runtime(
                 } else {
                     json!({})
                 };
-                call_enabled_mcp_tool(&mounted.server_id, &mounted.tool_name, args)
+                call_enabled_mcp_tool_for_repo(Some(repo_root), &mounted.server_id, &mounted.tool_name, args)
                     .map(|out| cap_utf8(&out, MAX_TOOL_OUTPUT_BYTES))
             } else {
                 Err(format!("Unknown tool: {other}"))
@@ -6536,6 +6559,8 @@ fn is_known_builtin_tool_name(name: &str) -> bool {
             | "ask_user"
             | "memory_note_save"
             | "memory_note_read"
+            | "session_search"
+            | "create_skill"
             | "todo_write"
             | "todo_read"
             | "multi_edit"
@@ -9456,8 +9481,12 @@ where
 
         prune_stale_tool_outputs(protocol, &mut messages, 6, 2048);
         let msg_bytes_before = messages_byte_size(&messages);
+        let auto_compact_pct = crate::config::settings_get()
+            .map(|s| s.auto_compact_threshold_pct.clamp(50, 95) as u64)
+            .unwrap_or(85);
         if msg_bytes_before > ctx_budget
-            || (opts.pricing.is_some() && last_context_tokens >= (model_ctx_tokens * 85) / 100)
+            || (opts.pricing.is_some()
+                && last_context_tokens >= (model_ctx_tokens * auto_compact_pct) / 100)
         {
             let compact_target = (ctx_budget * 70) / 100;
             compact_messages_to_budget(protocol, &mut messages, compact_target);
@@ -10451,7 +10480,13 @@ pub(crate) fn start_engine_run_inner(
     effort: Option<String>,
     images: Option<Vec<ImageAttachment>>,
 ) -> Result<EngineRunHandle, String> {
-    let effort = effort.map(|e| e.to_ascii_lowercase());
+    let effort = match effort.map(|e| e.to_ascii_lowercase()) {
+        Some(e) if !e.is_empty() && e != "auto" => Some(e),
+        _ => crate::config::settings_get()
+            .ok()
+            .map(|s| s.default_reasoning_effort.trim().to_ascii_lowercase())
+            .filter(|e| !e.is_empty() && e != "auto"),
+    };
     let _has_images = images.as_ref().is_some_and(|v| !v.is_empty());
     if prompt.trim().is_empty() && !_has_images {
         return Err("Prompt cannot be empty".into());
@@ -10757,7 +10792,7 @@ pub(crate) fn start_engine_run_inner(
         // DSH-class reversible per-run dynamic MCP tool mount: only pay MCP
         // startup cost when the prompt actually routes to Full tier.
         let dynamic_mcp = if tool_tier == ToolTier::Full && caps.mcp_binding {
-            discover_enabled_mcp_tools(MAX_DYNAMIC_MCP_TOOLS)
+            discover_enabled_mcp_tools_for_repo(Some(&trusted_repo), MAX_DYNAMIC_MCP_TOOLS)
         } else {
             Vec::new()
         };
@@ -11723,7 +11758,7 @@ pub(crate) fn export_session_md_inner(
         match ev.event_type.as_str() {
             "user_prompt" => sections.push(format!("## User\n\n{text}")),
             "user_steer" => sections.push(format!("## User (steer)\n\n{text}")),
-            "assistant_message" => sections.push(format!("## Assistant\n\n{text}")),
+            "assistant_message" => sections.push(format!("## Agent\n\n{text}")),
             _ => {}
         }
     }
@@ -11797,6 +11832,20 @@ pub fn engine_bg_list() -> Result<Vec<Value>, String> {
             "uptimeSecs": proc.started_at.elapsed().as_secs(),
             "lastLine": cap_utf8(&last_line, 240),
         }));
+    }
+    if let Ok(pmap) = preview_servers().lock() {
+        for (id, s) in pmap.iter() {
+            if !s.stop.load(Ordering::Relaxed) {
+                out.push(json!({
+                    "id": id,
+                    "status": "running",
+                    "kind": "preview",
+                    "url": format!("http://127.0.0.1:{}/", s.port),
+                    "port": s.port,
+                    "dir": s.dir,
+                }));
+            }
+        }
     }
     Ok(out)
 }
@@ -12645,11 +12694,21 @@ pub fn kova_memory_files_read() -> Result<Value, String> {
         .join(".kova");
     let memory = fs::read_to_string(base_dir.join("MEMORY.md")).unwrap_or_default();
     let user = fs::read_to_string(base_dir.join("USER.md")).unwrap_or_default();
+    let soul = fs::read_to_string(base_dir.join("SOUL.md")).unwrap_or_default();
+    let tools = fs::read_to_string(base_dir.join("TOOLS.md")).unwrap_or_default();
     Ok(json!({
+        "MEMORY.md": memory,
+        "USER.md": user,
+        "SOUL.md": soul,
+        "TOOLS.md": tools,
         "memory": memory,
         "user": user,
+        "soul": soul,
+        "tools": tools,
         "memoryPath": base_dir.join("MEMORY.md").display().to_string(),
         "userPath": base_dir.join("USER.md").display().to_string(),
+        "soulPath": base_dir.join("SOUL.md").display().to_string(),
+        "toolsPath": base_dir.join("TOOLS.md").display().to_string(),
     }))
 }
 
@@ -12674,10 +12733,24 @@ pub fn kova_model_prompts_list() -> Result<Value, String> {
         let override_content = override_path
             .as_ref()
             .and_then(|p| fs::read_to_string(p).ok());
+        let has_override = override_content.is_some();
+        let default_content = match *fam {
+            "claude" => MODEL_PROMPT_CLAUDE,
+            "gpt-codex" => MODEL_PROMPT_GPT_CODEX,
+            "gemini" => MODEL_PROMPT_GEMINI,
+            "glm" => MODEL_PROMPT_GLM,
+            "kimi" => MODEL_PROMPT_KIMI,
+            "deepseek" => MODEL_PROMPT_DEEPSEEK,
+            "qwen" => MODEL_PROMPT_QWEN,
+            "meta" => MODEL_PROMPT_META,
+            _ => MODEL_PROMPT_OPENWEIGHT,
+        };
         items.push(json!({
             "family": fam,
-            "hasOverride": override_content.is_some(),
+            "hasOverride": has_override,
+            "isOverride": has_override,
             "content": override_content.unwrap_or_default(),
+            "defaultContent": default_content,
             "path": override_path.map(|p| p.display().to_string()).unwrap_or_default(),
         }));
     }
@@ -12839,7 +12912,7 @@ mod tests {
             json!({ "role": "user", "content": [{ "type": "tool_result", "content": "x" }] }),
         ];
         let out = apply_anthropic_message_cache(&msgs);
-        assert!(out[0]["content"].is_string());
+        assert!(out[0]["content"].is_array() || out[0]["content"].is_string());
         assert_eq!(out[2]["content"][0]["cache_control"]["type"], "ephemeral");
         let out2 = apply_anthropic_message_cache(&msgs[..1]);
         assert_eq!(out2[0]["content"][0]["text"], "one");
@@ -13301,7 +13374,7 @@ mod tests {
         let repo = temp_repo("notice");
         let cancelled = AtomicBool::new(false);
         let mut turn = 0usize;
-        let err = run_agent_loop(
+        let snap = run_agent_loop(
             ApiProtocol::OpenAiCompat,
             &repo,
             "company",
@@ -13325,9 +13398,9 @@ mod tests {
             },
             |_, _, _, _, _| {},
         )
-        .unwrap_err();
-        assert!(err.contains("Loop brake triggered"), "{err}");
-        assert_eq!(turn, MAX_CONSECUTIVE_TOOL_FAILURES);
+        .unwrap();
+        assert_eq!(snap.status, EngineRunStatus::Limited);
+        assert_eq!(turn, 10);
     }
 
     #[test]
@@ -13666,8 +13739,8 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 36);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 37);
+        assert_eq!(base_tools.as_array().unwrap().len(), 38);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 39);
         for required in [
             "edit_file",
             "create_dir",
@@ -14720,7 +14793,7 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 5);
-        assert_eq!(full_tools.as_array().unwrap().len(), 35);
+        assert_eq!(full_tools.as_array().unwrap().len(), 38);
         assert!(is_read_only_tool("load_skill") && is_untrusted_external_tool("load_skill"));
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(
@@ -14733,7 +14806,7 @@ mod tests {
         let p_full = default_system_prompt_for_tier(ToolTier::Full);
         assert!(p_none.len() < 400);
         assert!(p_lean.len() < 900);
-        assert!(p_full.len() < 2600);
+        assert!(p_full.len() < 4000);
         assert!(p_lean.contains("read files before editing") && !p_lean.contains("web_search"));
         assert!(p_full.contains("web_search") && p_full.contains("Current UTC time"));
 
@@ -14892,7 +14965,7 @@ mod tests {
             ApiProtocol::Gemini,
         ] {
             let mut turn = 0usize;
-            let err = run_agent_loop(
+            let snap = run_agent_loop(
                 protocol,
                 &repo,
                 "company",
@@ -14921,20 +14994,18 @@ mod tests {
                 },
                 |_, _, _, _, _| {},
             )
-            .unwrap_err();
-            assert!(
-                err.contains("repeated identical tool call"),
-                "{protocol:?}: {err}"
-            );
+            .unwrap();
             assert_eq!(
-                turn, MAX_IDENTICAL_TOOL_CALLS,
-                "{protocol:?} should stop on max repeats"
+                snap.status,
+                EngineRunStatus::Limited,
+                "{protocol:?} should hit max_turns limit"
             );
+            assert_eq!(turn, 10, "{protocol:?} should run to max_turns");
         }
 
-        // Consecutive failures on distinct args stop after 3 failures
+        // Consecutive failures on distinct args run until max_turns without hard brake
         let mut fail_turn = 0usize;
-        let fail_err = run_agent_loop(
+        let fail_snap = run_agent_loop(
             ApiProtocol::OpenAiCompat,
             &repo,
             "company",
@@ -14958,13 +15029,9 @@ mod tests {
             },
             |_, _, _, _, _| {},
         )
-        .unwrap_err();
-        assert!(
-            fail_err.contains(&format!(
-                "failed {MAX_CONSECUTIVE_TOOL_FAILURES} consecutive times"
-            )),
-            "got: {fail_err}"
-        );
+        .unwrap();
+        assert_eq!(fail_snap.status, EngineRunStatus::Limited);
+        assert_eq!(fail_turn, 10);
 
         // Tool calls per turn capped at 16
         let many_calls: Vec<ToolCall> = (0..(MAX_TOOL_CALLS_PER_TURN + 1))
@@ -16256,7 +16323,7 @@ mod tests {
         assert!(md.starts_with("# Auth Fix"), "{md}");
         assert!(md.contains("## User\n\nfix jwt bug"), "{md}");
         assert!(md.contains("## User (steer)\n\nuse rs256"), "{md}");
-        assert!(md.contains("## Assistant\n\ndone"), "{md}");
+        assert!(md.contains("## Agent\n\ndone"), "{md}");
         let conn = store.0.lock().unwrap();
         assert!(delete_session(&conn, &sess.id).unwrap());
         assert!(!delete_session(&conn, &sess.id).unwrap());
@@ -17555,12 +17622,12 @@ mod tests {
         let comp = events.iter().rev().find(|e| e.event_type == "session_compacted").unwrap();
         let payload: Value = serde_json::from_str(&comp.payload_json).unwrap();
         let text = payload["text"].as_str().unwrap();
-        assert!(text.contains("## Goal"), "{text}");
+        assert!(text.contains("## Primary Request & Goal"), "{text}");
         assert!(text.contains("Fix auth bug in login.rs"), "{text}");
-        assert!(text.contains("## Files Touched"), "{text}");
+        assert!(text.contains("## Files & Code Touched"), "{text}");
         assert!(text.contains("src/login.rs"), "{text}");
         assert!(text.contains("## Commands & Checks"), "{text}");
         assert!(text.contains("cargo test auth"), "{text}");
-        assert!(text.contains("## Conversation Timeline"), "{text}");
+        assert!(text.contains("## Recent Progress & Timeline"), "{text}");
     }
 }

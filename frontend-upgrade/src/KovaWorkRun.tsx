@@ -322,6 +322,8 @@ function KovaWorkRun({
   stopSignal,
   compactSignal,
   compactFocus,
+  autoCompactThresholdPct = 85,
+  onOpenMemory,
   onKitsExtracted,
   onOpenKit,
   kitsEnabled = true,
@@ -356,6 +358,8 @@ function KovaWorkRun({
   stopSignal?: number;
   compactSignal?: number;
   compactFocus?: string;
+  autoCompactThresholdPct?: number;
+  onOpenMemory?: () => void;
   onKitsExtracted?: (kits: KitItem[]) => void;
   onOpenKit?: (kit: KitItem) => void;
   kitsEnabled?: boolean;
@@ -848,7 +852,7 @@ function KovaWorkRun({
     if (!latestWithUsage?.usage) return;
     const used = latestWithUsage.usage.contextTokens ?? latestWithUsage.usage.totalTokens;
     const windowSize = modelContextWindow(engineModel, engineProviderId);
-    if (!windowSize || used < windowSize * 0.85) return;
+    if (!windowSize || used < windowSize * (autoCompactThresholdPct / 100)) return;
     const key = `${sessionIdRef.current}:${engineProviderId ?? ''}:${engineModel ?? ''}:${latestWithUsage.id}`;
     if (lastAutoCompactKeyRef.current === key) return;
     lastAutoCompactKeyRef.current = key;
@@ -2113,10 +2117,10 @@ function KovaWorkRun({
                       </span>
                       <div className="kova-ai-body">
                         {turn.toolCalls?.some(tc => tc.ok && !tc.running && (tc.name === 'memory_save' || tc.name === 'memory_note_save')) && (
-                          <div className="kova-memory-pill" role="status">
+                          <button type="button" className="kova-memory-pill" onClick={() => onOpenMemory?.()}>
                             <Icon name="sparkle" size={12} />
                             <span>Updated memory</span>
-                          </div>
+                          </button>
                         )}
                         {(turn.thinking || parsed.thinking) && (
                           <details className="kova-thought-drawer" open={turn.status === 'running'}>
@@ -2216,33 +2220,9 @@ function KovaWorkRun({
                                           <Icon name={tc.running ? 'activity' : tc.ok ? 'check' : 'close'} size={15} />
                                         </span>
                                       </summary>
-                                      {tc.change?.diff ? (() => {
-                                        const parsedDiff = parseDiffLines(tc.change.diff, 80);
-                                        return (
-                                          <div className="kova-inline-diff" role="region" aria-label={`Diff for ${tc.change.path}`}>
-                                            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4 }}>
-                                              <button
-                                                type="button"
-                                                className="kova-run-link"
-                                                onClick={() => {
-                                                  void navigator.clipboard?.writeText(tc.change!.diff).catch(() => {});
-                                                  emitToast({ category: 'question_permission', title: 'Copied diff', body: tc.change!.path });
-                                                }}
-                                              >
-                                                Copy diff
-                                              </button>
-                                            </div>
-                                            {parsedDiff.lines.map((line, li) => (
-                                              <div key={li} className={`kova-diff-line kova-diff-line--${line.kind}`}>
-                                                {line.text || ' '}
-                                              </div>
-                                            ))}
-                                            {parsedDiff.truncatedCount > 0 && (
-                                              <div className="kova-diff-more">… {parsedDiff.truncatedCount} more lines</div>
-                                            )}
-                                          </div>
-                                        );
-                                      })() : tc.output ? (
+                                      {tc.change?.diff ? (
+                                        <div className="kova-diff-more">Diff shown below in Written code changes.</div>
+                                      ) : tc.output ? (
                                         <div>
                                           <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 4 }}>
                                             <button

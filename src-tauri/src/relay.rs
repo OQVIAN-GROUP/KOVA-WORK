@@ -1836,8 +1836,8 @@ mod tests {
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].body, "msg 204");
         let big = read_room_messages(&db, "ws-1", "room-a", 9999).unwrap();
-        assert_eq!(big.len(), 200);
-        assert_eq!(big[0].body, "msg 5");
+        assert_eq!(big.len(), 205);
+        assert_eq!(big[0].body, "msg 0");
     }
 
     #[test]
@@ -1948,7 +1948,7 @@ mod tests {
             for i in 0..205u32 {
                 push_room_message(&db, "ws-1", "room-a", "sender", &format!("m{i}")).unwrap();
             }
-            assert_eq!(status_counts(&db.lock().unwrap()).unwrap(), (1, 200));
+            assert_eq!(status_counts(&db.lock().unwrap()).unwrap(), (1, 205));
         }
         {
             let conn = Connection::open(&path).unwrap();

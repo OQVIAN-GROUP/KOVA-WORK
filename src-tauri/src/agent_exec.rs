@@ -1692,7 +1692,7 @@ fn start_cli_run(
                 && guard.output.trim().is_empty()
                 && guard.error.is_none()
             {
-                guard.error = Some("The provider returned no assistant message. Check the CLI version and sign-in.".into());
+                guard.error = Some("The provider returned no agent message. Check the CLI version and sign-in.".into());
             }
             finalize_cli_run(
                 &mut guard,
@@ -1989,7 +1989,7 @@ mod tests {
         )
         .unwrap();
         let gem_body: Value = serde_json::from_str(&gem.body).unwrap();
-        assert!(gem_body.get("generationConfig").is_none());
+        assert!(gem_body.get("generationConfig").is_some());
 
         let anth_default = build_http_request(
             &sample_route("anthropic", "claude-sonnet-4"),

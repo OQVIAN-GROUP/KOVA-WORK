@@ -372,7 +372,7 @@ export default function Governor() {
       setBreakersNotice(`Reset ${count} agent cooldown${count === 1 ? '' : 's'}.`);
       await Promise.all([loadBreakers(), loadRuntimeHealth()]);
     } catch (reason) {
-      setBreakersError(`Could not reset all breakers: ${String(reason)}`);
+      setBreakersError(`Could not reset all guards: ${String(reason)}`);
     } finally {
       setResettingAll(false);
     }
@@ -711,7 +711,7 @@ export default function Governor() {
     </header>
 
     {!available ? <OpsPreviewGrid
-      message="Open the Tauri desktop app to inspect live harness breakers, routing, and local CLIs."
+      message="Open the Tauri desktop app to inspect live harness guards, routing, and local CLIs."
       capabilities={[
         { icon: 'shield', title: 'Agent health guards', description: 'Track open, half-open, and closed health guards per agent with failure counts and resets.', command: 'harness_breaker_status' },
         { icon: 'branch', title: 'Smart Model Router', description: 'Configure task-tier routing rules backed by Vault-stored provider key names.', command: 'router_health_stats' },
@@ -726,7 +726,7 @@ export default function Governor() {
             <h2 id="gov-breakers-heading">Agent health guards</h2>
             <p className="kova-ops-meta">
               {runtimeHealth
-                ? `Warm MCP sessions: ${runtimeHealth.warmMcpSessions} · Open breakers: ${runtimeHealth.openBreakers.length}`
+                ? `Warm MCP sessions: ${runtimeHealth.warmMcpSessions} · Open guards: ${runtimeHealth.openBreakers.length}`
                 : runtimeHealthError
                   ? `Runtime health unavailable: ${runtimeHealthError}`
                   : 'Loading runtime health…'}
@@ -747,12 +747,12 @@ export default function Governor() {
         {breakersNotice && <p className="ops-success" role="status">{breakersNotice}</p>}
         {breakersError && <div className="ops-alert" role="alert">
           <span>{breakersError}</span>
-          <button type="button" className="ops-btn ops-btn--sm" onClick={() => void loadBreakers()} disabled={breakersLoading}>Retry breakers</button>
+          <button type="button" className="ops-btn ops-btn--sm" onClick={() => void loadBreakers()} disabled={breakersLoading}>Retry guards</button>
         </div>}
         {breakersLoading && !breakers.length ? <LoadingSkeleton label="Loading agent health guards…" count={3} variant="card" />
           : breakers.length === 0 ? <EmptyState
-            title="No breaker state recorded yet"
-            description="Breakers trip automatically when an agent hits consecutive failures."
+            title="No agent pause state recorded yet"
+            description="Guards trip automatically when an agent hits consecutive failures."
           />
           : <div className="kova-ops-grid">{breakers.map(b => <article className="kova-ops-card" key={b.agentId}>
             <div className="kova-ops-card-head">

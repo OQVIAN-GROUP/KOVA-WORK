@@ -246,7 +246,7 @@ function RetryPlanPanel({ repo }: { repo: string }) {
 
   return <section className="kova-ops-panel" aria-labelledby="harness-retry-heading">
     <h2 id="harness-retry-heading">Retry planner</h2>
-    <p className="ops-hint">Read-only plan from <code>runner_retry_plan</code>: checks breaker, budget and attempt caps, then searches reflections for a retry handoff. Attempts are capped at {HARNESS_MAX_ATTEMPTS}.</p>
+    <p className="ops-hint">Read-only plan from <code>runner_retry_plan</code>: checks agent pause, budget and attempt caps, then searches reflections for a retry handoff. Attempts are capped at {HARNESS_MAX_ATTEMPTS}.</p>
     <form onSubmit={submit} noValidate>
       <div className="settings-form">
         <label>Agent ID <input required value={agentId} maxLength={64} disabled={busy} onChange={e => { setAgentId(e.target.value); setError(''); }} /></label>

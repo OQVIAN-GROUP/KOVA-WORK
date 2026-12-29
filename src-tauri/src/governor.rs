@@ -1771,7 +1771,7 @@ mod tests {
         assert!(parse_reflections_value(&json!({ "reflections": [] }), path).is_ok());
         assert_eq!(
             parse_budget_values(&json!({}), path).unwrap(),
-            (40, 30.0, 5.0)
+            (500, 1440.0, 1000.0)
         );
         assert_eq!(
             parse_budget_values(

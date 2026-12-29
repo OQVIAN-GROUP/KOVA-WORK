@@ -993,7 +993,8 @@ fn format_mcp_call_result(val: &Value) -> Result<String, String> {
 
 /// Calls a tool on an enabled MCP server (stdio or HTTPS/loopback HTTP).
 /// Secret values are resolved strictly in-process and passed via env / stdin header config.
-pub(crate) fn call_enabled_mcp_tool(
+pub(crate) fn call_enabled_mcp_tool_for_repo(
+    repo_root: Option<&Path>,
     server_id: &str,
     tool_name: &str,
     arguments: Value,
@@ -1006,7 +1007,7 @@ pub(crate) fn call_enabled_mcp_tool(
         .into_iter()
         .find(|s| s.id == sid)
         .or_else(|| {
-            discover_external_mcp_servers(None)
+            discover_external_mcp_servers(repo_root)
                 .into_iter()
                 .find(|s| s.id == sid)
         })
@@ -1016,6 +1017,14 @@ pub(crate) fn call_enabled_mcp_tool(
     }
     let secret = server.secret_name.as_deref().and_then(read_secret_internal);
     call_mcp_with_retry(&server, &sid, &tname, &arguments, secret.as_deref())
+}
+
+pub(crate) fn call_enabled_mcp_tool(
+    server_id: &str,
+    tool_name: &str,
+    arguments: Value,
+) -> Result<String, String> {
+    call_enabled_mcp_tool_for_repo(None, server_id, tool_name, arguments)
 }
 
 fn call_mcp_with_retry(

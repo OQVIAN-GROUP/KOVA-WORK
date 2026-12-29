@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import {
   describeUpdateResult,
   formatUpdateVersion,
@@ -17,6 +18,7 @@ export type UpdatePhase = 'idle' | 'checking' | 'installing' | 'installed';
 export interface AppUpdaterController {
   available: boolean;
   phase: UpdatePhase;
+  progressPct: number | null;
   result: UpdateCheckResult | null;
   error: string;
   status: UpdateStatusCopy;
@@ -46,6 +48,7 @@ export function useAppUpdater({
 }): AppUpdaterController {
   const available = isTauri();
   const [phase, setPhase] = useState<UpdatePhase>('idle');
+  const [progressPct, setProgressPct] = useState<number | null>(null);
   const [result, setResult] = useState<UpdateCheckResult | null>(null);
   const [error, setError] = useState('');
   const [dismissedVersion, setDismissedVersion] = useState<string | null>(() => readDismissedUpdateVersion());
@@ -88,11 +91,13 @@ export function useAppUpdater({
     installingRef.current = true;
     const seq = ++seqRef.current;
     setError('');
+    setProgressPct(null);
     setPhase('installing');
     try {
       const installed = await invoke<boolean>('app_install_update');
       if (seq !== seqRef.current) return;
       if (installed) {
+        setProgressPct(100);
         setPhase('installed');
       } else {
         setResult((prev) => (prev ? { ...prev, updateAvailable: false, latestVersion: null } : prev));
@@ -106,6 +111,28 @@ export function useAppUpdater({
       installingRef.current = false;
     }
   }, [available]);
+
+  useEffect(() => {
+    if (!available || phase !== 'installing') return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listen<{ percent?: number; downloaded?: number; total?: number | null }>('updater:progress', (event) => {
+      if (!active) return;
+      const p = event.payload;
+      if (typeof p?.percent === 'number' && Number.isFinite(p.percent)) {
+        setProgressPct(Math.max(0, Math.min(100, Math.round(p.percent))));
+      } else if (typeof p?.downloaded === 'number' && typeof p?.total === 'number' && p.total > 0) {
+        setProgressPct(Math.max(0, Math.min(100, Math.round((p.downloaded / p.total) * 100))));
+      }
+    }).then((fn) => {
+      if (active) unlisten = fn;
+      else fn();
+    }).catch(() => {});
+    return () => {
+      active = false;
+      if (unlisten) unlisten();
+    };
+  }, [available, phase]);
 
   const dismissBanner = useCallback(() => {
     if (!result) return;
@@ -124,6 +151,7 @@ export function useAppUpdater({
   return {
     available,
     phase,
+    progressPct,
     result,
     error,
     status: describeUpdateResult(result, fallbackVersion),
@@ -164,7 +192,9 @@ export function UpdateBanner({ updater }: { updater: AppUpdaterController }) {
             disabled={updater.busy}
             onClick={updater.install}
           >
-            {updater.phase === 'installing' ? 'Installing…' : 'Install & restart'}
+            {updater.phase === 'installing'
+              ? updater.progressPct !== null ? `Installing… ${updater.progressPct}%` : 'Installing…'
+              : 'Install & restart'}
           </button>
         )}
         <button
@@ -236,7 +266,9 @@ export function UpdatesPanel({ updater }: { updater: AppUpdaterController }) {
               disabled={updater.busy}
               onClick={updater.install}
             >
-              {phase === 'installing' ? 'Installing…' : 'Install & restart'}
+              {phase === 'installing'
+                ? updater.progressPct !== null ? `Installing… ${updater.progressPct}%` : 'Installing…'
+                : 'Install & restart'}
             </button>
             <span className="sp-row-desc">The update downloads, verifies, and installs in the background.</span>
           </div>

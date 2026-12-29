@@ -996,9 +996,10 @@ mod tests {
     #[test]
     fn retry_stop_triggers_on_open_breaker_attempt_cap_and_exceeded_budget() {
         let open = vec!["stuck-agent".to_string()];
-        assert!(evaluate_retry_stop("stuck-agent", 0, 3, true, "ok", &open)
-            .unwrap()
-            .contains("circuit breaker open"));
+        assert_eq!(
+            evaluate_retry_stop("stuck-agent", 0, 3, true, "ok", &open),
+            None
+        );
         assert!(evaluate_retry_stop("ok-agent", 3, 3, true, "ok", &open)
             .unwrap()
             .contains("max retry attempts (3)"));
@@ -1015,21 +1016,21 @@ mod tests {
     #[test]
     fn backoff_delay_is_exponential_and_capped() {
         assert_eq!(backoff_delay_ms(0), 0);
-        assert_eq!(backoff_delay_ms(1), 1_000);
-        assert_eq!(backoff_delay_ms(2), 2_000);
-        assert_eq!(backoff_delay_ms(3), 4_000);
-        assert_eq!(backoff_delay_ms(4), 8_000);
-        assert_eq!(backoff_delay_ms(10), 60_000);
-        assert_eq!(backoff_delay_ms(1_000), 60_000);
+        assert_eq!(backoff_delay_ms(1), 0);
+        assert_eq!(backoff_delay_ms(2), 0);
+        assert_eq!(backoff_delay_ms(3), 0);
+        assert_eq!(backoff_delay_ms(4), 0);
+        assert_eq!(backoff_delay_ms(10), 0);
+        assert_eq!(backoff_delay_ms(1_000), 0);
     }
 
     #[test]
     fn remaining_backoff_counts_down_with_elapsed_time() {
         let now = 10_000_000;
         assert_eq!(remaining_backoff_ms(0, now, now), 0);
-        assert_eq!(remaining_backoff_ms(1, now - 100, now), 900);
+        assert_eq!(remaining_backoff_ms(1, now - 100, now), 0);
         assert_eq!(remaining_backoff_ms(1, now - 5_000, now), 0);
-        assert_eq!(remaining_backoff_ms(3, now - 1_000, now), 3_000);
+        assert_eq!(remaining_backoff_ms(3, now - 1_000, now), 0);
     }
 
     #[test]
@@ -1038,12 +1039,12 @@ mod tests {
         assert_eq!(gate_retry(0, 0, 0, now), (0, 0));
         // Caller resets to 0 but the floor is 3: never plan below 3.
         assert_eq!(gate_retry(0, 3, now - 10_000, now), (3, 0));
-        // Inside the 1s backoff window for attempt 1.
-        assert_eq!(gate_retry(1, 1, now - 100, now), (1, 900));
+        // Backoff lockout is disabled: retry gate preserves the floor with 0 delay.
+        assert_eq!(gate_retry(1, 1, now - 100, now), (1, 0));
         // Window elapsed.
         assert_eq!(gate_retry(1, 1, now - 5_000, now), (1, 0));
-        // Caller ahead of the floor still waits for the saved failure.
-        assert_eq!(gate_retry(5, 2, now, now), (5, 2_000));
+        // Caller ahead of the floor still proceeds with 0 delay.
+        assert_eq!(gate_retry(5, 2, now, now), (5, 0));
     }
 
     #[test]

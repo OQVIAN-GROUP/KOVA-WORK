@@ -263,6 +263,7 @@ interface ModelPromptEntry {
   content: string;
   defaultContent?: string;
   isOverride?: boolean;
+  hasOverride?: boolean;
 }
 
 function ModelPromptOverridesSection() {
@@ -289,20 +290,22 @@ function ModelPromptOverridesSection() {
             family: item.family,
             content: typeof item.content === 'string' ? item.content : '',
             defaultContent: typeof item.defaultContent === 'string' ? item.defaultContent : undefined,
-            isOverride: item.isOverride === true,
+            isOverride: Boolean(item.hasOverride ?? item.isOverride),
           }))
         : [];
       setPrompts(list);
-      const nextFamily = list.some((p) => p.family === selectedFamily) ? selectedFamily : (list[0]?.family ?? '');
-      setSelectedFamily(nextFamily);
-      const found = list.find((p) => p.family === nextFamily);
-      setDraftContent(found?.content ?? '');
+      setSelectedFamily((prev) => {
+        const nextFamily = list.some((p) => p.family === prev) ? prev : (list[0]?.family ?? '');
+        const found = list.find((p) => p.family === nextFamily);
+        setDraftContent(found?.content ?? '');
+        return nextFamily;
+      });
     } catch (err) {
       setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
-  }, [available, selectedFamily]);
+  }, [available]);
 
   useEffect(() => {
     void loadPrompts();
@@ -325,7 +328,11 @@ function ModelPromptOverridesSection() {
     setNotice(null);
     try {
       await invoke('kova_model_prompt_save', { family: selectedFamily, content: contentToSave });
-      setNotice(`Saved override for ${selectedFamily}.md`);
+      setNotice(
+        contentToSave === ''
+          ? `Reset ${selectedFamily}.md to built-in default`
+          : `Saved override for ${selectedFamily}.md`,
+      );
       await loadPrompts();
     } catch (err) {
       setError(errorMessage(err));

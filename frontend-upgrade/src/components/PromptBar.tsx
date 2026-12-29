@@ -16,6 +16,7 @@ import React, {
   type SetStateAction
 } from 'react';
 import { animate, useMotionValue, useMotionValueEvent, useReducedMotion } from 'motion/react';
+import { modelContextWindow } from '../engineRouting';
 import { HugeiconsIcon, type IconSvgElement } from '@hugeicons/react';
 import {
   ArrowDown01Icon,
@@ -1136,6 +1137,12 @@ const PromptBar: React.FC<PromptBarProps> = ({
                         {row.tier ? <span className="prompt-bar__row-tier">{row.tier}</span> : null}
                         {row.free ? <span className="prompt-bar__row-free">Free</span> : null}
                         {!row.tier && !row.free && row.tag ? <span className="prompt-bar__row-tier">{row.tag}</span> : null}
+                        {(() => {
+                          const win = modelContextWindow(row.key, row.group);
+                          if (!win) return null;
+                          const label = win >= 1_000_000 ? `${Math.round(win / 1_000_000)}M` : `${Math.round(win / 1000)}K`;
+                          return <span className="prompt-bar__row-tier" title={`Context window: ${win.toLocaleString()} tokens`}>{label}</span>;
+                        })()}
                         <span className="prompt-bar__row-check" data-on={selected ? '' : undefined} aria-hidden="true">
                           <HugeiconsIcon icon={Tick02Icon} size={16} strokeWidth={2.5} />
                         </span>

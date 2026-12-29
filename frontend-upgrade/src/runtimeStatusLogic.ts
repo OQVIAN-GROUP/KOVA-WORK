@@ -16,7 +16,7 @@ export function summarizeRuntimeHealth(health: RuntimeHealth | null): {
   if (breakers > 0) {
     return {
       state: 'warn',
-      label: `${breakers} breaker${breakers === 1 ? '' : 's'} open`,
+      label: `${breakers} guard${breakers === 1 ? '' : 's'} open`,
     };
   }
   if (health.activeRuns > 0) {

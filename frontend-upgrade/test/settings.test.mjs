@@ -63,7 +63,7 @@ test('normalizeAppSettings clamps bounds and rejects malformed values', () => {
   assert.equal(normalized.reducedMotion, false);
   assert.equal(normalized.defaultRelaySender, 'Ahnaf');
   assert.equal(normalized.defaultWorkspaceId, null);
-  assert.equal(normalized.harness.maxTurns, 200);
+  assert.equal(normalized.harness.maxTurns, 999);
   assert.equal(normalized.harness.maxMinutes, 1);
   assert.equal(normalized.harness.maxCostUsd, 12.35);
   assert.equal(normalized.harness.autoVerify, false);
@@ -78,7 +78,7 @@ test('validateAppSettings catches bounds and secret markers', () => {
   draft.defaultRelaySender = 'sk-proj-secret-token';
   draft.defaultWorkspaceId = 'bad/id';
   draft.harness.maxTurns = 0;
-  draft.harness.maxMinutes = 600;
+  draft.harness.maxMinutes = 10_081;
   draft.harness.maxCostUsd = -1;
 
   const errors = validateAppSettings(draft);

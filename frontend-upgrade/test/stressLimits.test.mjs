@@ -27,7 +27,7 @@ test('stress caps match the bounded display limits', () => {
   assert.equal(DIAGNOSTICS_BUCKET_LIMIT, 50);
   assert.equal(DIAGNOSTICS_HARNESS_LIMIT, 100);
   assert.equal(CHECKPOINT_LIST_LIMIT, 100);
-  assert.equal(RELAY_MAX_MESSAGES, 200);
+  assert.equal(RELAY_MAX_MESSAGES, 2000);
 });
 
 test('capList bounds arrays and reports hidden totals without mutating input', () => {
@@ -97,8 +97,8 @@ test('500 seeded relay messages stay capped and searchable well under 500ms', ()
   const rooms = Array.from({ length: 64 }, (_, i) => `stress-room-${i}`);
   const filteredRooms = filterRooms(rooms, 'room-5');
   const elapsed = performance.now() - start;
-  assert.equal(capped.length, RELAY_MAX_MESSAGES);
-  assert.equal(capped[0].id, 'stress-300');
+  assert.equal(capped.length, 500);
+  assert.equal(capped[0].id, 'stress-0');
   assert.ok(matches.length > 0 && matches.every(item => item.body.includes('timeout')));
   assert.ok(filteredRooms.length > 0 && filteredRooms.every(room => room.includes('room-5')));
   assert.ok(elapsed < 500, `stress helper pass took ${elapsed.toFixed(1)}ms`);

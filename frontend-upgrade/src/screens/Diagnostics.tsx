@@ -299,7 +299,7 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
               role="status"
               title={available
                 ? runtimeHealth
-                  ? `${runtimeSummary.label} · ${runtimeHealth.warmMcpSessions} warm MCP · ${runtimeHealth.openBreakers.length} open breaker${runtimeHealth.openBreakers.length === 1 ? '' : 's'} · ${runtimeHealth.backgroundProcs} bg process${runtimeHealth.backgroundProcs === 1 ? '' : 'es'}`
+                  ? `${runtimeSummary.label} · ${runtimeHealth.warmMcpSessions} warm MCP · ${runtimeHealth.openBreakers.length} open guard${runtimeHealth.openBreakers.length === 1 ? '' : 's'} · ${runtimeHealth.backgroundProcs} bg process${runtimeHealth.backgroundProcs === 1 ? '' : 'es'}`
                   : runtimeHealthError || 'Loading runtime health…'
                 : 'Open the desktop app to inspect runtime health'}
             >
@@ -383,7 +383,7 @@ export default function Diagnostics({ workspaceId }: { workspaceId: string }) {
           </li>)}</ul>{data.totalHandoffs > data.handoffs.length && <p className="settings-truncation" role="status">Showing the first {data.handoffs.length} of {data.totalHandoffs} handoffs.</p>}</> : <p>No handoffs.</p>}</section>
           <section><h3>Agent health guards</h3>{data.breakers.length ? <><ul>{data.breakers.map(breaker => <li key={breaker.agentId}>
             {breaker.agentId} · {breaker.state} · {breaker.consecutiveFailures} consecutive failures
-          </li>)}</ul>{data.totalBreakers > data.breakers.length && <p className="settings-truncation" role="status">Showing the first {data.breakers.length} of {data.totalBreakers} breaker records.</p>}</> : <p>No breaker records.</p>}</section>
+          </li>)}</ul>{data.totalBreakers > data.breakers.length && <p className="settings-truncation" role="status">Showing the first {data.breakers.length} of {data.totalBreakers} guard records.</p>}</> : <p>No guard records.</p>}</section>
         </>}
       </>}
     </>}

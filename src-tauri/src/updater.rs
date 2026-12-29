@@ -148,11 +148,26 @@ pub async fn app_install_update(app: tauri::AppHandle) -> Result<bool, String> {
         else {
             return Ok(false);
         };
+        use tauri::Emitter;
+        let app_progress = app.clone();
+        let mut downloaded: u64 = 0;
         update
-            .download_and_install(|_, _| {}, || {})
+            .download_and_install(
+                move |chunk_length, content_length| {
+                    downloaded = downloaded.saturating_add(chunk_length as u64);
+                    let _ = app_progress.emit(
+                        "updater:progress",
+                        serde_json::json!({
+                            "downloaded": downloaded,
+                            "total": content_length,
+                        }),
+                    );
+                },
+                || {},
+            )
             .await
             .map_err(|e| format!("Update install failed: {e}"))?;
-        Ok(true)
+        app.restart();
     }
     #[cfg(not(desktop))]
     {

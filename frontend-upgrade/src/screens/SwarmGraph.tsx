@@ -85,7 +85,7 @@ export default function SwarmGraph() {
       <div>
         <span className="ops-eyebrow">Operations · Swarm Timeline</span>
         <h1>Swarm live graph &amp; replay</h1>
-        <p>Monotonic lifecycle DAG showing agent spawns, leases, handoffs, breaker trips, and completion.</p>
+        <p>Monotonic lifecycle DAG showing agent spawns, leases, handoffs, agent pause trips, and completion.</p>
       </div>
       <div className="p2-header-actions">
         <div className="p2-segmented" role="group" aria-label="View mode">

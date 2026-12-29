@@ -124,12 +124,14 @@ export function EngineSessionsMemoryPanel({ activeWorkspaceId }: { activeWorkspa
     setIdentityLoading(true);
     setIdentityError('');
     try {
-      const res = await invoke<Record<string, string>>('kova_memory_files_read', { workspaceId });
+      const res = await invoke<Record<string, unknown>>('kova_memory_files_read');
+      const pick = (a: string, b: string) =>
+        typeof res?.[a] === 'string' ? (res[a] as string) : typeof res?.[b] === 'string' ? (res[b] as string) : '';
       const next: Record<MemoryIdentityFileName, string> = {
-        'MEMORY.md': typeof res?.['MEMORY.md'] === 'string' ? res['MEMORY.md'] : '',
-        'USER.md': typeof res?.['USER.md'] === 'string' ? res['USER.md'] : '',
-        'SOUL.md': typeof res?.['SOUL.md'] === 'string' ? res['SOUL.md'] : '',
-        'TOOLS.md': typeof res?.['TOOLS.md'] === 'string' ? res['TOOLS.md'] : '',
+        'MEMORY.md': pick('MEMORY.md', 'memory'),
+        'USER.md': pick('USER.md', 'user'),
+        'SOUL.md': pick('SOUL.md', 'soul'),
+        'TOOLS.md': pick('TOOLS.md', 'tools'),
       };
       setIdentityFiles(next);
     } catch (reason) {
@@ -137,7 +139,7 @@ export function EngineSessionsMemoryPanel({ activeWorkspaceId }: { activeWorkspa
     } finally {
       setIdentityLoading(false);
     }
-  }, [available, workspaceId]);
+  }, [available]);
 
   useEffect(() => {
     if (!available) {
@@ -157,11 +159,10 @@ export function EngineSessionsMemoryPanel({ activeWorkspaceId }: { activeWorkspa
     setIdentityError('');
     try {
       await invoke('kova_memory_file_write', {
-        workspaceId,
-        name: activeIdentityFile,
+        target: activeIdentityFile,
         content: identityFiles[activeIdentityFile],
       });
-      setNotice(`Saved ${activeIdentityFile}`);
+      setNotice(identityFiles[activeIdentityFile] === '' ? `Cleared ${activeIdentityFile}` : `Saved ${activeIdentityFile}`);
     } catch (reason) {
       setIdentityError(errorText(reason));
     } finally {
