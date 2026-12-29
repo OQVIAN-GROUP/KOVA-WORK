@@ -17,6 +17,9 @@ export type SavedTurn = {
   endSeq?: number;
   fallbackFrom?: string;
   maxTokensBudget?: number;
+  contextTokens?: number;
+  contextWindowTokens?: number;
+  contextCompactions?: number;
   plan?: string;
   toolCalls?: { call_id: string; name: string; ok: boolean; output: string; summary?: string; running?: boolean; change?: { path: string; added: number; removed: number; diff: string }; todos?: { id: string; content: string; status: 'pending' | 'in_progress' | 'completed' }[] }[];
   usage?: {
@@ -150,6 +153,9 @@ function sanitizeTurn(raw: unknown): SavedTurn | null {
     endSeq: sanitizeEndSeq(r.endSeq),
     fallbackFrom: sanitizeFallbackFrom(r.fallbackFrom),
     maxTokensBudget: sanitizeMaxTokensBudget(r.maxTokensBudget),
+    contextTokens: sanitizeEndSeq(r.contextTokens),
+    contextWindowTokens: sanitizeMaxTokensBudget(r.contextWindowTokens),
+    contextCompactions: sanitizeEndSeq(r.contextCompactions),
     plan: typeof r.plan === 'string' ? r.plan.slice(0, 4096) : undefined,
     toolCalls,
     usage,

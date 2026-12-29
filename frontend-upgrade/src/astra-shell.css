@@ -766,3 +766,93 @@
   .astra-thread-actions { opacity: 1; }
   .astra-recent .astra-thread-actions { position: static; background: transparent; }
 }
+
+/* Dock history only while open. */
+.astra-app[data-code-pane] .astra-chat {
+  grid-template-columns: minmax(0, 340px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.astra-app[data-code-pane] .astra-chat > .chat-home {
+  grid-column: 2;
+  grid-row: 1;
+}
+.kova-file-pane {
+  grid-column: 1;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-right: 1px solid var(--line);
+  background: var(--astra-deck);
+}
+.astra-app[data-code-pane][data-kova-layout="activity"] .astra-chat {
+  grid-template-columns: 56px minmax(0, 340px) minmax(0, 1fr);
+}
+.astra-app[data-code-pane][data-kova-layout="activity"] .kova-file-pane { grid-column: 2; }
+.astra-app[data-code-pane][data-kova-layout="activity"] .astra-chat > .chat-home { grid-column: 3; }
+.kova-file-pane header, .kova-file-pane-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.kova-file-pane h2 {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  margin: 0;
+  font: 600 13px var(--font-mono);
+}
+.kova-file-pane pre, .kova-file-history-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  margin: 0;
+  padding: 12px;
+}
+.kova-file-pane pre { font: 12.5px/1.55 var(--font-mono); }
+.kova-file-history-list button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 9px 6px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.kova-file-history-list button span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+}
+@media (max-width: 810px) {
+  .astra-app[data-code-pane] .astra-chat,
+  .astra-app[data-code-pane][data-kova-layout="activity"] .astra-chat {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .astra-app[data-code-pane] .astra-chat > .chat-home,
+  .astra-app[data-code-pane][data-kova-layout="activity"] .astra-chat > .chat-home {
+    grid-column: 1;
+  }
+  .kova-file-pane, .astra-app[data-code-pane][data-kova-layout="activity"] .kova-file-pane {
+    position: absolute;
+    z-index: 5;
+    inset: 0 auto 0 0;
+    width: min(380px, 90%);
+    box-shadow: 6px 0 20px #0002;
+  }
+  .astra-app[data-code-pane][data-kova-layout="activity"] .astra-chat {
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .astra-app[data-code-pane][data-kova-layout="activity"] .astra-chat > .chat-home { grid-row: 2; }
+  .astra-app[data-code-pane][data-kova-layout="activity"] .kova-file-pane { top: 44px; }
+}

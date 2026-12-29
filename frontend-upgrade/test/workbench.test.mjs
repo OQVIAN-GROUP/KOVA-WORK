@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   WORKBENCH_LAUNCHER_ITEMS,
   WORKBENCH_TABS,
@@ -99,4 +100,12 @@ test('the resize handle follows the pane edge on both sides and clamps its prefe
   assert.equal(resizeWorkbenchPreference(500, 24, false), 476);
   assert.equal(resizeWorkbenchPreference(500, 500, false), 360);
   assert.equal(resizeWorkbenchPreference(500, 500, true), 720);
+});
+
+test('closing the workbench skips rendering only after hooks are registered', () => {
+  const source = readFileSync(new URL('../src/KovaWorkbench.tsx', import.meta.url), 'utf8');
+  const closed = source.indexOf('if (!open) return null;');
+  const hooks = [...source.matchAll(/\buse(?:Effect|LayoutEffect|State|Memo|Ref|Callback|Id)\s*(?:<[^;]+?>)?\(/g)];
+  assert.ok(closed >= 0 && hooks.length > 0);
+  assert.ok(hooks.every(hook => hook.index < closed));
 });

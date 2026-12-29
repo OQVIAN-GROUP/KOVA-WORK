@@ -32,6 +32,10 @@ export function engineSnapshotKey(res: {
   usage?: { totalTokens?: number; contextTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number };
   compacting?: boolean;
   autoCompacted?: boolean;
+  contextTokens?: number;
+  contextWindowTokens?: number;
+  contextCompacting?: boolean;
+  contextCompactions?: number;
   durationMs?: number | null;
   tokensPerSec?: number | null;
   error?: string | null;
@@ -56,6 +60,10 @@ export function engineSnapshotKey(res: {
     res.usage?.totalTokens ?? 0,
     res.usage?.cacheReadTokens ?? 0,
     res.usage?.cacheCreationTokens ?? 0,
+    res.contextTokens ?? 0,
+    res.contextWindowTokens ?? 0,
+    res.contextCompacting ? 1 : 0,
+    res.contextCompactions ?? 0,
     res.durationMs ?? 0,
     res.tokensPerSec ?? 0,
     res.error ?? '',

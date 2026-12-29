@@ -355,6 +355,7 @@ export default function KovaWorkbench({
     if (!open) {
       dragStartRef.current = null;
       setResizing(false);
+      setPanelTools(false);
     }
   }, [open]);
 
@@ -770,6 +771,28 @@ export default function KovaWorkbench({
   const visibleTabs = WORKBENCH_TABS.filter(t => workbenchAllowed(t.id, capabilities));
   const visibleLauncherItems = WORKBENCH_LAUNCHER_ITEMS.filter(item => workbenchAllowed(item.id, capabilities));
 
+  useEffect(() => {
+    if (!open || !panelTools) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setPanelTools(false);
+      }
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target) return;
+      if (target.closest(`#${diffId}-tools`) || target.closest(`[aria-controls="${diffId}-tools"]`)) return;
+      setPanelTools(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('pointerdown', onPointerDown);
+    };
+  }, [open, panelTools, diffId]);
+
   if (!open) return null;
 
   const repoPicker = available && (
@@ -834,28 +857,6 @@ export default function KovaWorkbench({
       <span>{tab.label}</span>
     </button>
   ));
-  useEffect(() => {
-    if (!panelTools) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        setPanelTools(false);
-      }
-    };
-    const onPointerDown = (e: PointerEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (!target) return;
-      if (target.closest(`#${diffId}-tools`) || target.closest(`[aria-controls="${diffId}-tools"]`)) return;
-      setPanelTools(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('pointerdown', onPointerDown);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('pointerdown', onPointerDown);
-    };
-  }, [panelTools, diffId]);
-
   const panelToolsButton = (
     <button type="button" className="kwb-icon-btn" aria-label="Workbench options" title="Workbench options"
       aria-expanded={panelTools} aria-controls={panelTools ? `${diffId}-tools` : undefined}
