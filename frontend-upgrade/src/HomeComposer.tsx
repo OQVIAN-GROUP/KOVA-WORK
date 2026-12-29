@@ -1163,11 +1163,6 @@ export default function HomeComposer({
             title="Session context usage"
           >
             <span>{meter.label}</span>
-            {meter.warn && onCompactSession && (
-              <button type="button" className="kova-run-link" disabled={compacting} onClick={onCompactSession}>
-                {compacting ? 'Compacting…' : 'Compact'}
-              </button>
-            )}
           </span>
         );
       })()}

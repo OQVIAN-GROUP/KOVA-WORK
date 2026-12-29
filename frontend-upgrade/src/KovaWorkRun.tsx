@@ -1861,6 +1861,7 @@ function KovaWorkRun({
 
             return (
               <div key={turn.id} className="kova-turn" data-turn-id={turn.id}>
+                {turn.bin !== 'compact' && (
                 <div className="kova-msg kova-msg-user">
                   <RunTimestamp timestamp={turn.startedAt} />
                   {editingIdx === idx ? (
@@ -1919,6 +1920,7 @@ function KovaWorkRun({
                     </>
                   )}
                 </div>
+                )}
 
                 {!parsed.body && turn.fallbackFrom && (
                   <p className="kova-run-tps">switched from {turn.fallbackFrom}</p>
