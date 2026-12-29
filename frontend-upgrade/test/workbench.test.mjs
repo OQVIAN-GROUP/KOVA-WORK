@@ -23,6 +23,7 @@ test('WORKBENCH_TABS lists kits, browser, terminal, computer, files, changes', (
   assert.deepEqual(
     WORKBENCH_LAUNCHER_ITEMS.map(item => [item.label, item.id, item.keyCode]),
     [
+      ['Kits', 'kits', 'k'],
       ['Review', 'changes', 'r'],
       ['Diff', 'diff', 'd'],
       ['Browser', 'browser', 'b'],
@@ -108,4 +109,10 @@ test('closing the workbench skips rendering only after hooks are registered', ()
   const hooks = [...source.matchAll(/\buse(?:Effect|LayoutEffect|State|Memo|Ref|Callback|Id)\s*(?:<[^;]+?>)?\(/g)];
   assert.ok(closed >= 0 && hooks.length > 0);
   assert.ok(hooks.every(hook => hook.index < closed));
+});
+
+test('Workbench options dismissal does not build CSS selectors from React ids', () => {
+  const source = readFileSync(new URL('../src/KovaWorkbench.tsx', import.meta.url), 'utf8');
+  assert.ok(!source.includes('target.closest(`#${diffId}-tools`)'));
+  assert.ok(source.includes('data-kova-workbench-tools'));
 });

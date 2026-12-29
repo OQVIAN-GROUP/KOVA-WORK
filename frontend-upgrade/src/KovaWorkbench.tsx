@@ -782,7 +782,11 @@ export default function KovaWorkbench({
     const onPointerDown = (e: PointerEvent) => {
       const target = e.target as HTMLElement | null;
       if (!target) return;
-      if (target.closest(`#${diffId}-tools`) || target.closest(`[aria-controls="${diffId}-tools"]`)) return;
+      const toolsId = `${diffId}-tools`;
+      if (
+        target.closest('[data-kova-workbench-tools]')?.getAttribute('data-kova-workbench-tools') === toolsId
+        || target.closest('[aria-controls]')?.getAttribute('aria-controls') === toolsId
+      ) return;
       setPanelTools(false);
     };
     window.addEventListener('keydown', onKeyDown);
@@ -865,7 +869,7 @@ export default function KovaWorkbench({
     </button>
   );
   const moreTools = panelTools && (
-    <div id={`${diffId}-tools`} className="kwb-compact-tools">
+    <div id={`${diffId}-tools`} data-kova-workbench-tools={`${diffId}-tools`} className="kwb-compact-tools">
       <div className="kwb-compact-actions" role="group" aria-label="Workbench tools">
         {launcherButton}
         <div className="kwb-tabs">{renderToolTabs(true)}</div>
