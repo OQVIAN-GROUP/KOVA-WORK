@@ -56,7 +56,9 @@ pub struct RunnerRetryPlan {
 static RETRY_STEP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const RETRY_STATE_BYTES: u64 = 2 * 1024 * 1024;
+#[allow(dead_code)]
 const RETRY_BACKOFF_BASE_MS: u64 = 0;
+#[allow(dead_code)]
 const RETRY_BACKOFF_MAX_MS: u64 = 0;
 
 /// Per-task retry bookkeeping persisted between `runner_retry_step` calls so a
@@ -90,6 +92,7 @@ pub struct RetryStateFile {
 
 /// Exponential backoff after `attempt` failed: 1s, 2s, 4s, ... capped at
 /// `RETRY_BACKOFF_MAX_MS`; attempt 0 has no delay.
+#[allow(dead_code, clippy::unnecessary_min_or_max)]
 pub fn backoff_delay_ms(attempt: u32) -> u64 {
     if attempt == 0 {
         return 0;
@@ -101,6 +104,7 @@ pub fn backoff_delay_ms(attempt: u32) -> u64 {
 }
 
 /// Milliseconds still owed before the next attempt may run (0 = ready).
+#[allow(dead_code)]
 pub fn remaining_backoff_ms(attempts: u32, last_attempt_at: i64, now_ms: i64) -> u64 {
     if attempts == 0 {
         return 0;
@@ -114,6 +118,7 @@ pub fn remaining_backoff_ms(attempts: u32, last_attempt_at: i64, now_ms: i64) ->
 /// attempt to plan and the remaining backoff delay (0 = proceed). The floor
 /// stops a caller from resetting the counter; the backoff spaces retries
 /// exponentially instead of hot-looping.
+#[allow(dead_code)]
 pub fn gate_retry(
     caller_attempt: u32,
     persisted_attempts: u32,

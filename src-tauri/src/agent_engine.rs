@@ -9511,7 +9511,6 @@ where
         {
             let compact_target = (ctx_budget * 70) / 100;
             compact_messages_to_budget(protocol, &mut messages, compact_target);
-            last_context_tokens = (messages_byte_size(&messages) as u64) / 4;
             if let Some(st) = store {
                 let _ = compact_engine_session_inner(st, session_id, 4, None);
             }
