@@ -108,6 +108,8 @@
 
   /* Settings surface system — warm paper flat Bento (Claude Code / Codex) */
   --sp-rail-bg: #f0f0ec;
+  --sp-preview-light: #fcfaf6;
+  --sp-preview-dark: #191919;
   --sp-canvas-bg: #fcfcfb;
   --sp-topbar-bg: rgba(252, 252, 251, 0.88);
   --sp-sidebar-bg: #f5f5f2;

@@ -563,7 +563,7 @@ export function ModelRouterPanel({ onNavigate }: SettingsPanelProps) {
     : null;
 
   return (
-    <>
+    <div className="model-router-panels">
       <SettingsProvidersPanel />
       <section className="sp-sheet" aria-labelledby="sp-heading-router">
         <div className="sp-sheet-head">
@@ -1110,6 +1110,6 @@ export function ModelRouterPanel({ onNavigate }: SettingsPanelProps) {
           </div>
         )}
       </section>
-    </>
+    </div>
   );
 }

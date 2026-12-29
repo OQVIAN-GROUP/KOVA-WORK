@@ -151,7 +151,11 @@
   --pb-choice-accent: #63702e;
 }
 
-.prompt-bar__menu[data-kind='model'][data-below] {
+.prompt-bar__menu[data-kind='at'] {
+  max-height: min(50dvh, var(--pb-menu-room, 50dvh));
+}
+
+.prompt-bar__menu[data-below] {
   top: calc(100% + var(--pb-menu-gap, 7px));
   bottom: auto;
   transform-origin: top center;

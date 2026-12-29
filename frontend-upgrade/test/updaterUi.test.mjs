@@ -184,7 +184,7 @@ test('Settings wires Check for updates, the update banner, and install & restart
   assert.match(settings, /const updater = useAppUpdater\(\{ visible, fallbackVersion: meta\?\.appVersion \}\);/);
   assert.match(settings, /<UpdateBanner updater=\{updater\} \/>/);
   assert.match(settings, /activeSection === 'updates' && <UpdatesPanel updater=\{updater\} \/>/);
-  assert.match(settings, /'updates',/);
+  assert.match(settings, /SETTINGS_GROUPS\.map/);
 
   assert.match(logic, /id: 'updates'/);
   assert.match(logic, /icon: 'download'/);

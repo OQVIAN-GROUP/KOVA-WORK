@@ -1897,3 +1897,15 @@
   font-size: 12px;
   line-height: 1.5;
 }
+
+:root[data-chat-size="small"] .app .kova-run :is(.kova-md, .kova-msg-bubble),
+.sp-reading-sample[data-chat-size="small"] p { font-size: 13px; }
+
+:root[data-chat-size="large"] .app .kova-run :is(.kova-md, .kova-msg-bubble),
+.sp-reading-sample[data-chat-size="large"] p { font-size: 17px; }
+
+:root[data-chat-spacing="compact"] .app .kova-run :is(.kova-md, .kova-msg-bubble),
+.sp-reading-sample[data-chat-spacing="compact"] p { line-height: 1.4; }
+
+:root[data-chat-spacing="relaxed"] .app .kova-run :is(.kova-md, .kova-msg-bubble),
+.sp-reading-sample[data-chat-spacing="relaxed"] p { line-height: 1.9; }

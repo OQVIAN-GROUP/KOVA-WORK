@@ -1139,7 +1139,7 @@ export function IntegrationsPanel(_props: SettingsPanelProps) {
                               {status.doctorOk ? 'Passed' : status.doctorStatus === 'issues' ? 'Issues' : 'Failed'}
                             </span>
                             {status.doctorSummary && (
-                              <span className="sp-mono">{status.doctorSummary}</span>
+                              <details><summary>Diagnostic details</summary><span className="sp-mono">{status.doctorSummary}</span></details>
                             )}
                             {status.doctorIssues.length > 0 && (
                               <ul className="sp-failed-checks">

@@ -17,6 +17,7 @@ export type WorkIconName =
   | 'chevron-down'
   | 'ellipsis'
   | 'board'
+  | 'eye'
   | 'list'
   | 'plus'
   | 'check-circle'
@@ -183,6 +184,13 @@ export function Icon({ name, size = 20, strokeWidth = 1.8, className, style }: I
         <svg {...common}>
           <rect x="3.3" y="4.2" width="17.4" height="15.6" rx="2.6" />
           <path d="M9.4 4.5v15M14.6 4.5v15" />
+        </svg>
+      );
+    case 'eye':
+      return (
+        <svg {...common}>
+          <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" />
+          <circle cx="12" cy="12" r="3.2" />
         </svg>
       );
     case 'list':
