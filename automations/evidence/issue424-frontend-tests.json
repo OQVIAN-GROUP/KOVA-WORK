@@ -14,6 +14,7 @@
     "Pre-existing merge damage on main (c295ff3): merge of 6ced7f5 with #423's rewrite of KovaWorkRun.tsx/main.tsx dropped the compact-wiring imports/ref/prop/state that the auto-compact effect still references, so `tsc --noEmit` (npm run build) failed with 9 TS2304/TS2353 errors unrelated to the 9 unit tests. Restored the missing compact wiring (KovaWorkRun.tsx, main.tsx, HomeComposer.tsx /compact focus arg).",
     "`npm run relay:test` on a fresh checkout fails with ERR_MODULE_NOT_FOUND 'libp2p' until relay dependencies are installed (`npm ci --prefix relay`, 124 packages, node_modules gitignored); with deps installed relay tests are 4/4 green.",
     "Rust merge damage on main c295ff3: `cargo test --lib` did not compile (5 errors) because the merge mixed 6ced7f5's agent_engine.rs (fb763d3 tools + compact backend) with #423's older alternative agent_engine.rs (which had deleted preview_servers/session_search/create_skill and used a 3-arg compact_engine_session_inner): E0425 model_ctx_tokens undefined, E0061 compact_engine_session_inner called with 4 args (old backend) vs 3-arg merged signature, E0425 preview_servers undefined (engine_bg_list), E0063 x2 MountedMcpTool test fixtures missing input_schema. Restored src-tauri/src/agent_engine.rs from c295ff3^1 (6ced7f5, the mainline backend that passes the Rust suite).",
+    "`npm run check:links` (step of the CI Typecheck job) fails on c295ff3: package.json was bumped to 0.9.9 (1095299) but RELEASE.md heading / 'Current release' line and docs/llms.txt still name 0.9.6. Synced those three version strings to 0.9.9 (release links consistent at v0.9.9).",
     "After restoring the backend, `cargo test --lib` on Windows ran 465 tests with 1 failure: agent_engine::tests::lifecycle_hooks_load_match_and_execute (hook_ran.flag missing) because run_lifecycle_hooks always spawned `sh -c` (no `sh` on a stock Windows PATH) and the test used the POSIX-only `touch`. Fix: lifecycle_hook_command() uses `sh -c` when sh/sh.exe is on PATH, otherwise `cmd /C` on Windows; the test uses portable `echo ran > hook_ran.flag`. (The issue's 474 count is the Linux/unix suite; 9 tests are unix-only, so Windows runs 465.)"
   ],
   "before": {
@@ -51,6 +52,14 @@
       "exitCode": 1,
       "error": "ERR_MODULE_NOT_FOUND: Cannot find package 'libp2p' imported from relay/server.test.mjs (relay/node_modules not installed)"
     },
+    "checkLinks": {
+      "exitCode": 1,
+      "problems": [
+        "RELEASE.md heading must name v0.9.9",
+        "RELEASE.md \"Current release\" line must name v0.9.9",
+        "docs/llms.txt says current version 0.9.6, package.json says 0.9.9"
+      ]
+    },
     "cargoTestLib": {
       "exitCode": 101,
       "compileErrors": [
@@ -79,22 +88,12 @@
       "frontend-upgrade/src/connectProviderLogic.ts - stale doc comment (secretName optional)",
       "frontend-upgrade/src/gitReplay.ts - stale doc comment (newest REPLAY_EVENT_LIMIT)",
       "src-tauri/src/agent_engine.rs - restored from c295ff3^1 (6ced7f5) to undo the broken c295ff3 merge (matching the compact API: contextTokens/contextWindowTokens/contextCompacting + engine_session_compact focus arg)",
-      "src-tauri/src/agent_engine.rs - new lifecycle_hook_command(): sh -c when available, cmd /C fallback on stock Windows; lifecycle_hooks test uses portable echo redirect instead of touch"
+      "src-tauri/src/agent_engine.rs - new lifecycle_hook_command(): sh -c when available, cmd /C fallback on stock Windows; lifecycle_hooks test uses portable echo redirect instead of touch",
+      "RELEASE.md + docs/llms.txt - version strings synced to 0.9.9 to match package.json so `npm run check:links` passes on main"
     ],
     "filesChanged": [
-      "frontend-upgrade/src/HomeComposer.tsx",
-      "frontend-upgrade/src/KovaWorkRun.tsx",
-      "frontend-upgrade/src/connectProviderLogic.ts",
-      "frontend-upgrade/src/gitReplay.ts",
-      "frontend-upgrade/src/main.tsx",
-      "frontend-upgrade/test/connectProvider.test.mjs",
-      "frontend-upgrade/test/contextExplorer.test.mjs",
-      "frontend-upgrade/test/enginePanels.test.mjs",
-      "frontend-upgrade/test/engineRouting.test.mjs",
-      "frontend-upgrade/test/gitReplay.test.mjs",
-      "frontend-upgrade/test/promptKeyBindings.test.mjs",
-      "frontend-upgrade/test/runtimeStatusLogic.test.mjs",
-      "src-tauri/src/agent_engine.rs"
+      "RELEASE.md",
+      "docs/llms.txt"
     ]
   },
   "after": {
@@ -127,6 +126,10 @@
       "passed": 465,
       "failed": 0,
       "ignored": 0
+    },
+    "checkLinks": {
+      "exitCode": 0,
+      "output": "release links consistent at v0.9.9"
     }
   },
   "verdict": "PASS",
