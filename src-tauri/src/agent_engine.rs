@@ -814,7 +814,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "load_skill",
-            "description": "Load a skill's SKILL.md by id.",
+            "description": "Load the full SKILL.md instructions for a skill by id or name. Always call this BEFORE starting a task whenever an available skill matches the user's request.",
             "parameters": { "type": "object", "required": ["id"], "properties": {
                 "id": { "type": "string", "description": "Skill ID from the available skills list" }
             }}
@@ -1734,7 +1734,7 @@ pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static st
              - Prefer dedicated tools (read_file, edit_file, multi_edit, search_text, glob_files) over shell commands; use run_command for builds, tests, git, and system tasks. Batch independent read-only calls in parallel.\n\
              - For broad filesystem text searches, use rg (ripgrep) with exclusions (--glob '!node_modules' --glob '!target' --glob '!.cache') instead of slow recursive grep -r.\n\
              - If the user denies a tool call, do not retry the identical call — adjust your approach.\n\
-             - Use todo_write for multi-step work, ask_user only when requirements are genuinely ambiguous, memory_recall/memory_save for durable context, install_skill to install skills from GitHub URLs/repos/folders (skills hot-reload immediately with zero restart — never tell the user to restart KOVA), load_skill when a listed skill matches, web_search/web_fetch for live info (compute local times from Current UTC time below), and start_preview for static web apps.\n\
+             - Use todo_write for multi-step work, ask_user only when requirements are genuinely ambiguous, memory_recall/memory_save for durable context, install_skill to install skills from GitHub URLs/repos/folders (skills hot-reload immediately with zero restart — never tell the user to restart KOVA), load_skill BEFORE starting the task whenever any available skill matches the user's request by name, topic, or description, web_search/web_fetch for live info (compute local times from Current UTC time below), and start_preview for static web apps.\n\
              \n\
              # Credential safety\n\
              - You may search for and verify credentials or tokens using tools anywhere the user asks, and report where they are stored (file path, variable name, token type), but never print or echo raw secret values, API keys, passwords, or tokens in chat."
@@ -5600,7 +5600,7 @@ pub(crate) fn execute_tool_with_runtime(
         })(),
         "load_skill" => (|| -> Result<String, String> {
             let id = call.args.get("id").and_then(Value::as_str).unwrap_or("");
-            let (skill_id, skill_path, body) = load_skill_by_id(repo_root, id, 12_288)?;
+            let (skill_id, skill_path, body) = load_skill_by_id(repo_root, id, 131_072)?;
             Ok(cap_utf8(
                 &format!("### Loaded skill: {skill_id} ({skill_path})\n{body}"),
                 MAX_TOOL_OUTPUT_BYTES,
@@ -10000,12 +10000,12 @@ pub(crate) fn start_engine_run_inner(
     }
     if tool_tier == ToolTier::Full {
         if caps.mcp_binding {
-            if let Some(ext) = build_session_extensions_context(1536) {
+            if let Some(ext) = build_session_extensions_context(16_384) {
                 system_parts.push(wrap_untrusted_external_data("extensions_metadata", &ext));
             }
         }
         if caps.plugins_skills {
-            if let Some(skills) = build_skills_prompt_context(&trusted_repo, &prompt, 4096) {
+            if let Some(skills) = build_skills_prompt_context(&trusted_repo, &prompt, 65_536) {
                 system_parts.push(wrap_untrusted_external_data("skills", &skills));
             }
         }

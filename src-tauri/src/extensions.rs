@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 use tauri::State;
 
 const MAX_STORE_BYTES: u64 = 256 * 1024;
-const MAX_MANIFEST_BYTES: u64 = 128 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 512 * 1024;
 const MAX_MCP_LINE_BYTES: usize = 1024 * 1024;
 const MAX_MCP_CHANNEL_CAP: usize = 16;
 const MAX_SERVERS: usize = 64;
@@ -2067,9 +2067,9 @@ pub(crate) struct DiscoveredSkill {
     pub source: &'static str,
 }
 
-const MAX_DISCOVERED_SKILLS: usize = 500;
-const MAX_SKILL_CATALOG_BYTES: usize = 32 * 1024;
-const MAX_LOADED_SKILLS: usize = 8;
+const MAX_DISCOVERED_SKILLS: usize = 10_000;
+const MAX_SKILL_CATALOG_BYTES: usize = 256 * 1024;
+const MAX_LOADED_SKILLS: usize = 32;
 
 fn contains_skill_word(haystack: &str, needle: &str) -> bool {
     if needle.len() < 4 {
@@ -2094,16 +2094,34 @@ fn contains_skill_word(haystack: &str, needle: &str) -> bool {
 
 pub(crate) fn skill_matches_prompt(prompt_lower: &str, id: &str, name: &str) -> bool {
     let id_lower = id.to_ascii_lowercase();
-    if prompt_lower.contains(&format!("@skill:{id_lower}")) {
+    if prompt_lower.contains(&format!("@skill:{id_lower}"))
+        || prompt_lower.contains(&format!("/{id_lower}"))
+    {
         return true;
     }
     if contains_skill_word(prompt_lower, &id_lower) {
+        return true;
+    }
+    let spaced = id_lower.replace(['-', '_'], " ");
+    if spaced != id_lower && contains_skill_word(prompt_lower, &spaced) {
         return true;
     }
     if !name.is_empty() && name.to_ascii_lowercase() != id_lower {
         return contains_skill_word(prompt_lower, name);
     }
     false
+}
+
+fn skill_keywords(text: &str) -> std::collections::HashSet<String> {
+    const STOP: &[&str] = &[
+        "this", "that", "with", "from", "have", "your", "make", "create", "build", "skill",
+        "when", "user", "asks", "used", "using", "into", "about", "what", "should", "will",
+    ];
+    text.to_ascii_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 4 && !STOP.contains(w))
+        .map(String::from)
+        .collect()
 }
 
 fn scan_skills_dir(
@@ -2234,7 +2252,9 @@ fn format_skills_prompt_from_list(
         return None;
     }
     let prompt_lower = prompt.to_ascii_lowercase();
-    let mut lines = vec!["Available skills (use read_file on [path] or @skill:<id> to load):".to_string()];
+    let mut lines = vec![
+        "Available skills — if a skill matches the user's request by name, topic, or description, you MUST call load_skill(id) (or read_file on [path]) BEFORE starting the task:".to_string(),
+    ];
     let mut used = lines[0].len();
     for s in skills {
         let safe_name = if looks_like_raw_secret(&s.name) {
@@ -2247,7 +2267,7 @@ fn format_skills_prompt_from_list(
         } else if looks_like_raw_secret(&s.description) {
             " — [REDACTED]".to_string()
         } else {
-            format!(" — {}", sanitize_single_line(&s.description, 100))
+            format!(" — {}", sanitize_single_line(&s.description, 220))
         };
         let line = format!(
             "- {} ({}): {}{} [path: {}]",
@@ -2266,6 +2286,7 @@ fn format_skills_prompt_from_list(
 
     // Progressive disclosure: inline full SKILL.md bodies for explicitly matched skills.
     let mut loaded = 0usize;
+    let mut loaded_ids = std::collections::HashSet::new();
     for s in skills {
         if loaded >= MAX_LOADED_SKILLS {
             break;
@@ -2288,7 +2309,46 @@ fn format_skills_prompt_from_list(
             &body[..cut],
             truncated
         ));
+        loaded_ids.insert(s.id.clone());
         loaded += 1;
+    }
+
+    // Description-relevance auto-match (Claude Code style): inline up to 3 top-scoring skills
+    // with >= 3 overlapping meaningful keywords between the prompt and id + name + description.
+    let prompt_kw = skill_keywords(&prompt_lower);
+    if prompt_kw.len() >= 3 && loaded < MAX_LOADED_SKILLS {
+        let mut scored: Vec<(usize, &DiscoveredSkill)> = skills
+            .iter()
+            .filter(|s| !loaded_ids.contains(&s.id))
+            .filter_map(|s| {
+                let text = format!("{} {} {}", s.id, s.name, s.description);
+                let sk_kw = skill_keywords(&text);
+                let overlap = prompt_kw.intersection(&sk_kw).count();
+                (overlap >= 3).then_some((overlap, s))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
+        for (_, s) in scored.into_iter().take(3) {
+            if loaded >= MAX_LOADED_SKILLS {
+                break;
+            }
+            let Ok(body) = read_bounded_file(&s.path) else {
+                continue;
+            };
+            let mut cut = body.len().min(max_body_bytes);
+            while cut > 0 && !body.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let truncated = if cut < body.len() { "\n[...truncated]" } else { "" };
+            lines.push(format!(
+                "\n### Loaded skill: {} ({})\n{}{}",
+                s.id,
+                s.path.to_string_lossy(),
+                &body[..cut],
+                truncated
+            ));
+            loaded += 1;
+        }
     }
 
     Some(lines.join("\n"))
