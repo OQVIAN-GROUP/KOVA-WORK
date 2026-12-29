@@ -10804,6 +10804,22 @@ pub(crate) fn start_engine_run_inner(
                     if tool_tier == ToolTier::None && !response.tool_calls.is_empty() {
                         return Err("The model requested a tool during a chat-only reply.".into());
                     }
+                    let turn_ctx = match protocol {
+                        ApiProtocol::Anthropic => response
+                            .input_tokens
+                            .saturating_add(response.cache_read_tokens)
+                            .saturating_add(response.cache_creation_tokens)
+                            .saturating_add(response.output_tokens),
+                        _ => response
+                            .input_tokens
+                            .max(response.cache_read_tokens)
+                            .saturating_add(response.output_tokens),
+                    };
+                    if turn_ctx > 0 {
+                        if let Ok(mut g) = snap_t.lock() {
+                            g.usage.context_tokens = turn_ctx;
+                        }
+                    }
                     Ok(response)
                 },
                 |turn, text, outcomes, in_tok, out_tok| {

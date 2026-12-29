@@ -29,7 +29,9 @@ export function engineSnapshotKey(res: {
   pendingApproval?: { callId: string } | null;
   pendingQuestion?: { callId: string } | null;
   steeredMessages?: ReadonlyArray<string>;
-  usage?: { totalTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number };
+  usage?: { totalTokens?: number; contextTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number };
+  compacting?: boolean;
+  autoCompacted?: boolean;
   durationMs?: number | null;
   tokensPerSec?: number | null;
   error?: string | null;
@@ -45,6 +47,9 @@ export function engineSnapshotKey(res: {
     res.plan?.length ?? 0,
     res.toolCalls.length,
     toolsKey,
+    res.usage?.contextTokens ?? 0,
+    res.compacting ? 1 : 0,
+    res.autoCompacted ? 1 : 0,
     res.pendingApproval?.callId ?? '',
     res.pendingQuestion?.callId ?? '',
     res.steeredMessages?.length ?? 0,
