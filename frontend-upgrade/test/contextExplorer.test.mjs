@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  CONTEXT_MAX_ITEMS,
+  CONTEXT_MAX_PREVIEW_LINES,
   CONTEXT_MAX_SYNTAX_CHARS,
   MALFORMED_FUNCTION_EDGES,
   MALFORMED_OUTLINE,
@@ -81,10 +83,16 @@ test('dependency graph guard accepts valid data and rejects malformed or escaped
     { ...payload, imports: 'nope' },
     { ...payload, imports: ['../escape.ts'] },
     { ...payload, imports: ['/abs.ts'] },
-    { ...payload, transitive: Array.from({ length: 201 }, (_, i) => `src/f${i}.ts`) },
   ]) {
     assert.throws(() => parseRelatedFiles(bad), new RegExp(MALFORMED_RELATED_FILES.slice(0, 20)));
   }
+
+  // Long dependency lists are accepted and capped to CONTEXT_MAX_ITEMS (uncapped from 200).
+  const many = Array.from({ length: CONTEXT_MAX_ITEMS + 5 }, (_, i) => `src/f${i}.ts`);
+  const capped = parseRelatedFiles({ ...payload, transitive: many });
+  assert.equal(capped.transitive.length, CONTEXT_MAX_ITEMS);
+  assert.equal(capped.transitive[0], 'src/f0.ts');
+  assert.equal(capped.transitive[CONTEXT_MAX_ITEMS - 1], `src/f${CONTEXT_MAX_ITEMS - 1}.ts`);
 });
 
 test('outline guard validates stats and exact savedPct bounds', () => {
@@ -171,10 +179,17 @@ test('context errors stay readable and scrub host paths', () => {
 });
 
 test('syntax preview is bounded and marks only requested lines', () => {
-  const many = Array.from({ length: 450 }, (_, i) => `line ${i + 1}`).join('\n');
+  // Default bound is CONTEXT_MAX_PREVIEW_LINES (now 2000, previously 400).
+  const many = Array.from({ length: CONTEXT_MAX_PREVIEW_LINES + 50 }, (_, i) => `line ${i + 1}`).join('\n');
   const preview = previewSyntaxLines(many);
-  assert.equal(preview.lines.length, 400);
+  assert.equal(preview.lines.length, CONTEXT_MAX_PREVIEW_LINES);
   assert.equal(preview.truncated, true);
+  assert.equal(preview.lines[0], 'line 1');
+  assert.equal(preview.lines[CONTEXT_MAX_PREVIEW_LINES - 1], `line ${CONTEXT_MAX_PREVIEW_LINES}`);
+  // An explicit maxLines still bounds the preview and reports truncation.
+  const custom = previewSyntaxLines(many, 400);
+  assert.equal(custom.lines.length, 400);
+  assert.equal(custom.truncated, true);
   assert.equal(previewSyntaxLines('one\ntwo').truncated, false);
   assert.deepEqual([...syntaxErrorLines({ ok: false, language: 'rs', errors: [{ line: 3, message: 'bad' }, { line: 3, message: 'duplicate' }] })], [3]);
 });

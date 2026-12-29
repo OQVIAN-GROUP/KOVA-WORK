@@ -158,6 +158,7 @@ function App() {
   const [homeHasTurns,setHomeHasTurns] = useState(false);
   const [homeStopSignal,setHomeStopSignal] = useState(0);
   const [homeCompactSignal,setHomeCompactSignal] = useState(0);
+  const [homeCompactFocus,setHomeCompactFocus] = useState<string | undefined>(undefined);
   const [recentRelayTick,setRecentRelayTick] = useState(0);
   const [savedModel,setSavedModel] = useState<LastModelSelection>(() => loadLastModel() ?? UNCONFIGURED_MODEL);
   const [homeModel,setHomeModel] = useState(() => savedModel.label);
@@ -1253,7 +1254,7 @@ function App() {
             setHomeDraft('');
             setSessionResetTick(t => t + 1);
           }}
-          onCompactSession={() => setHomeCompactSignal(s => s + 1)}
+          onCompactSession={focus => { setHomeCompactFocus(focus); setHomeCompactSignal(s => s + 1); }}
           onExportSession={() => setHomeExportSignal(s => s + 1)}
           onPinSession={() => { if (activeSessionId) togglePinSession(activeSessionId); }}
           onUndoSession={() => setHomeUndoSignal(s => s + 1)}

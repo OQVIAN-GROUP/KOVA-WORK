@@ -157,7 +157,7 @@ test('formatConversationMarkdown exports clean markdown thread', () => {
   assert.ok(md.startsWith('# Demo'));
   assert.ok(md.includes('## User\n\nhi'));
   assert.ok(md.includes('- Tools: read_file'));
-  assert.ok(md.includes('## Assistant\n\nhello'));
+  assert.ok(md.includes('## Agent\n\nhello'));
 });
 
 test('formatToolDuration and extractCodeBlocks work cleanly', () => {

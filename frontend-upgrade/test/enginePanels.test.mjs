@@ -54,7 +54,7 @@ test('Status panel wires the Waves 5-11 runtime, QA, and checkpoint controls', (
 
   for (const label of [
     'OS sandbox',
-    'Reset breakers',
+    'Clear pauses',
     'Stop bg',
     'Evict MCP',
     'Prune cps',
@@ -78,6 +78,7 @@ test('Status panel wires the Waves 5-11 runtime, QA, and checkpoint controls', (
   }
 
   assert.match(statusPanel, /getEngineDoctorReport/);
+  assert.match(statusPanel, /resetAllBreakers/, 'Clear pauses must stay wired to harness_breaker_reset_all');
   assert.match(statusPanel, /formatSandboxLabel/);
   assert.match(statusPanel, /clearMemories\(workspace\)/);
   assert.match(restoreDialog, /previewCheckpointRestore/);
