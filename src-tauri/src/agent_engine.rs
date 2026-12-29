@@ -45,7 +45,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -6796,7 +6796,7 @@ fn check_finish_reason(
                 );
             }
             if upper == "LENGTH" && !has_output {
-                return Err("Model spent its entire output token limit (32768) thinking before replying. Try lowering Effort, switching models, or splitting the task into smaller steps.".into());
+                return Err("Model spent its entire output token limit thinking before replying. Try lowering Effort, switching models, or splitting the task into smaller steps.".into());
             }
         }
     }
@@ -7587,7 +7587,10 @@ fn openai_effort<'a>(provider: &str, model: &str, effort: Option<&'a str>) -> Op
         || lower.starts_with("o4")
         || lower.starts_with("gpt-5")
         || lower.contains("codex");
-    if !matches!(provider, "openai-api" | "openrouter" | "openai-compatible") || !supports_reasoning
+    if !matches!(
+        provider,
+        "openai-api" | "openrouter" | "openrouter-api" | "openai-compatible"
+    ) || !supports_reasoning
     {
         return None;
     }
@@ -7595,6 +7598,16 @@ fn openai_effort<'a>(provider: &str, model: &str, effort: Option<&'a str>) -> Op
         matches!(*e, "low" | "medium" | "high")
             || (*e == "minimal" && lower.starts_with("gpt-5"))
     })
+}
+
+fn openrouter_reasoning_effort(effort: Option<&str>) -> Option<&'static str> {
+    match effort.map(|e| e.trim().to_ascii_lowercase()).as_deref() {
+        Some("minimal" | "none") => Some("minimal"),
+        Some("low") => Some("low"),
+        Some("medium") => Some("medium"),
+        Some("high" | "max") => Some("high"),
+        _ => None,
+    }
 }
 
 fn build_anthropic_cached_system(system_prompt: &str) -> Value {
@@ -7750,6 +7763,7 @@ fn dispatch_turn_http_with_reasoning(
                 && (lower_gem.starts_with("gemini-2.5") || lower_gem.starts_with("gemini-3"))
             {
                 let budget = match effort {
+                    Some("minimal") => Some(512),
                     Some("low") => Some(1024),
                     Some("medium") => Some(8192),
                     Some("high") => Some(24576),
@@ -7794,9 +7808,10 @@ fn dispatch_turn_http_with_reasoning(
                     || lower_anth.contains("claude-opus-4")
                     || lower_anth.contains("claude-haiku-4"))
             {
-                if let Some(effort) =
-                    effort.filter(|e| matches!(*e, "low" | "medium" | "high" | "max"))
-                {
+                if let Some(effort) = match effort {
+                    Some("minimal") => Some("low"),
+                    other => other.filter(|e| matches!(*e, "low" | "medium" | "high" | "max")),
+                } {
                     payload["output_config"] = json!({ "effort": effort });
                 }
             }
@@ -7861,7 +7876,11 @@ fn dispatch_turn_http_with_reasoning(
                 "stream": true,
                 "messages": full_msgs
             });
-            if let Some(effort) = openai_effort(provider_label, model, effort) {
+            if is_openrouter_host {
+                if let Some(or_effort) = openrouter_reasoning_effort(effort) {
+                    payload["reasoning"] = json!({ "effort": or_effort });
+                }
+            } else if let Some(effort) = openai_effort(provider_label, model, effort) {
                 payload["reasoning_effort"] = json!(effort);
             }
             if tool_tier != ToolTier::None {
@@ -8038,6 +8057,8 @@ fn should_trip_circuit_breaker(err: &str) -> bool {
         || lower.contains("model not found")
         || lower.contains("context_length_exceeded")
         || lower.contains("maximum context length")
+        || is_thinking_exhausted_error(err)
+        || is_truncated_tool_args_error(err)
         || lower.contains("invalid_request_error")
         || lower.contains("failed spawning curl")
         || lower.contains("failed writing curl config")
@@ -8323,6 +8344,19 @@ where
 }
 
 const MAX_TRANSIENT_TURN_RETRIES: usize = 5;
+
+const MAX_OUTPUT_LIMIT_RETRIES: usize = 2;
+
+fn is_thinking_exhausted_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    lower.contains("spent its entire output token limit")
+        || lower.contains("hit token limit before producing output")
+}
+
+fn is_truncated_tool_args_error(err: &str) -> bool {
+    err.to_ascii_lowercase()
+        .contains("truncated at token limit while emitting tool call arguments")
+}
 
 fn is_context_length_error(err: &str) -> bool {
     let l = err.to_ascii_lowercase();
@@ -9003,6 +9037,7 @@ struct LoopOptions<'a> {
     steer_queue: Option<&'a Arc<Mutex<Vec<String>>>>,
     ask_user: Option<AskUserCallback<'a>>,
     pricing: Option<(&'a str, &'a str)>,
+    effort_override: Option<&'a AtomicU8>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9285,6 +9320,7 @@ where
         steer_queue: None,
         ask_user: None,
         pricing: None,
+        effort_override: None,
     };
     run_agent_loop_with_options(
         protocol,
@@ -9518,15 +9554,51 @@ where
 
         let mut resp = {
             let mut transient_retries = 0usize;
+            let mut output_limit_retries = 0usize;
             let mut context_compacted_retry = false;
+            let mut retry_nudge: Option<String> = None;
             loop {
-                match call_model(&messages) {
-                    Ok(r) => break r,
+                let model_result = if let Some(ref nudge) = retry_nudge {
+                    let mut retry_msgs = messages.clone();
+                    let nudge_msg = match protocol {
+                        ApiProtocol::Gemini => {
+                            json!({ "role": "user", "parts": [{ "text": nudge }] })
+                        }
+                        _ => json!({ "role": "user", "content": nudge }),
+                    };
+                    retry_msgs.push(nudge_msg);
+                    call_model(&retry_msgs)
+                } else {
+                    call_model(&messages)
+                };
+                match model_result {
+                    Ok(r) => {
+                        if let Some(ov) = opts.effort_override {
+                            ov.store(0, Ordering::Relaxed);
+                        }
+                        break r;
+                    }
                     Err(err) => {
                         if !context_compacted_retry && is_context_length_error(&err) {
                             context_compacted_retry = true;
                             let target = (messages_byte_size(&messages) / 2).max(8192);
                             compact_messages_to_budget(protocol, &mut messages, target);
+                            continue;
+                        }
+                        if output_limit_retries < MAX_OUTPUT_LIMIT_RETRIES
+                            && (is_thinking_exhausted_error(&err)
+                                || is_truncated_tool_args_error(&err))
+                            && !cancelled.load(Ordering::Relaxed)
+                        {
+                            output_limit_retries += 1;
+                            if let Some(ov) = opts.effort_override {
+                                ov.store(output_limit_retries.min(2) as u8, Ordering::Relaxed);
+                            }
+                            retry_nudge = Some(if is_truncated_tool_args_error(&err) {
+                                "Your previous tool call was cut off at the output token limit. Split the work into smaller tool calls — write one file or one section at a time instead of outputting everything in a single call.".to_string()
+                            } else {
+                                "Your previous response ran out of output tokens while reasoning before producing any reply or tool call. Keep internal reasoning very brief (2-3 short sentences max) and immediately emit your next tool call (one file at a time) or reply directly.".to_string()
+                            });
                             continue;
                         }
                         #[cfg_attr(test, allow(unused_variables))]
@@ -9549,9 +9621,15 @@ where
                                 &err,
                             ));
                             if !sleep_cancellable(delay, cancelled) {
+                                if let Some(ov) = opts.effort_override {
+                                    ov.store(0, Ordering::Relaxed);
+                                }
                                 return Err("Run cancelled".into());
                             }
                             continue;
+                        }
+                        if let Some(ov) = opts.effort_override {
+                            ov.store(0, Ordering::Relaxed);
                         }
                         return Err(err);
                     }
@@ -10978,6 +11056,8 @@ pub(crate) fn start_engine_run_inner(
                 }
                 ans
             };
+            let effort_override_t = Arc::new(AtomicU8::new(0));
+            let effort_override_call = Arc::clone(&effort_override_t);
             let opts = LoopOptions {
                 active_child: &child_t,
                 max_total_tokens: MAX_RUN_TOTAL_TOKENS.saturating_sub(plan_usage.total_tokens),
@@ -10990,6 +11070,7 @@ pub(crate) fn start_engine_run_inner(
                 steer_queue: Some(&steer_queue_t),
                 ask_user: Some(&ask_user_cb),
                 pricing: Some((attempt_provider_label, attempt_model)),
+                effort_override: Some(&effort_override_t),
             };
             run_agent_loop_with_options(
                 attempt_protocol,
@@ -11075,6 +11156,12 @@ pub(crate) fn start_engine_run_inner(
                     let emitted_flag = Arc::clone(&emitted_assistant_text);
                     let mut turn_text_cleared = false;
                     let mut turn_reason_cleared = false;
+                    let effective_effort: Option<&str> =
+                        match effort_override_call.load(Ordering::Relaxed) {
+                            1 => Some("low"),
+                            2 => Some("minimal"),
+                            _ => effort.as_deref(),
+                        };
                     let response = dispatch_turn_http_with_reasoning(
                         attempt_protocol,
                         attempt_base_url,
@@ -11086,7 +11173,7 @@ pub(crate) fn start_engine_run_inner(
                         attempt_secret,
                         attempt_key_label,
                         attempt_provider_label,
-                        effort.as_deref(),
+                        effective_effort,
                         &sid_t,
                         &cancel_t,
                         &child_t,
@@ -13469,6 +13556,7 @@ mod tests {
                 steer_queue: None,
                 ask_user: None,
                 pricing: None,
+                effort_override: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -13511,6 +13599,162 @@ mod tests {
         );
         assert_eq!(openai_effort("openai-api", "o3", Some("minimal")), None);
         assert_eq!(openai_effort("openai-api", "gpt-4.1", Some("high")), None);
+        assert_eq!(openrouter_reasoning_effort(Some("minimal")), Some("minimal"));
+        assert_eq!(openrouter_reasoning_effort(Some("none")), Some("minimal"));
+        assert_eq!(openrouter_reasoning_effort(Some("low")), Some("low"));
+        assert_eq!(openrouter_reasoning_effort(Some("medium")), Some("medium"));
+        assert_eq!(openrouter_reasoning_effort(Some("high")), Some("high"));
+        assert_eq!(openrouter_reasoning_effort(Some("max")), Some("high"));
+        assert_eq!(openrouter_reasoning_effort(None), None);
+    }
+
+    #[test]
+    fn loop_auto_recovers_from_thinking_exhaustion_and_truncated_tool_args() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova_output_limit_recovery_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let cancel = AtomicBool::new(false);
+        let active_child = Arc::new(Mutex::new(None));
+
+        // 1. Thinking exhaustion -> steps effort_override down to 1 (low), nudges, recovers, resets to 0.
+        let effort_ov = AtomicU8::new(0);
+        let seen_ov = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let seen_nudge = Arc::new(Mutex::new(false));
+        let calls = AtomicUsize::new(0);
+        let seen_ov_c = Arc::clone(&seen_ov);
+        let seen_nudge_c = Arc::clone(&seen_nudge);
+        let res = run_agent_loop_with_options(
+            ApiProtocol::OpenAiCompat,
+            &dir,
+            "company",
+            "sess-think",
+            None,
+            &[],
+            &[],
+            "build website",
+            4,
+            &cancel,
+            false,
+            PermissionMode::Bypass,
+            LoopOptions {
+                active_child: &active_child,
+                max_total_tokens: 100_000,
+                enforce_persisted_budget: false,
+                saw_untrusted_flag: None,
+                skip_initial_user_prompt_event: true,
+                fallback_from: None,
+                last_event_seq: None,
+                on_tool_chunk: None,
+                steer_queue: None,
+                ask_user: None,
+                pricing: None,
+                effort_override: Some(&effort_ov),
+            },
+            |_, _| ApprovalDecision::Approve,
+            |msgs| {
+                seen_ov_c.lock().unwrap().push(effort_ov.load(Ordering::Relaxed));
+                let n = calls.fetch_add(1, Ordering::Relaxed);
+                if n == 0 {
+                    Err("Model spent its entire output token limit thinking before replying. Try lowering Effort, switching models, or splitting the task into smaller steps.".into())
+                } else {
+                    let last = msgs
+                        .last()
+                        .and_then(|m| m.get("content"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if last.contains("ran out of output tokens while reasoning") {
+                        *seen_nudge_c.lock().unwrap() = true;
+                    }
+                    Ok(TurnResponse {
+                        text: "Done!".into(),
+                        tool_calls: Vec::new(),
+                        input_tokens: 10,
+                        output_tokens: 5,
+                        tool_args_errors: Vec::new(),
+                        cache_read_tokens: 0,
+                        cache_creation_tokens: 0,
+                        incomplete: None,
+                    })
+                }
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(res.text, "Done!");
+        assert_eq!(*seen_ov.lock().unwrap(), vec![0, 1]);
+        assert!(*seen_nudge.lock().unwrap());
+        assert_eq!(effort_ov.load(Ordering::Relaxed), 0);
+
+        // 2. Truncated tool call arguments -> retries with split-work nudge and recovers.
+        let calls2 = AtomicUsize::new(0);
+        let seen_split = Arc::new(Mutex::new(false));
+        let seen_split_c = Arc::clone(&seen_split);
+        let res2 = run_agent_loop_with_options(
+            ApiProtocol::OpenAiCompat,
+            &dir,
+            "company",
+            "sess-trunc",
+            None,
+            &[],
+            &[],
+            "write files",
+            4,
+            &cancel,
+            false,
+            PermissionMode::Bypass,
+            LoopOptions {
+                active_child: &active_child,
+                max_total_tokens: 100_000,
+                enforce_persisted_budget: false,
+                saw_untrusted_flag: None,
+                skip_initial_user_prompt_event: true,
+                fallback_from: None,
+                last_event_seq: None,
+                on_tool_chunk: None,
+                steer_queue: None,
+                ask_user: None,
+                pricing: None,
+                effort_override: Some(&effort_ov),
+            },
+            |_, _| ApprovalDecision::Approve,
+            |msgs| {
+                let n = calls2.fetch_add(1, Ordering::Relaxed);
+                if n == 0 {
+                    Err("Model response truncated at token limit while emitting tool call arguments.".into())
+                } else {
+                    let last = msgs
+                        .last()
+                        .and_then(|m| m.get("content"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if last.contains("Split the work into smaller tool calls") {
+                        *seen_split_c.lock().unwrap() = true;
+                    }
+                    Ok(TurnResponse {
+                        text: "Split done!".into(),
+                        tool_calls: Vec::new(),
+                        input_tokens: 10,
+                        output_tokens: 5,
+                        tool_args_errors: Vec::new(),
+                        cache_read_tokens: 0,
+                        cache_creation_tokens: 0,
+                        incomplete: None,
+                    })
+                }
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(res2.text, "Split done!");
+        assert!(*seen_split.lock().unwrap());
+        assert_eq!(effort_ov.load(Ordering::Relaxed), 0);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -14622,6 +14866,7 @@ mod tests {
                 steer_queue: None,
                 ask_user: None,
                 pricing: None,
+                effort_override: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -15257,6 +15502,7 @@ mod tests {
                 steer_queue: None,
                 ask_user: None,
                 pricing: None,
+                effort_override: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -15908,6 +16154,7 @@ mod tests {
                 steer_queue: Some(&steer_queue),
                 ask_user: None,
                 pricing: None,
+                effort_override: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -15979,6 +16226,7 @@ mod tests {
                 steer_queue: None,
                 ask_user: Some(&ask_cb),
                 pricing: None,
+                effort_override: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_msgs| {
@@ -16222,6 +16470,7 @@ mod tests {
                 steer_queue: None,
                 ask_user: None,
                 pricing: None,
+                effort_override: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -16506,6 +16755,7 @@ mod tests {
                 steer_queue: None,
                 ask_user: None,
                 pricing: None,
+                effort_override: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| Ok(plain_turn_response("hi".into(), vec![], 12, 8)),
@@ -17120,6 +17370,7 @@ mod tests {
                 steer_queue: None,
                 ask_user: None,
                 pricing: Some(("kilocode-api", "kilo-auto/free")),
+                effort_override: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -17396,6 +17647,7 @@ mod tests {
                 steer_queue: None,
                 ask_user: None,
                 pricing: None,
+                effort_override: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -17514,6 +17766,7 @@ mod tests {
                 steer_queue: None,
                 ask_user: None,
                 pricing: None,
+                effort_override: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
