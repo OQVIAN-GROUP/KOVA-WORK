@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon } from './work-icons';
+import MagicBento from '../components/MagicBento';
 import WorkspaceBundle from './WorkspaceBundle';
 import { ModelRouterPanel } from './settings/SettingsModelsPanels';
 import { TrustedReposPanel, CliRuntimePanel, SchedulesPanel } from './settings/SettingsHarnessPanels';
@@ -14,6 +15,7 @@ import { parseWorkspaceSnapshot, type WorkspaceRecord } from '../workspace';
 import {
   SETTINGS_GROUPS,
   SETTINGS_SECTIONS,
+  defaultReading, readReadingPreferences, saveReadingPreferences,
   applyReducedMotion,
   applyTheme,
   cloneSettings,
@@ -60,16 +62,6 @@ import {
   type SystemPromptConfig,
 } from '../systemPrompt';
 import './settings-page.css';
-
-const CORE_SETTINGS_IDS: ReadonlySet<SettingsSectionId> = new Set([
-  'general',
-  'updates',
-  'capabilities',
-  'models',
-  'repos',
-  'extensions',
-  'vault',
-]);
 
 export interface SettingsProps {
   visible: boolean;
@@ -614,10 +606,8 @@ export default function Settings({
   const [activeSection, setActiveSection] = useState<SettingsSectionId>(
     () => parseSettingsSectionFromHash(window.location.hash) ?? 'general',
   );
-  const [showAdvanced, setShowAdvanced] = useState<boolean>(() => {
-    const initial = parseSettingsSectionFromHash(window.location.hash);
-    return Boolean(initial && !CORE_SETTINGS_IDS.has(initial));
-  });
+  const [savedReading, setSavedReading] = useState(readReadingPreferences);
+  const [reading, setReading] = useState(savedReading);
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -635,7 +625,10 @@ export default function Settings({
   const [confirmReset, setConfirmReset] = useState<ResettableSectionId | 'all' | null>(null);
   const updater = useAppUpdater({ visible, fallbackVersion: meta?.appVersion });
 
-  const initialBotRef = useRef(botEnabled);
+  useEffect(() => {
+    setSaved(prev => ({ ...prev, showFloatingAgent: botEnabled }));
+    setDraft(prev => ({ ...prev, showFloatingAgent: botEnabled }));
+  }, [botEnabled]);
   const initialSidebarRef = useRef(sidebarHidden);
   const loadSeqRef = useRef(0);
   const metaSeqRef = useRef(0);
@@ -702,7 +695,6 @@ export default function Settings({
         }
       } else {
         const local = readBrowserSettings();
-        local.showFloatingAgent = initialBotRef.current;
         local.sidebarDefaultHidden = initialSidebarRef.current;
         setSaved(local);
         setDraft(cloneSettings(local));
@@ -769,7 +761,7 @@ export default function Settings({
 
   function selectSection(section: SettingsSectionId) {
     setActiveSection(section);
-    if (!CORE_SETTINGS_IDS.has(section)) setShowAdvanced(true);
+    setSearchQuery('');
     setConfirmReset(null);
     setNotice('');
     setSaveError('');
@@ -787,7 +779,8 @@ export default function Settings({
 
   const errors = useMemo(() => validateAppSettings(draft), [draft]);
   const hasValidationError = Object.keys(errors).length > 0;
-  const { patch, count: dirtyCount } = useMemo(() => diffSettingsPatch(saved, draft), [saved, draft]);
+  const { patch, count: configCount } = useMemo(() => diffSettingsPatch(saved, draft), [saved, draft]);
+  const dirtyCount = configCount + Number(reading.size !== savedReading.size) + Number(reading.spacing !== savedReading.spacing);
   const isDirty = dirtyCount > 0;
 
   const filteredSections = useMemo(() => filterSettingsSections(searchQuery), [searchQuery]);
@@ -797,6 +790,7 @@ export default function Settings({
   function applyLiveShellEffects(next: AppSettings) {
     applyTheme(next.theme);
     applyReducedMotion(next.reducedMotion);
+    onBotEnabledChange(next.showFloatingAgent);
     onSidebarHiddenChange(next.sidebarDefaultHidden);
   }
 
@@ -807,7 +801,9 @@ export default function Settings({
     setNotice('');
     try {
       let persisted: AppSettings;
-      if (available) {
+      if (!configCount) {
+        persisted = saved;
+      } else if (available) {
         const res = await invoke<unknown>('settings_update', { patch });
         persisted = normalizeAppSettings(res);
       } else {
@@ -817,12 +813,14 @@ export default function Settings({
           defaultWorkspaceId: draft.defaultWorkspaceId?.trim() || null,
         });
       }
+      saveReadingPreferences(reading);
+      setSavedReading(reading);
       persistBrowserPreferences(persisted);
       applyLiveShellEffects(persisted);
       setSaved(persisted);
       setDraft(cloneSettings(persisted));
       syncNumericInputs(persisted);
-      setNotice(available ? 'Settings saved to config.json' : 'Settings saved to browser storage');
+      setNotice('Settings saved');
       refreshMeta();
     } catch (reason) {
       setSaveError(String(reason));
@@ -832,6 +830,7 @@ export default function Settings({
   }
 
   function handleDiscard() {
+    setReading(savedReading);
     setDraft(cloneSettings(saved));
     syncNumericInputs(saved);
     applyLiveShellEffects(saved);
@@ -852,6 +851,11 @@ export default function Settings({
         next = normalizeAppSettings(res);
       } else {
         next = resetSettingsSection(saved, target);
+      }
+      if (target === 'appearance' || target === 'all') {
+        saveReadingPreferences(defaultReading);
+        setReading(defaultReading);
+        setSavedReading(defaultReading);
       }
       persistBrowserPreferences(next);
       applyLiveShellEffects(next);
@@ -937,7 +941,6 @@ export default function Settings({
     );
   }
 
-  const provenanceLabel = available ? 'config.json' : 'localStorage';
   const showSaveBar = visible && isDirty && !loading;
   const headerResetTarget: ResettableSectionId | null =
     activeSection === 'general' || activeSection === 'appearance' || activeSection === 'workspaces' || activeSection === 'harness'
@@ -975,87 +978,29 @@ export default function Settings({
         </div>
 
         <div className="sp-nav-groups">
-          {(() => {
-            const isSearching = searchQuery.trim().length > 0;
-            const coreItems = filteredSections.filter((s) => CORE_SETTINGS_IDS.has(s.id));
-            const advItems = filteredSections.filter((s) => !CORE_SETTINGS_IDS.has(s.id));
-            const advOpen = isSearching || showAdvanced || !CORE_SETTINGS_IDS.has(activeSection);
-            return (
-              <>
-                {coreItems.length > 0 && (
-                  <div className="sp-nav-group" role="group" aria-label="Settings">
-                    {coreItems.map((item) => (
-                      <button
-                        key={item.id}
-                        ref={(el) => {
-                          navBtnRefs.current[item.id] = el;
-                        }}
-                        type="button"
-                        className="sp-nav-btn"
-                        aria-current={activeSection === item.id ? 'page' : undefined}
-                        onClick={() => selectSection(item.id)}
-                      >
-                        <Icon name={item.icon} size={14} strokeWidth={1.6} />
-                        <span>{item.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {advItems.length > 0 && (
-                  <div className="sp-nav-group sp-adv-group" role="group" aria-label="Advanced settings">
-                    {!isSearching && (
-                      <button
-                        type="button"
-                        className="sp-adv-toggle"
-                        aria-expanded={advOpen}
-                        onClick={() => setShowAdvanced((v) => !v)}
-                      >
-                        <span>Advanced</span>
-                        <span className="sp-adv-count">{advItems.length}</span>
-                        <svg
-                          className="sp-adv-chev"
-                          data-open={advOpen ? 'true' : undefined}
-                          width="13"
-                          height="13"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="1.8"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          aria-hidden="true"
-                        >
-                          <path d="m6 9 6 6 6-6" />
-                        </svg>
-                      </button>
-                    )}
-                    {advOpen && advItems.map((item) => (
-                      <button
-                        key={item.id}
-                        ref={(el) => {
-                          navBtnRefs.current[item.id] = el;
-                        }}
-                        type="button"
-                        className="sp-nav-btn"
-                        aria-current={activeSection === item.id ? 'page' : undefined}
-                        onClick={() => selectSection(item.id)}
-                      >
-                        <Icon name={item.icon} size={14} strokeWidth={1.6} />
-                        <span>{item.label}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </>
+          {SETTINGS_GROUPS.map(group => {
+            const items = filteredSections.filter(item => item.group === group.id);
+            return items.length > 0 && (
+              <div key={group.id} className="sp-nav-group" role="group" aria-label={group.label}>
+                <div className="sp-nav-group-label">{group.label}</div>
+                {items.map(item => (
+                  <button key={item.id} ref={el => { navBtnRefs.current[item.id] = el; }}
+                    type="button" className="sp-nav-btn" onClick={() => selectSection(item.id)}
+                    aria-current={activeSection === item.id ? 'page' : undefined}>
+                    <Icon name={item.icon} size={16} strokeWidth={1.6} />
+                    <span>{item.label}</span>
+                  </button>
+                ))}
+              </div>
             );
-          })()}
+          })}
           {filteredSections.length === 0 && (
             <p className="sp-nav-empty" role="status">No matching sections</p>
           )}
         </div>
       </nav>
 
-      <main className="sp-canvas" aria-labelledby="sp-page-title">
+      <main key={activeSection} className="sp-canvas" aria-labelledby="sp-page-title">
         <div className="sp-canvas-inner">
           <header className="sp-header">
             <div className="sp-header-copy">
@@ -1081,7 +1026,7 @@ export default function Settings({
 
           {!available && (
             <div className="sp-banner" role="status">
-              <span>Browser preview saves App and Safety limits in localStorage. Open the Tauri desktop app for config.json, model router, budgets, repos, CLIs, schedules, local servers, Vault, and cache controls.</span>
+              <span>Preferences save in this browser. Open the desktop app to manage local services and credentials.</span>
             </div>
           )}
 
@@ -1113,8 +1058,9 @@ export default function Settings({
             </section>
           ) : (
             <>
-              {(activeSection === 'general' || activeSection === 'appearance') && (
-                <section className="sp-sheet" aria-label="General and appearance settings">
+              {activeSection === 'appearance' && (
+                <section className="sp-sheet" aria-label="Appearance settings">
+                  <div className="sp-sheet-head"><h2>Color theme</h2></div>
                   <div className="sp-theme-cards" role="radiogroup" aria-label="Theme preset">
                     {([
                       ['system', 'System', 'Matches OS theme'],
@@ -1143,12 +1089,28 @@ export default function Settings({
                       </button>
                     ))}
                   </div>
+                  <div className="sp-sheet-head"><h2>Reading comfort</h2></div>
+                  <div className="sp-reading-sample" data-chat-size={reading.size} data-chat-spacing={reading.spacing}>
+                    <span>Chat preview</span>
+                    <p>The build is ready for review.<br />Open the preview to check your changes.</p>
+                  </div>
                   <ul className="sp-rows">
+                    <li className="sp-row">
+                      <span className="sp-row-title">Chat text size</span>
+                      <SegmentedControl groupLabel="Chat text size" value={reading.size} disabled={saving}
+                        options={[{value:'small', label:'Small'}, {value:'default', label:'Default'}, {value:'large', label:'Large'}]}
+                        onChange={size => setReading({ ...reading, size })} />
+                    </li>
+                    <li className="sp-row">
+                      <span className="sp-row-title">Line spacing</span>
+                      <SegmentedControl groupLabel="Line spacing" value={reading.spacing} disabled={saving}
+                        options={[{value:'compact', label:'Compact'}, {value:'default', label:'Default'}, {value:'relaxed', label:'Relaxed'}]}
+                        onChange={spacing => setReading({ ...reading, spacing })} />
+                    </li>
                     <li className="sp-row">
                       <div className="sp-row-label">
                         <label className="sp-row-title" htmlFor="sp-reduced-motion">Reduce motion</label>
                         <p className="sp-row-desc">Disable interface transitions and micro-animations inside KOVA</p>
-                        <span className="sp-provenance">{provenanceLabel}</span>
                       </div>
                       <div className="sp-row-control">
                         <SwitchControl
@@ -1168,7 +1130,6 @@ export default function Settings({
                       <div className="sp-row-label">
                         <label className="sp-row-title" htmlFor="sp-sidebar-default">Hide thread history by default</label>
                         <p className="sp-row-desc">Open conversations with the thread history panel closed</p>
-                        <span className="sp-provenance">{provenanceLabel}</span>
                       </div>
                       <div className="sp-row-control">
                         <SwitchControl
@@ -1184,11 +1145,39 @@ export default function Settings({
                       </div>
                     </li>
 
+                  </ul>
+                  {renderConfirmStrip('appearance', 'Appearance')}
+                </section>
+              )}
+
+              {activeSection === 'general' && (
+                <>
+                  <MagicBento columns={3} gap={12} radius={16} rowHeight={124}
+                    className="sp-shortcuts" enableStars={false} enableTilt={false} enableMagnetism={false}
+                    textAutoHide={false} disableAnimations={draft.reducedMotion} glowColor="#608aff"
+                    items={SETTINGS_SECTIONS.filter(item => ['appearance', 'models', 'workspaces'].includes(item.id)).map(item => ({
+                      id: item.id, title: item.label, onClick: () => selectSection(item.id),
+                      content: <div className="sp-shortcut">
+                        <Icon name={item.icon} size={21} />
+                        <strong>{item.label}</strong>
+                        <span>{item.id === 'appearance' ? 'Theme and reading comfort' : item.id === 'models' ? 'Providers and sign-in' : 'Startup preferences'}</span>
+                      </div>,
+                    }))} />
+                  <section className="sp-sheet" aria-label="General settings">
+                    <div className="sp-sheet-head"><h2>Assistant and identity</h2></div>
+                    <ul className="sp-rows">
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-agent">Floating assistant</label>
+                        <p className="sp-row-desc">Keep the KOVA shortcut available across the app.</p>
+                      </div>
+                      <SwitchControl id="sp-agent" checked={draft.showFloatingAgent} label="Floating assistant"
+                        disabled={saving} onChange={showFloatingAgent => updateDraft(prev => ({ ...prev, showFloatingAgent }))} />
+                    </li>
                     <li className="sp-row">
                       <div className="sp-row-label">
                         <label className="sp-row-title" htmlFor="sp-relay-sender">Default relay sender name</label>
                         <p className="sp-row-desc">Pre-filled author name when composing messages in Shared Office Relay chat</p>
-                        <span className="sp-provenance">{provenanceLabel}</span>
                       </div>
                       <div className="sp-row-control">
                         <input
@@ -1223,8 +1212,9 @@ export default function Settings({
                       </li>
                     )}
                   </ul>
-                  {renderConfirmStrip(activeSection === 'appearance' ? 'appearance' : 'general', activeSection === 'appearance' ? 'Appearance' : 'General')}
-                </section>
+                    {renderConfirmStrip('general', 'General')}
+                  </section>
+                </>
               )}
 
               {activeSection === 'updates' && <UpdatesPanel updater={updater} />}
@@ -1260,7 +1250,6 @@ export default function Settings({
                       <div className="sp-row-label">
                         <label className="sp-row-title" htmlFor="sp-default-ws">Default workspace on startup</label>
                         <p className="sp-row-desc">Preferred workspace ID saved for desktop startup initialization</p>
-                        <span className="sp-provenance">{provenanceLabel}</span>
                       </div>
                       <div className="sp-row-control">
                         <select
@@ -1314,7 +1303,6 @@ export default function Settings({
                         <div className="sp-row-label">
                           <label className="sp-row-title" htmlFor="sp-notif-enabled">In-app notifications</label>
                           <p className="sp-row-desc">Surface task failures, approvals, and budget warnings in Activity center</p>
-                          <span className="sp-provenance">{provenanceLabel}</span>
                         </div>
                         <div className="sp-row-control">
                           <SwitchControl
@@ -1334,7 +1322,6 @@ export default function Settings({
                         <div className="sp-row-label">
                           <label className="sp-row-title" htmlFor="sp-notif-sound">Alert sound</label>
                           <p className="sp-row-desc">Play a brief tone for notifications that meet your minimum severity</p>
-                          <span className="sp-provenance">{provenanceLabel}</span>
                         </div>
                         <div className="sp-row-control">
                           <SwitchControl
@@ -1354,7 +1341,6 @@ export default function Settings({
                         <div className="sp-row-label">
                           <span className="sp-row-title">Minimum severity</span>
                           <p className="sp-row-desc">Filter lower-priority events from interrupting your current task</p>
-                          <span className="sp-provenance">{provenanceLabel}</span>
                         </div>
                         <div className="sp-row-control">
                           <SegmentedControl<NotificationSeverity>
@@ -1400,7 +1386,6 @@ export default function Settings({
                         <div className="sp-row-label">
                           <label className="sp-row-title" htmlFor="sp-redact-paths">Redact host file paths</label>
                           <p className="sp-row-desc">Mask absolute home directories in copied diagnostics and context summaries</p>
-                          <span className="sp-provenance">{provenanceLabel}</span>
                         </div>
                         <div className="sp-row-control">
                           <SwitchControl
@@ -1420,7 +1405,6 @@ export default function Settings({
                         <div className="sp-row-label">
                           <label className="sp-row-title" htmlFor="sp-metadata-only">Store usage metadata only</label>
                           <p className="sp-row-desc">Record token counts and estimated costs without copying prompt bodies</p>
-                          <span className="sp-provenance">{provenanceLabel}</span>
                         </div>
                         <div className="sp-row-control">
                           <SwitchControl
@@ -1451,7 +1435,6 @@ export default function Settings({
                       <div className="sp-row-label">
                         <label className="sp-row-title" htmlFor="sp-auto-verify">Auto-verify after edits</label>
                         <p className="sp-row-desc">Run configured repository checks before accepting an agent step</p>
-                        <span className="sp-provenance">{provenanceLabel}</span>
                       </div>
                       <div className="sp-row-control">
                         <SwitchControl
@@ -1471,7 +1454,6 @@ export default function Settings({
                       <div className="sp-row-label">
                         <label className="sp-row-title" htmlFor="sp-wt-safe">Safe worktree removal default</label>
                         <p className="sp-row-desc">Refuse to delete dirty or ignored-file worktrees unless force is confirmed</p>
-                        <span className="sp-provenance">{provenanceLabel}</span>
                       </div>
                       <div className="sp-row-control">
                         <SwitchControl
@@ -1607,9 +1589,7 @@ export default function Settings({
                     ? 'Retry loading settings before saving'
                     : hasValidationError
                       ? 'Fix highlighted validation errors before saving'
-                      : available
-                        ? 'Changes will be validated and written atomically to config.json'
-                        : 'Changes will be saved in browser localStorage'}
+                      : 'Save to apply your preferences on this device'}
                 </span>
               </div>
               <div className="sp-save-actions">

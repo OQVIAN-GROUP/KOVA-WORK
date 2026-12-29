@@ -42,6 +42,7 @@ import {
   type AutocompleteGroup
 } from '../promptAutocomplete';
 import { safeGetItem, safeSetItem } from '../storage';
+import ImageAttachmentEditor, { type AttachmentImage } from '../ImageAttachmentEditor';
 import './PromptBar.css';
 
 export interface PromptBarSource {
@@ -106,6 +107,8 @@ export interface PromptBarProps {
   onAttach?: () => string | string[] | void | Promise<string | string[] | void>;
   onPasteFile?: (file: File) => string | void | Promise<string | void>;
   onDetach?: (file: string) => void;
+  getImage?: (file: string) => AttachmentImage | undefined;
+  onEditImage?: (file: string, image: AttachmentImage) => void;
   onDictate?: () => string | void | Promise<string | void>;
   background?: string;
   color?: string;
@@ -299,6 +302,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onAttach,
   onPasteFile,
   onDetach,
+  getImage,
+  onEditImage,
   onRecallLastPrompt,
   images,
   onDictate,
@@ -336,6 +341,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
     else setLocalDraft(text);
   };
   const [attachments, setAttachments] = useState<string[]>([]);
+  const [editingImage, setEditingImage] = useState<{ name: string; image: AttachmentImage } | null>(null);
   const [modelKey, setModelKey] = useState(defaultModel);
   useEffect(() => {
     if (defaultModel) setModelKey(defaultModel);
@@ -402,7 +408,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
     ? 'at'
     : (token?.kind ?? (modelOpen ? 'model' : effortOpen && efforts.length ? 'effort' : null));
   useLayoutEffect(() => {
-    if (open !== 'model') return;
+    if (open !== 'model' && open !== 'at') return;
     const menu = menuRef.current;
     const root = rootRef.current;
     if (!menu || !root) return;
@@ -935,6 +941,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   const up = () => setPressed(false);
 
   return (
+    <>
     <div
       ref={rootRef}
       onFocus={() => setFocused(true)}
@@ -1234,7 +1241,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
         {attachments.length > 0 ? (
           <div className="prompt-bar__chips">
             {attachments.map((file, i) => {
-              const image = images?.[file];
+              const image = getImage?.(file) ?? images?.[file];
               const removeFile = () => {
                 setAttachments(a => {
                   const next = a.filter((_, j) => j !== i);
@@ -1246,11 +1253,16 @@ const PromptBar: React.FC<PromptBarProps> = ({
               if (image && image.mediaType.startsWith('image/')) {
                 return (
                   <span key={`${file}-${i}`} className="prompt-bar__chip prompt-bar__chip--image">
-                    <img
+                    {onEditImage ? (
+                      <button type="button" className="prompt-bar__chip-edit" aria-label={`Edit image ${file}`}
+                        onClick={() => setEditingImage({ name: file, image })}>
+                        <img className="prompt-bar__chip-thumb" src={`data:${image.mediaType};base64,${image.dataBase64}`} alt="" />
+                      </button>
+                    ) : <img
                       className="prompt-bar__chip-thumb"
                       src={`data:${image.mediaType};base64,${image.dataBase64}`}
                       alt={file}
-                    />
+                    />}
                     <button
                       type="button"
                       className="prompt-bar__chip-x"
@@ -1477,6 +1489,10 @@ const PromptBar: React.FC<PromptBarProps> = ({
         </div>
       </div>
     </div>
+    {editingImage && <ImageAttachmentEditor image={editingImage.image} name={editingImage.name}
+      onCancel={() => setEditingImage(null)}
+      onApply={image => { onEditImage?.(editingImage.name, image); setEditingImage(null); }} />}
+    </>
   );
 };
 

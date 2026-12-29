@@ -16,6 +16,7 @@ import {
   parseSettingsMeta,
   parseSettingsSectionFromHash,
   readBrowserSettings,
+  readReadingPreferences,
   resetSettingsSection,
   resolveTheme,
   validateAppSettings,
@@ -44,6 +45,7 @@ test('floating agent is hidden by default until the user opts in', () => {
   assert.match(main, /useState\(\(\) => readBrowserSettings\(\)\.showFloatingAgent\)/);
   assert.match(main, /\{botEnabled && <FloatingAgent/);
   assert.match(settings, /floatingAssistant/);
+  assert.match(settings, /onBotEnabledChange\(next\.showFloatingAgent\)/);
   assert.match(composer, /'\/hidebot'/);
 });
 
@@ -175,4 +177,19 @@ test('settings-page.css preserves Hallmark floor (no literal colors, no transiti
   assert.doesNotMatch(css, /font-family\s*:\s*["']/);
   assert.match(css, /\.sp-btn:disabled\s*\{[^}]*cursor:\s*not-allowed/);
   assert.match(css, /text-wrap:\s*balance/);
+});
+
+test('reading preferences ignore unsupported stored values', () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const values = { 'kova-chat-size': 'large', 'kova-chat-spacing': 'relaxed' };
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: key => values[key] } });
+  try {
+    assert.deepEqual(readReadingPreferences(), { size: 'large', spacing: 'relaxed' });
+    values['kova-chat-size'] = 'unknown';
+    values['kova-chat-spacing'] = 'small';
+    assert.deepEqual(readReadingPreferences(), { size: 'default', spacing: 'default' });
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  }
 });

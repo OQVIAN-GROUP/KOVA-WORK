@@ -262,7 +262,7 @@ export function EngineSessionsMemoryPanel({ activeWorkspaceId }: { activeWorkspa
               const verified = verifyMap[session.id];
               const isOpen = selectedSessionId === session.id;
               return (
-                <li key={session.id} className="sp-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+                <li key={session.id} className="sp-row" style={{ gridTemplateColumns: 'minmax(0, 1fr)', gap: 8 }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
                     <div className="sp-row-label">
                       <span className="sp-row-title">{session.title}</span>

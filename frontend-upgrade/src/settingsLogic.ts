@@ -131,10 +131,10 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     id: 'appearance',
     group: 'app',
     label: 'Appearance',
-    description: 'Color theme, motion preference, and thread history visibility',
+    description: 'Choose a theme and adjust chat readability, motion and thread history',
     icon: 'laptop',
     resettable: true,
-    keywords: ['theme', 'dark', 'light', 'system', 'motion', 'reduced', 'thread', 'history', 'sidebar', 'collapse'],
+    keywords: ['text', 'size', 'reading', 'spacing', 'font', 'theme', 'dark', 'light', 'system', 'motion', 'reduced', 'thread', 'history', 'sidebar', 'collapse'],
   },
   {
     id: 'updates',
@@ -612,6 +612,28 @@ export function resetSettingsSection(current: AppSettings, section: ResettableSe
 export function resolveTheme(mode: ThemeMode, prefersDark: boolean): 'light' | 'dark' {
   if (mode === 'light' || mode === 'dark') return mode;
   return prefersDark ? 'dark' : 'light';
+}
+
+export const defaultReading = { size: 'default', spacing: 'default' } as const;
+
+export function readReadingPreferences() {
+  const size = safeGetItem('kova-chat-size');
+  const spacing = safeGetItem('kova-chat-spacing');
+  return {
+    size: size === 'large' || size === 'small' ? size : defaultReading.size,
+    spacing: spacing === 'relaxed' || spacing === 'compact' ? spacing : defaultReading.spacing,
+  };
+}
+
+export function applyReadingPreferences({ size, spacing }: ReturnType<typeof readReadingPreferences>) {
+  document.documentElement.dataset.chatSize = size;
+  document.documentElement.dataset.chatSpacing = spacing;
+}
+
+export function saveReadingPreferences(prefs: ReturnType<typeof readReadingPreferences>) {
+  safeSetItem('kova-chat-size', prefs.size);
+  safeSetItem('kova-chat-spacing', prefs.spacing);
+  applyReadingPreferences(prefs);
 }
 
 export function applyTheme(mode: ThemeMode): void {

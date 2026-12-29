@@ -58,7 +58,7 @@ import { emitToast } from './toastLogic';
 import { loadKits, mergeKits, saveKits, type KitItem, type KitKind } from './kits';
 import { CAPABILITIES_CHANGED_EVENT, loadCapabilities, saveCapabilities, type CapabilitiesState } from './capabilities';
 import { isValidRoomId } from './relayChat';
-import { applyReducedMotion, applyTheme, formatSettingsHash, parseSettingsSectionFromHash, persistBrowserPreferences, readBrowserSettings } from './settingsLogic';
+import { applyReadingPreferences, readReadingPreferences, applyReducedMotion, applyTheme, formatSettingsHash, parseSettingsSectionFromHash, persistBrowserPreferences, readBrowserSettings } from './settingsLogic';
 import './screens/settings.css';
 import './compact-type.css';
 import kovaLogo from './assets/kova-logo.png';
@@ -568,6 +568,7 @@ function App() {
   }
   useEffect(() => {
     const initial = readBrowserSettings();
+    applyReadingPreferences(readReadingPreferences());
     applyTheme(initial.theme);
     applyReducedMotion(initial.reducedMotion);
     if (typeof window.matchMedia !== 'function') return;
@@ -953,11 +954,14 @@ function App() {
         )}
       </nav>
       <div className="astra-header-actions">
-        {layout === 'focus' ? (
-          <button type="button" className="astra-exit-focus" onClick={() => { setFocusMode(false); setFocusThreadsOpen(false); }}>
-            Exit focus
+        {(layout === 'thread' || layout === 'focus') && (
+          <button type="button" className="astra-icon" title={focusMode ? 'Exit focus mode' : 'Enter focus mode'}
+            aria-label="Focus mode" aria-pressed={focusMode}
+            onClick={() => { setFocusMode(value => !value); setFocusThreadsOpen(false); }}>
+            <PageIcon name="eye" size={20} strokeWidth={1.6} />
           </button>
-        ) : (
+        )}
+        {layout !== 'focus' && (
           <>
             {layout !== 'start' && statusPanel}
             {inChat && layout !== 'activity' && layout !== 'start' && (
@@ -965,11 +969,6 @@ function App() {
                 aria-label={showThreadLibrary ? 'Hide threads' : 'Show threads'} aria-expanded={showThreadLibrary}
                 aria-controls="kova-thread-library" onClick={toggleThreadLibrary}>
                 <PageIcon name="board" size={19} strokeWidth={1.6} />
-              </button>
-            )}
-            {layout === 'thread' && (
-              <button type="button" className="astra-icon" title="Focus mode" aria-label="Focus mode" onClick={() => setFocusMode(true)}>
-                <PageIcon name="list" size={19} strokeWidth={1.6} />
               </button>
             )}
             <BgProcessIndicator variant="sidebar" />

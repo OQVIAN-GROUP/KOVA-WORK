@@ -16,7 +16,7 @@ test('PromptBar accepts image data via images prop and renders thumbnails with r
   // images prop declared in the interface
   assert.match(promptBar, /images\?: Record<string, \{ mediaType: string; dataBase64: string \}>;/);
   // chips branch on image data presence and mediaType
-  assert.match(promptBar, /const image = images\?\.\[file\];/);
+  assert.match(promptBar, /const image = getImage\?\.\(file\) \?\? images\?\.\[file\];/);
   assert.match(promptBar, /image && image\.mediaType\.startsWith\('image\/'\)/);
   // thumbnail renders as data URL img
   assert.match(promptBar, /src=\{`data:\$\{image\.mediaType\};base64,\$\{image\.dataBase64\}`\}/);

@@ -2,6 +2,9 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { LoadingSkeleton } from '../../UiStates';
 import ConnectProviderModal from '../../components/ConnectProviderModal';
+import MagicBento from '../../components/MagicBento';
+import { modelLogo } from '../../modelPresentation';
+import './model-router.css';
 import { PROVIDERS_CHANGED_EVENT } from '../../connectProviderLogic';
 import { capabilityChips, fetchProviderCapabilities, type ProviderCapabilities } from '../../providersCapabilities';
 import {
@@ -245,14 +248,17 @@ export default function SettingsProvidersPanel() {
   const grouped = groupProviders(providers);
 
   function renderGroup(title: string, desc: string, items: ProviderStatus[]) {
+    if (!items.length) return null;
     return (
       <div key={title} className="sp-group-block">
         <div className="sp-inline-pad">
           <strong className="sp-row-title">{title}</strong>
           <p className="sp-row-desc">{desc}</p>
         </div>
-        <ul className="sp-rows">
-          {items.map((item) => {
+        <MagicBento className="provider-bento" columns={2} rowHeight={170} gap={12} radius={14}
+          glowColor="#7989ff" enableBorderGlow enableSpotlight spotlightRadius={220}
+          enableStars={false} enableTilt={false} enableMagnetism={false} clickEffect={false} intro={false}
+          items={items.map((item) => {
             const probe = probeNotes[item.id];
             const tagClass = !available
               ? 'sp-status-tag sp-status-tag--off'
@@ -265,27 +271,33 @@ export default function SettingsProvidersPanel() {
                 ? 'Ready'
                 : 'Setup needed';
 
-            return (
-              <li key={item.id} className="sp-row">
-                <div className="sp-row-label">
-                  <div className="sp-control-inline">
+            const logo = modelLogo(item.id, item.label);
+            return { id: item.id, content: (
+              <article className="provider-card" aria-label={item.label}>
+                <div className="provider-card-head">
+                  <span className="provider-card-logo" aria-hidden="true">
+                    {logo ? <img src={logo} alt="" /> : item.label.slice(0, 2).toUpperCase()}
+                  </span>
+                  <div className="sp-row-label">
                     <span className="sp-row-title">{item.label}</span>
-                    <span className={tagClass}>{tagLabel}</span>
-                    <span className="sp-status-tag sp-status-tag--off">{methodBadgeLabel(item.authMethod)}</span>
+                    <div className="sp-control-inline">
+                      <span className={tagClass}>{tagLabel}</span>
+                      <span className="sp-status-tag sp-status-tag--off">{methodBadgeLabel(item.authMethod)}</span>
+                    </div>
                     <span className="sp-control-inline-cap-chips">
                       {capabilities[item.id.toLowerCase()] ? capabilityChips(capabilities[item.id.toLowerCase()]).map((chip: string) => (
                         <span key={chip} className="sp-cap-chip">{chip}</span>
                       )) : null}
                     </span>
                   </div>
-                  <p className="sp-row-desc">
-                    {probe ? probe.text : item.statusSummary}
-                    {item.baseUrl ? ` · ${item.baseUrl}` : ''}
-                    {item.secretName ? ` · Vault: ${item.secretName}` : ''}
-                  </p>
                 </div>
+                <p className="sp-row-desc">
+                  {probe ? probe.text : item.statusSummary}
+                  {item.baseUrl ? ` · ${item.baseUrl}` : ''}
+                  {item.secretName ? ` · Vault: ${item.secretName}` : ''}
+                </p>
 
-                <div className="sp-row-control sp-control-inline">
+                <div className="provider-card-actions sp-control-inline">
                   {available && item.loginCommand && (item.authMethod === 'subscription' || item.authMethod === 'oauth') && (
                     <button
                       type="button"
@@ -363,10 +375,9 @@ export default function SettingsProvidersPanel() {
                     </button>
                   )}
                 </div>
-              </li>
-            );
-          })}
-        </ul>
+              </article>
+            ) };
+          })} />
       </div>
     );
   }

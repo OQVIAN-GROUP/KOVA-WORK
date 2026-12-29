@@ -1,0 +1,92 @@
+.model-router-panels {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.model-router-panels .sp-group-block {
+  padding: 0 var(--space-4) var(--space-4);
+}
+
+.provider-bento {
+  grid-auto-rows: auto !important;
+  margin-top: 4px;
+}
+
+.provider-bento .magic-bento__card {
+  background: var(--sp-card-bg);
+  color: var(--sp-ink);
+  box-shadow: var(--sp-shadow-card);
+  user-select: auto;
+}
+
+.provider-bento .magic-bento__content {
+  padding: 16px;
+}
+
+.provider-card {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 138px;
+}
+
+.provider-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.provider-card-logo {
+  display: grid;
+  place-items: center;
+  flex: 0 0 42px;
+  height: 42px;
+  border: 1px solid var(--sp-hairline);
+  border-radius: 12px;
+  background: var(--sp-recessed-bg);
+  color: var(--sp-ink-secondary);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.provider-card-logo img {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+.provider-card .sp-row-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.provider-card .sp-row-desc {
+  overflow-wrap: anywhere;
+}
+
+.provider-card-actions {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--sp-hairline);
+}
+
+.provider-card-actions .sp-input {
+  width: 100%;
+}
+
+.provider-card-actions .sp-btn--danger {
+  margin-left: auto;
+}
+
+.model-router-panels .sp-group-block > .sp-inline-pad {
+  padding: 12px 0 10px;
+}
+
+.provider-card .sp-row-label {
+  gap: 5px;
+}

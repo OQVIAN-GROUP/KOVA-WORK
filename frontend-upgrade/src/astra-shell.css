@@ -97,8 +97,7 @@
 }
 
 .astra-icon,
-.astra-search,
-.astra-exit-focus {
+.astra-search {
   flex: none;
   display: inline-flex;
   align-items: center;
@@ -113,11 +112,9 @@
 .astra-icon:hover,
 .astra-icon[aria-expanded="true"],
 .astra-icon[aria-pressed="true"],
-.astra-search:hover,
-.astra-exit-focus:hover { background: var(--hover); color: var(--text); }
+.astra-search:hover { background: var(--hover); color: var(--text); }
 .astra-icon:focus-visible,
-.astra-search:focus-visible,
-.astra-exit-focus:focus-visible {
+.astra-search:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }

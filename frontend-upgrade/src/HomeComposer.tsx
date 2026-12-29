@@ -168,7 +168,7 @@ const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; category: SlashCommandCategor
 const SLASH_MAP = new Map(SLASH_COMMANDS.map(item => [item.cmd, item.target]));
 
 const BASE_SOURCES: PromptBarSource[] = [
-  { key: 'files', name: 'files', description: 'Attach a text or code file (< 256 KB)', icon: Attachment01Icon, attach: true },
+  { key: 'files', name: 'files', description: 'Attach images (10 MB) or text and code (256 KB)', icon: Attachment01Icon, attach: true },
   { key: 'browser', name: 'browser', description: 'Reference the built-in Browser pane', icon: Globe02Icon },
   { key: 'terminal', name: 'terminal', description: 'Reference Terminal output / shell', icon: CommandIcon },
   { key: 'computer', name: 'computer', description: 'Reference desktop Computer status', icon: CpuIcon },
@@ -1224,6 +1224,8 @@ export default function HomeComposer({
       }}
       onAttach={attach}
       onPasteFile={readImageFile}
+      getImage={name => imagesRef.current.get(name)}
+      onEditImage={(name, image) => { imagesRef.current.set(name, image); }}
       onDetach={name => { contents.current.delete(name); imagesRef.current.delete(name); }}
       images={Object.fromEntries(imagesRef.current)}
       onDictate={!capabilities || capabilities.voiceInput ? dictate : undefined} onStopDictate={() => speech.current?.stop()}
