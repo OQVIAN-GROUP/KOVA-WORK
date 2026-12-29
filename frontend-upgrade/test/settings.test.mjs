@@ -45,6 +45,7 @@ test('floating agent is hidden by default until the user opts in', () => {
   assert.match(main, /useState\(\(\) => readBrowserSettings\(\)\.showFloatingAgent\)/);
   assert.match(main, /\{botEnabled && <FloatingAgent/);
   assert.match(settings, /floatingAssistant/);
+  assert.match(settings, /onBotEnabledChange\(next\.showFloatingAgent\)/);
   assert.match(composer, /'\/hidebot'/);
 });
 
