@@ -1,7 +1,13 @@
-# KOVA AGENT v0.9.9
+# KOVA AGENT v0.10.0
 
-Current release: **`v0.9.9`**
+Current release: **`v0.10.0`**
 Repository: https://github.com/OQVIAN-GROUP/KOVA-WORK
+
+## What Improved in v0.10.0 (Linux & Windows)
+
+- **Signed In-App Auto-Updater:** Embedded Tauri v2 minisign updater public key, automated `.sig` + `latest.json` release publishing, live download percentage progress (`updater:progress`), and automatic `app.restart()` in Settings → Updates.
+- **MCP, Hooks, Search & Memory Backend:** Full MCP `inputSchema` + `env`/`headers` maps and workspace `.mcp.json` auto-discovery; zero-key Exa MCP `web_search`; stoppable `start_preview` via `bg_logs`/`bg_stop`; `session_search` and `create_skill` tools; prompt caching for Anthropic & OpenRouter; scheduler `jobs.db` dispatch + "Run now"; Settings-driven `auto_compact_threshold_pct`, `default_reasoning_effort`, and `preferred_search_provider`; Windows-compatible lifecycle hook execution.
+- **Desktop Rendering, Performance & Chat UX (PR #432, PR #433):** New radial `ComposerContextMeter` with token breakdown & reasoning-effort controls, `effort_guidance` forwarding, memoized turn rendering & idle status polling optimizations, query-bounded BM25 codebase search, collapsible reasoning drawer, `"Updated memory"` pill, `/compact <focus>` with token stats, sent-image lightbox, real session fork, Memory/Identity file editor (`MEMORY.md`, `USER.md`, `SOUL.md`, `TOOLS.md`), Per-Model Prompt Overrides editor (`~/.kova/prompts/<family>.md`), and all 508 frontend tests + 475 Rust lib tests + `clippy -D warnings` passing.
 
 ## What Improved in v0.9.6 (Linux & Windows)
 
