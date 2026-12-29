@@ -571,6 +571,8 @@ pub struct EngineUsage {
     pub output_tokens: u64,
     pub total_tokens: u64,
     #[serde(default)]
+    pub context_tokens: u64,
+    #[serde(default)]
     pub cache_read_tokens: u64,
     #[serde(default)]
     pub cache_creation_tokens: u64,
@@ -9057,10 +9059,19 @@ where
     let model_profile = opts
         .pricing
         .map(|(prov, mdl)| resolve_model_harness_profile(prov, mdl));
-    let ctx_budget = model_profile
-        .as_ref()
-        .map(|p| context_budget_bytes_for_profile(p, MAX_MESSAGES_CONTEXT_BYTES))
-        .unwrap_or(MAX_MESSAGES_CONTEXT_BYTES);
+    let model_ctx_tokens: u64 = opts
+        .pricing
+        .map(|(prov, mdl)| model_context_window_tokens(prov, mdl))
+        .unwrap_or(128_000);
+    let ctx_budget = if opts.pricing.is_some() {
+        ((model_ctx_tokens as usize).saturating_mul(3)).clamp(16_384, MAX_MESSAGES_CONTEXT_BYTES)
+    } else {
+        model_profile
+            .as_ref()
+            .map(|p| context_budget_bytes_for_profile(p, MAX_MESSAGES_CONTEXT_BYTES))
+            .unwrap_or(MAX_MESSAGES_CONTEXT_BYTES)
+    };
+    let mut last_context_tokens: u64 = (messages_byte_size(&messages) as u64) / 4;
 
     if !opts.skip_initial_user_prompt_event {
         if let Some(st) = store {
@@ -9122,6 +9133,7 @@ where
                     input_tokens: total_in,
                     output_tokens: total_out,
                     total_tokens: total_in.saturating_add(total_out),
+                    context_tokens: last_context_tokens,
                     cache_read_tokens: total_cache_read,
                     cache_creation_tokens: total_cache_creation,
                 },
@@ -9157,7 +9169,17 @@ where
         }
 
         prune_stale_tool_outputs(protocol, &mut messages, 6, 2048);
-        compact_messages_to_budget(protocol, &mut messages, ctx_budget);
+        let msg_bytes_before = messages_byte_size(&messages);
+        if msg_bytes_before > ctx_budget
+            || (opts.pricing.is_some() && last_context_tokens >= (model_ctx_tokens * 85) / 100)
+        {
+            let compact_target = (ctx_budget * 70) / 100;
+            compact_messages_to_budget(protocol, &mut messages, compact_target);
+            last_context_tokens = (messages_byte_size(&messages) as u64) / 4;
+            if let Some(st) = store {
+                let _ = compact_engine_session_inner(st, session_id, 4);
+            }
+        }
 
         let mut resp = {
             let mut transient_retries = 0usize;
@@ -9213,6 +9235,22 @@ where
         total_out = total_out.saturating_add(resp.output_tokens);
         total_cache_read = total_cache_read.saturating_add(resp.cache_read_tokens);
         total_cache_creation = total_cache_creation.saturating_add(resp.cache_creation_tokens);
+        let turn_ctx = match protocol {
+            ApiProtocol::Anthropic => resp
+                .input_tokens
+                .saturating_add(resp.cache_read_tokens)
+                .saturating_add(resp.cache_creation_tokens)
+                .saturating_add(resp.output_tokens),
+            _ => resp
+                .input_tokens
+                .max(resp.cache_read_tokens)
+                .saturating_add(resp.output_tokens),
+        };
+        last_context_tokens = if turn_ctx > 0 {
+            turn_ctx
+        } else {
+            (messages_byte_size(&messages) as u64) / 4
+        };
         if !resp.text.is_empty() {
             final_text = resp.text.clone();
         }
@@ -9260,6 +9298,7 @@ where
                     input_tokens: total_in,
                     output_tokens: total_out,
                     total_tokens: total_in.saturating_add(total_out),
+                    context_tokens: last_context_tokens,
                     cache_read_tokens: total_cache_read,
                     cache_creation_tokens: total_cache_creation,
                 },
@@ -9388,6 +9427,7 @@ where
                     input_tokens: total_in,
                     output_tokens: total_out,
                     total_tokens: total_in.saturating_add(total_out),
+                    context_tokens: last_context_tokens,
                     cache_read_tokens: total_cache_read,
                     cache_creation_tokens: total_cache_creation,
                 },
@@ -9502,6 +9542,7 @@ where
                         input_tokens: total_in,
                         output_tokens: total_out,
                         total_tokens: total_in.saturating_add(total_out),
+                        context_tokens: last_context_tokens,
                         cache_read_tokens: total_cache_read,
                         cache_creation_tokens: total_cache_creation,
                     },
@@ -10001,6 +10042,7 @@ where
             input_tokens: total_in,
             output_tokens: total_out,
             total_tokens: total_in.saturating_add(total_out),
+            context_tokens: last_context_tokens,
             cache_read_tokens: total_cache_read,
             cache_creation_tokens: total_cache_creation,
         },
@@ -10320,6 +10362,7 @@ pub(crate) fn start_engine_run_inner(
             input_tokens: 0,
             output_tokens: 0,
             total_tokens: 0,
+            context_tokens: 0,
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
         },
@@ -10445,6 +10488,7 @@ pub(crate) fn start_engine_run_inner(
             input_tokens: 0,
             output_tokens: 0,
             total_tokens: 0,
+            context_tokens: 0,
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
         };
@@ -10774,6 +10818,7 @@ pub(crate) fn start_engine_run_inner(
                             total_tokens: in_tok
                                 .saturating_add(out_tok)
                                 .saturating_add(plan_usage.total_tokens),
+                            context_tokens: g.usage.context_tokens,
                             cache_read_tokens: 0,
                             cache_creation_tokens: 0,
                         };
@@ -11223,10 +11268,12 @@ pub(crate) fn compact_engine_session_inner(
     let mut files_touched: Vec<String> = Vec::new();
     let mut commands_run: Vec<String> = Vec::new();
     let mut timeline: Vec<String> = Vec::new();
+    let mut before_bytes: usize = 0;
     for ev in events
         .iter()
         .filter(|ev| ev.seq > prev_after_seq && ev.seq <= cutoff_seq)
     {
+        before_bytes = before_bytes.saturating_add(ev.payload_json.len());
         let Ok(val) = serde_json::from_str::<Value>(&ev.payload_json) else {
             continue;
         };
@@ -11276,7 +11323,7 @@ pub(crate) fn compact_engine_session_inner(
                 let text = val.get("text").and_then(Value::as_str).unwrap_or("").trim();
                 if !text.is_empty() {
                     timeline.push(format!(
-                        "- Assistant: {}",
+                        "- Agent: {}",
                         cap_utf8(&text.replace('\n', " "), 200)
                     ));
                 }
@@ -11286,11 +11333,11 @@ pub(crate) fn compact_engine_session_inner(
     }
     let mut sections: Vec<String> = Vec::new();
     if !goal.is_empty() {
-        sections.push(format!("## Goal\n{goal}"));
+        sections.push(format!("## Primary Request & Goal\n{goal}"));
     }
     if !files_touched.is_empty() {
         sections.push(format!(
-            "## Files Touched\n{}",
+            "## Files & Code Touched\n{}",
             files_touched
                 .iter()
                 .map(|f| format!("- {f}"))
@@ -11309,9 +11356,10 @@ pub(crate) fn compact_engine_session_inner(
         ));
     }
     if !timeline.is_empty() {
-        sections.push(format!("## Conversation Timeline\n{}", timeline.join("\n")));
+        sections.push(format!("## Recent Progress & Timeline\n{}", timeline.join("\n")));
     }
     let summary = cap_utf8(&sections.join("\n\n"), 6000);
+    let before_tokens = (before_bytes / 4).max(1) as u64;
     append_event(
         &conn,
         session_id,
@@ -11320,6 +11368,7 @@ pub(crate) fn compact_engine_session_inner(
             "text": summary,
             "afterSeq": cutoff_seq,
             "summarizedEvents": split_idx,
+            "beforeTokens": before_tokens,
         })
         .to_string(),
     )?;
@@ -11329,6 +11378,7 @@ pub(crate) fn compact_engine_session_inner(
         "summarizedEvents": split_idx,
         "afterSeq": cutoff_seq,
         "summary": summary,
+        "beforeTokens": before_tokens,
         "estimatedTokens": estimated_tokens,
     }))
 }
@@ -12072,6 +12122,44 @@ pub(crate) fn cap_turn_tool_calls_for_profile(
     0
 }
 
+pub(crate) fn model_context_window_tokens(_provider: &str, model: &str) -> u64 {
+    let m = model.trim().to_ascii_lowercase();
+    if m.is_empty() {
+        return 128_000;
+    }
+    if m.contains("gemini") || m.contains("gpt-4.1") || m.contains("qwen3-coder-480b") || m.contains("1m") {
+        return 1_000_000;
+    }
+    if m.contains("512k") {
+        return 512_000;
+    }
+    if m.contains("gpt-5") || m.contains("gpt-6") || m.contains("codex") || m.contains("kimi") || m.contains("256k") {
+        return 256_000;
+    }
+    if m.contains("claude") || m.contains("200k") || m.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| matches!(t, "o1" | "o3" | "o4")) {
+        return 200_000;
+    }
+    if m.contains("gpt-4o") || m.contains("deepseek") || m.contains("llama-3.1") || m.contains("llama-3.2") || m.contains("llama-3.3") || m.contains("llama3") || m.contains("qwen") || m.contains("glm") || m.contains("128k") {
+        return 128_000;
+    }
+    if m.contains("64k") || m.contains("mistral-large") {
+        return 64_000;
+    }
+    if m.contains("32k") || m.contains("mistral") || m.contains("mixtral") || m.contains("gemma") {
+        return 32_000;
+    }
+    if m.contains("16k") || m.contains("gpt-3.5") {
+        return 16_000;
+    }
+    if m.contains("8k") || (m.contains("gpt-4") && !m.contains("gpt-4o") && !m.contains("gpt-4.1")) {
+        return 8_000;
+    }
+    if m.contains("4k") {
+        return 4_000;
+    }
+    128_000
+}
+
 pub(crate) fn context_budget_bytes_for_profile(
     _profile: &ModelHarnessProfile,
     default_bytes: usize,
@@ -12740,6 +12828,7 @@ mod tests {
                 input_tokens: 0,
                 output_tokens: 0,
                 total_tokens: 0,
+                context_tokens: 0,
                 cache_read_tokens: 0,
                 cache_creation_tokens: 0,
             },
@@ -15069,6 +15158,15 @@ mod tests {
         note_search_loop_brake("web_search", &mut outcome, &mut fails);
         assert_eq!(fails, 1);
         assert!(outcome.output.contains("[STOP: web_search"));
+    }
+
+    #[test]
+    fn model_context_window_matches_expected_sizes() {
+        assert_eq!(model_context_window_tokens("google", "gemini-2.5-pro"), 1_000_000);
+        assert_eq!(model_context_window_tokens("anthropic", "claude-sonnet-4"), 200_000);
+        assert_eq!(model_context_window_tokens("openrouter", "openrouter/free"), 128_000);
+        assert_eq!(model_context_window_tokens("zai", "glm-5.3"), 128_000);
+        assert_eq!(model_context_window_tokens("mistral", "mistral-small"), 32_000);
     }
 
     #[test]

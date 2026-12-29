@@ -50,7 +50,7 @@ type PendingApproval = {
 };
 type EngineToolOutcome = { call_id: string; name: string; ok: boolean; output: string; summary?: string; running?: boolean; duration_ms?: number; change?: { path: string; added: number; removed: number; diff: string }; todos?: TodoItem[] };
 type TodoItem = { id: string; content: string; status: 'pending' | 'in_progress' | 'completed' };
-type EngineUsage = { inputTokens: number; outputTokens: number; totalTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number };
+type EngineUsage = { inputTokens: number; outputTokens: number; totalTokens: number; contextTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number };
 type EngineHandle = { runId: string; sessionId: string };
 type EnginePoll = {
   runId: string;
@@ -746,6 +746,9 @@ function KovaWorkRun({
         })
           .then(res => {
             if (res?.compacted) {
+              const est = typeof res.estimatedTokens === 'number' && Number.isFinite(res.estimatedTokens) && res.estimatedTokens > 0
+                ? Math.round(res.estimatedTokens)
+                : 500;
               const compactTurn: MessageTurn = {
                 id: `compact-${Date.now()}`,
                 mode: 'engine',
@@ -756,9 +759,15 @@ function KovaWorkRun({
                 error: '',
                 bin: 'compact',
                 status: 'done',
+                usage: {
+                  inputTokens: est,
+                  outputTokens: 0,
+                  totalTokens: est,
+                  contextTokens: est,
+                },
               };
               setTurns(prev => [...(prev.length > 4 ? compactTurns(prev, 4) : prev), compactTurn]);
-              onUsageChange?.(res.estimatedTokens ?? 500, DEFAULT_MAX_TOKENS_BUDGET);
+              onUsageChange?.(est, DEFAULT_MAX_TOKENS_BUDGET);
               emitToast({
                 category: 'response_finished',
                 title: 'Compaction finished',
@@ -1505,8 +1514,11 @@ function KovaWorkRun({
   }, [hasContent, onActiveChange]);
 
   useEffect(() => {
-    const latest = [...turns].reverse().find(t => t.usage && t.usage.totalTokens > 0);
-    onUsageChange?.(latest?.usage?.totalTokens ?? 0, latest?.maxTokensBudget ?? DEFAULT_MAX_TOKENS_BUDGET);
+    const latest = [...turns].reverse().find(t => t.usage && ((t.usage.contextTokens ?? 0) > 0 || t.usage.totalTokens > 0));
+    const used = latest?.usage
+      ? ((latest.usage.contextTokens && latest.usage.contextTokens > 0) ? latest.usage.contextTokens : latest.usage.totalTokens)
+      : 0;
+    onUsageChange?.(used, latest?.maxTokensBudget ?? DEFAULT_MAX_TOKENS_BUDGET);
   }, [turns, onUsageChange]);
 
   useEffect(() => {
@@ -2340,8 +2352,13 @@ function KovaWorkRun({
         </div>
       )}
       {compacting && (
-        <div className="kova-compact-status" role="status" aria-live="polite">
-          Compacting conversation…
+        <div className="kova-compact-block kova-compact-live" role="status" aria-live="polite">
+          <div className="kova-compact-divider">
+            <span className="kova-compact-pill kova-compact-pill--active">
+              <span className="kova-compact-dot" aria-hidden="true" />
+              Compacting conversation…
+            </span>
+          </div>
         </div>
       )}
       {queuedPrompts.length > 0 && (

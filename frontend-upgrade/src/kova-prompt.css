@@ -1841,7 +1841,12 @@
   flex-shrink: 0;
 }
 
-/* ChatGPT-style inline compaction divider */
+/* ChatGPT / Claude Code-style inline compaction divider */
+.kova-compact-block {
+  width: 100%;
+  margin: 6px 0;
+}
+
 .kova-compact-divider {
   display: flex;
   align-items: center;
@@ -1872,6 +1877,12 @@
   font-size: 11.5px;
   font-weight: 500;
   white-space: nowrap;
+}
+
+.kova-compact-pill--active {
+  border-color: color-mix(in srgb, var(--accent, #d97706) 45%, var(--line));
+  color: var(--ink);
+  background: color-mix(in srgb, var(--accent, #d97706) 8%, var(--surface));
 }
 
 .kova-compact-dot {

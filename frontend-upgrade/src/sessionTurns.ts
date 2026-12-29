@@ -23,6 +23,7 @@ export type SavedTurn = {
     inputTokens: number;
     outputTokens: number;
     totalTokens: number;
+    contextTokens?: number;
     cacheReadTokens?: number;
     cacheCreationTokens?: number;
   };
@@ -110,10 +111,12 @@ function sanitizeUsage(raw: unknown): SavedTurn['usage'] {
   const usage = raw as Record<string, unknown>;
   const cacheReadTokens = sanitizeTokenCount(usage.cacheReadTokens);
   const cacheCreationTokens = sanitizeTokenCount(usage.cacheCreationTokens);
+  const contextTokens = sanitizeTokenCount(usage.contextTokens);
   return {
     inputTokens: sanitizeTokenCount(usage.inputTokens),
     outputTokens: sanitizeTokenCount(usage.outputTokens),
     totalTokens: sanitizeTokenCount(usage.totalTokens),
+    ...(contextTokens > 0 ? { contextTokens } : {}),
     ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
     ...(cacheCreationTokens > 0 ? { cacheCreationTokens } : {}),
   };
