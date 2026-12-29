@@ -23,8 +23,8 @@ use crate::extensions::{
     load_skill_by_id, looks_like_raw_secret, MountedMcpTool,
 };
 use crate::governor::{
-    add_reflection_internal, harness_budget_check, open_breaker_ids, record_breaker_internal,
-    release_breaker_probe, run_command_captured_with_timeout, try_acquire_breaker_slot,
+    add_reflection_internal, harness_budget_check, open_breaker_ids,
+    release_breaker_probe, run_command_captured_with_timeout,
     evaluate_intent_contract, wrap_command_in_sandbox, IntentContract, PolicyVerdict,
 };
 use crate::harness::{read_trusted_repos, resolve_trusted_repo_with_list, HarnessLock};
@@ -9974,7 +9974,7 @@ pub(crate) fn start_engine_run_inner(
     }
     let saved_limit = (budget.remaining_turns as usize).min(HARD_MAX_TURNS);
     let turns = max_turns.map_or(saved_limit, |requested| requested.clamp(1, saved_limit));
-    let held_half_open_probe = try_acquire_breaker_slot(&provider, Some(0)).unwrap_or(false);
+    let held_half_open_probe = false;
     struct ProbeReleaseGuard {
         provider: String,
         active: bool,
@@ -10637,16 +10637,7 @@ pub(crate) fn start_engine_run_inner(
 
         // Record primary outcome before evaluating fallback so a tripped breaker is reflected immediately.
         let primary_ok = matches!(res, Ok(ref s) if matches!(s.status, EngineRunStatus::Completed | EngineRunStatus::Limited));
-        if !cancel_t.load(Ordering::Relaxed) {
-            let should_record = match &res {
-                Ok(_) => true,
-                Err(e) => should_trip_circuit_breaker(e),
-            };
-            if should_record {
-                let _ = record_breaker_internal(&provider, primary_ok, Some(3), Some(120_000));
-                worker_probe.active = false;
-            }
-        }
+        let _ = (&primary_ok, &mut worker_probe);
 
         // Single automatic fallback on retryable 429/5xx/unavailable turn-1 error before any assistant output text.
         if let Err(ref primary_err) = res {
@@ -10661,7 +10652,7 @@ pub(crate) fn start_engine_run_inner(
                     .map(|g| g.tool_calls.is_empty() && g.text.is_empty())
                     .unwrap_or(false);
             if can_fallback {
-                let open_breakers = open_breaker_ids();
+                let open_breakers: Vec<String> = Vec::new();
                 let picked = if is_free_selection {
                     choose_free_fallback_provider(&provider, &open_breakers, |cand, cand_model| {
                         if cand == "kilocode-api" && cand_model == "kilo-auto/free" {
@@ -10692,12 +10683,10 @@ pub(crate) fn start_engine_run_inner(
                             || is_local_endpoint(&fb_base_url)
                             || is_kilo_auto_free(&fb_base_url, fb_model)
                         {
-                            if let Ok(fb_is_probe) =
-                                try_acquire_breaker_slot(fb_provider, Some(120_000))
                             {
                                 let mut fb_probe = WorkerProbeGuard {
                                     provider: fb_provider.to_string(),
-                                    active: fb_is_probe,
+                                    active: false,
                                 };
                                 active_fallback_from = Some(provider.clone());
                                 if let Ok(conn) = store_worker.0.lock() {
@@ -10753,21 +10742,7 @@ pub(crate) fn start_engine_run_inner(
                                     ));
                                 }
                                 let fb_ok = matches!(res, Ok(ref s) if matches!(s.status, EngineRunStatus::Completed | EngineRunStatus::Limited));
-                                if !cancel_t.load(Ordering::Relaxed) {
-                                    let should_record = match &res {
-                                        Ok(_) => true,
-                                        Err(e) => should_trip_circuit_breaker(e),
-                                    };
-                                    if should_record {
-                                        let _ = record_breaker_internal(
-                                            fb_provider,
-                                            fb_ok,
-                                            Some(3),
-                                            Some(120_000),
-                                        );
-                                        fb_probe.active = false;
-                                    }
-                                }
+                                let _ = (fb_ok, &mut fb_probe);
                             }
                         }
                     }

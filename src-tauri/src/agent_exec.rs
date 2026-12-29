@@ -17,7 +17,7 @@
 //!   or CLI argv, and scrubbed from error strings before returning to UI.
 
 use crate::extensions::build_session_extensions_context;
-use crate::governor::{harness_budget_check, record_breaker_internal};
+use crate::governor::harness_budget_check;
 use crate::harness::{read_trusted_repos, resolve_trusted_repo_with_list, HarnessLock};
 use crate::providers::{
     default_providers, is_kilo_auto_free, is_opencode_inference, lookup_provider_base_url,
@@ -1291,30 +1291,7 @@ fn start_direct_api_run(
         let ok = !was_cancelled && code == Some(0) && sse_error.is_none() && saw_delta;
         let latency_ms = started.elapsed().as_millis() as u64;
         let _ = record_route_outcome_internal(&route_for_thread.id, ok, latency_ms);
-        if !was_cancelled {
-            if ok {
-                let _ = record_breaker_internal(
-                    &route_for_thread.provider,
-                    true,
-                    Some(3),
-                    Some(120_000),
-                );
-            } else {
-                let breaker_ctx = if code == Some(28) {
-                    "Direct API request timed out".to_string()
-                } else {
-                    format!("{err_raw}\n{stderr_raw}")
-                };
-                if should_trip_direct_breaker(&breaker_ctx) {
-                    let _ = record_breaker_internal(
-                        &route_for_thread.provider,
-                        false,
-                        Some(3),
-                        Some(120_000),
-                    );
-                }
-            }
-        }
+        let _ = was_cancelled;
 
         if let Ok(mut b) = buf_err.lock() {
             let usage = if saw_usage {
