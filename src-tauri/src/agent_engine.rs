@@ -3209,6 +3209,59 @@ fn parse_exa_search_results(raw: &str, limit: usize) -> Vec<(String, String, Str
     out
 }
 
+fn parse_exa_mcp_search_results(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut candidate: Option<Value> = None;
+    for line in trimmed.lines() {
+        let line = line.trim();
+        if let Some(data) = line.strip_prefix("data:") {
+            let data = data.trim();
+            if let Ok(val) = serde_json::from_str::<Value>(data) {
+                if val.get("result").is_some() || val.get("error").is_some() {
+                    candidate = Some(val);
+                }
+            }
+        }
+    }
+    let val = match candidate {
+        Some(v) => v,
+        None => serde_json::from_str::<Value>(trimmed).ok()?,
+    };
+    if val.get("error").is_some() {
+        return None;
+    }
+    let result = val.get("result")?;
+    if result.get("isError").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let content = result.get("content")?.as_array()?;
+    let parts: Vec<&str> = content
+        .iter()
+        .filter_map(|item| {
+            let is_text = item
+                .get("type")
+                .and_then(Value::as_str)
+                .map(|t| t == "text")
+                .unwrap_or(true);
+            if !is_text {
+                return None;
+            }
+            item.get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .collect();
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join("\n\n"))
+    }
+}
+
 fn parse_wikipedia_opensearch(raw: &str, limit: usize) -> Vec<(String, String, String)> {
     let Ok(val) = serde_json::from_str::<Value>(raw) else {
         return Vec::new();
@@ -3470,8 +3523,55 @@ fn run_web_search(
         return Ok(format_search_results(query, "Exa", &items));
     }
 
-    // 2. Zero-key path: try DuckDuckGo HTML first (never attempt to solve/bypass challenges).
+    // 2. Zero-key path: try Exa Public MCP first (same backend OpenCode uses), then DuckDuckGo HTML.
     let mut notes: Vec<String> = Vec::new();
+    let exa_mcp_url = "https://mcp.exa.ai/mcp";
+    let exa_mcp_headers = [
+        ("Accept", "application/json, text/event-stream".to_string()),
+        ("Content-Type", "application/json".to_string()),
+        ("User-Agent", "KovaWork/1.0".to_string()),
+    ];
+    let exa_mcp_payload = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "web_search_exa",
+            "arguments": {
+                "query": query,
+                "numResults": clamped_limit,
+                "type": "auto",
+                "livecrawl": "fallback"
+            }
+        }
+    })
+    .to_string();
+    match run_search_http(
+        "POST",
+        exa_mcp_url,
+        &exa_mcp_headers,
+        Some(&exa_mcp_payload),
+        None,
+        cancelled,
+        active_child,
+    ) {
+        Ok((200, body)) => {
+            if let Some(text) = parse_exa_mcp_search_results(&body) {
+                return Ok(format!(
+                    "Web search results for \"{query}\" (source: Exa):\n\n{text}"
+                ));
+            }
+            notes.push("Exa MCP returned no results".to_string());
+        }
+        Ok((http_code, _)) => {
+            notes.push(format!("Exa MCP returned HTTP {http_code}"));
+        }
+        Err(e) if cancelled.load(Ordering::Relaxed) => return Err(e),
+        Err(e) => {
+            notes.push(format!("Exa MCP failed: {e}"));
+        }
+    }
+
     let ddg_url = format!(
         "https://html.duckduckgo.com/html/?q={}",
         percent_encode(query)
@@ -14969,6 +15069,26 @@ mod tests {
         note_search_loop_brake("web_search", &mut outcome, &mut fails);
         assert_eq!(fails, 1);
         assert!(outcome.output.contains("[STOP: web_search"));
+    }
+
+    #[test]
+    fn parse_exa_mcp_handles_sse_json_and_errors() {
+        let sse = "event: message\ndata: {\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"Title: Example\\nURL: https://example.com\"}]}}\n";
+        let parsed = parse_exa_mcp_search_results(sse).expect("should parse SSE");
+        assert!(parsed.contains("Title: Example"));
+        assert!(parsed.contains("https://example.com"));
+
+        let plain = r#"{"result":{"content":[{"type":"text","text":"Plain result"}]}}"#;
+        assert_eq!(
+            parse_exa_mcp_search_results(plain).as_deref(),
+            Some("Plain result")
+        );
+
+        let is_err = r#"{"result":{"isError":true,"content":[{"type":"text","text":"boom"}]}}"#;
+        assert_eq!(parse_exa_mcp_search_results(is_err), None);
+
+        let rpc_err = r#"{"error":{"code":-32000,"message":"rate limited"}}"#;
+        assert_eq!(parse_exa_mcp_search_results(rpc_err), None);
     }
 
     #[test]
