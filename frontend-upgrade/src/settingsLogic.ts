@@ -3,6 +3,8 @@ import type { WorkIconName } from './screens/work-icons.tsx';
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 export type NotificationSeverity = 'info' | 'warn' | 'critical';
+export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high';
+export type SearchProvider = 'auto' | 'exa-mcp' | 'brave' | 'tavily' | 'exa';
 
 export type SettingsSectionId =
   | 'general'
@@ -73,6 +75,9 @@ export interface AppSettings {
   showFloatingAgent: boolean;
   defaultRelaySender: string;
   defaultWorkspaceId: string | null;
+  autoCompactThresholdPct: number;
+  defaultReasoningEffort: ReasoningEffort;
+  preferredSearchProvider: SearchProvider;
   harness: HarnessSettings;
   notifications: NotificationSettings;
   privacy: PrivacySettings;
@@ -321,6 +326,8 @@ const FORMAT_OR_BIDI_GLOBAL_RE = /[\u200B-\u200F\u2028-\u202F\u2060-\u206F\uFEFF
 const WORKSPACE_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const THEME_MODES = new Set<ThemeMode>(['system', 'light', 'dark']);
 const SEVERITIES = new Set<NotificationSeverity>(['info', 'warn', 'critical']);
+const REASONING_EFFORTS = new Set<ReasoningEffort>(['auto', 'low', 'medium', 'high']);
+const SEARCH_PROVIDERS = new Set<SearchProvider>(['auto', 'exa-mcp', 'brave', 'tavily', 'exa']);
 const SECTION_IDS = new Set<SettingsSectionId>(SETTINGS_SECTIONS.map((s) => s.id));
 
 export function defaultAppSettings(): AppSettings {
@@ -331,6 +338,9 @@ export function defaultAppSettings(): AppSettings {
     showFloatingAgent: false,
     defaultRelaySender: '',
     defaultWorkspaceId: null,
+    autoCompactThresholdPct: 85,
+    defaultReasoningEffort: 'auto',
+    preferredSearchProvider: 'auto',
     harness: {
       maxTurns: 40,
       maxMinutes: 30,
@@ -425,6 +435,13 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
     const trimmed = obj.defaultWorkspaceId.trim();
     base.defaultWorkspaceId = trimmed && WORKSPACE_ID_PATTERN.test(trimmed) ? trimmed : null;
   }
+  base.autoCompactThresholdPct = Math.round(readFiniteNumber(obj.autoCompactThresholdPct, base.autoCompactThresholdPct, 50, 95));
+  if (typeof obj.defaultReasoningEffort === 'string' && REASONING_EFFORTS.has(obj.defaultReasoningEffort as ReasoningEffort)) {
+    base.defaultReasoningEffort = obj.defaultReasoningEffort as ReasoningEffort;
+  }
+  if (typeof obj.preferredSearchProvider === 'string' && SEARCH_PROVIDERS.has(obj.preferredSearchProvider as SearchProvider)) {
+    base.preferredSearchProvider = obj.preferredSearchProvider as SearchProvider;
+  }
 
   const harness = asRecord(obj.harness);
   if (harness) {
@@ -454,7 +471,7 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
 }
 
 export type SettingsValidationErrors = Partial<Record<
-  'defaultRelaySender' | 'defaultWorkspaceId' | 'harness.maxTurns' | 'harness.maxMinutes' | 'harness.maxCostUsd',
+  'defaultRelaySender' | 'defaultWorkspaceId' | 'autoCompactThresholdPct' | 'harness.maxTurns' | 'harness.maxMinutes' | 'harness.maxCostUsd',
   string
 >>;
 
@@ -479,6 +496,9 @@ export function validateAppSettings(settings: AppSettings): SettingsValidationEr
     }
   }
 
+  if (!Number.isInteger(settings.autoCompactThresholdPct) || settings.autoCompactThresholdPct < 50 || settings.autoCompactThresholdPct > 95) {
+    errors.autoCompactThresholdPct = 'Enter a whole number from 50 to 95';
+  }
   if (!Number.isInteger(settings.harness.maxTurns) || settings.harness.maxTurns < 1 || settings.harness.maxTurns > 10_000) {
     errors['harness.maxTurns'] = 'Enter a whole number from 1 to 10000';
   }
@@ -524,6 +544,18 @@ export function diffSettingsPatch(saved: AppSettings, draft: AppSettings): { pat
   const draftWs = draft.defaultWorkspaceId?.trim() || null;
   if (draftWs !== savedWs) {
     patch.defaultWorkspaceId = draftWs;
+    count += 1;
+  }
+  if (draft.autoCompactThresholdPct !== saved.autoCompactThresholdPct) {
+    patch.autoCompactThresholdPct = draft.autoCompactThresholdPct;
+    count += 1;
+  }
+  if (draft.defaultReasoningEffort !== saved.defaultReasoningEffort) {
+    patch.defaultReasoningEffort = draft.defaultReasoningEffort;
+    count += 1;
+  }
+  if (draft.preferredSearchProvider !== saved.preferredSearchProvider) {
+    patch.preferredSearchProvider = draft.preferredSearchProvider;
     count += 1;
   }
 
@@ -587,6 +619,9 @@ export function resetSettingsSection(current: AppSettings, section: ResettableSe
     case 'general':
       next.showFloatingAgent = defaults.showFloatingAgent;
       next.defaultRelaySender = defaults.defaultRelaySender;
+      next.autoCompactThresholdPct = defaults.autoCompactThresholdPct;
+      next.defaultReasoningEffort = defaults.defaultReasoningEffort;
+      next.preferredSearchProvider = defaults.preferredSearchProvider;
       break;
     case 'appearance':
       next.theme = defaults.theme;

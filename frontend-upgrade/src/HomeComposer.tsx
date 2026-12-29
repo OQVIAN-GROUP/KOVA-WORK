@@ -310,7 +310,7 @@ export default function HomeComposer({
   onOpenWorkbench?: (tab: WorkbenchTab) => void;
   onNewSession?: () => void;
   onClearSession?: () => void;
-  onCompactSession?: () => void;
+  onCompactSession?: (focus?: string) => void;
   compacting?: boolean;
   onExportSession?: () => void;
   onPinSession?: () => void;
@@ -936,7 +936,7 @@ export default function HomeComposer({
       return;
     }
     try {
-      if (selected.size > RELAY_MAX_BODY) throw new Error('Choose a text file smaller than 8 KB.');
+      if (selected.size > 256 * 1024) throw new Error('Choose a text file smaller than 256 KB.');
       const text = await selected.text();
       if (text.includes('\0')) throw new Error('Only text files can be added.');
       contents.current.set(selected.name, text);
@@ -985,7 +985,7 @@ export default function HomeComposer({
     } else if (target.id === 'clear') {
       onClearSession?.();
     } else if (target.id === 'compact') {
-      onCompactSession?.();
+      onCompactSession?.(arg || undefined);
     } else if (target.id === 'export') {
       onExportSession?.();
     } else if (target.id === 'pin') {
@@ -1032,7 +1032,7 @@ export default function HomeComposer({
         text = expandSlashPrompt(parsedSlash.cmd, parsedSlash.rest) ?? text;
       } else if (!attachments.length) {
         executeSlashCommand(parsedSlash.cmd, parsedSlash.rest);
-        if (parsedSlash.cmd === '/connect' || !parsedSlash.rest) {
+        if (parsedSlash.cmd === '/connect' || parsedSlash.cmd === '/compact' || !parsedSlash.rest) {
           setDraft('');
           return true;
         }
@@ -1220,7 +1220,7 @@ export default function HomeComposer({
       onAttach={attach}
       onPasteFile={readImageFile}
       getImage={name => imagesRef.current.get(name)}
-      onEditImage={(name, image) => { imagesRef.current.set(name, image); }}
+      onEditImage={(name, image) => { imagesRef.current.set(name, image); setImagesRevision(r => r + 1); }}
       onDetach={name => { contents.current.delete(name); imagesRef.current.delete(name); }}
       images={Object.fromEntries(imagesRef.current)}
       onDictate={!capabilities || capabilities.voiceInput ? dictate : undefined} onStopDictate={() => speech.current?.stop()}

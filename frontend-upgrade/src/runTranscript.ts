@@ -19,6 +19,12 @@ const toolLabels: Record<string, [string, string, WorkIconName]> = {
   list_dir: ['Listing', 'Listed', 'folder'],
   search_text: ['Searching', 'Searched', 'search'],
   glob_files: ['Searching', 'Searched', 'search'],
+  memory_save: ['Saving memory', 'Saved memory', 'sparkle'],
+  memory_note_save: ['Saving note', 'Saved note', 'file-text'],
+  memory_recall: ['Recalling memory', 'Recalled memory', 'search'],
+  session_search: ['Searching sessions', 'Searched sessions', 'search'],
+  create_skill: ['Creating skill', 'Created skill', 'sparkle'],
+  install_skill: ['Installing skill', 'Installed skill', 'plus'],
 };
 
 export type ToolActivitySummaryInput = {

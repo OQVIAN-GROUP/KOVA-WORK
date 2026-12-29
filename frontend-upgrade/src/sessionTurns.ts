@@ -18,6 +18,8 @@ export type SavedTurn = {
   fallbackFrom?: string;
   maxTokensBudget?: number;
   plan?: string;
+  thinking?: string;
+  compactStats?: string;
   toolCalls?: { call_id: string; name: string; ok: boolean; output: string; summary?: string; running?: boolean; change?: { path: string; added: number; removed: number; diff: string }; todos?: { id: string; content: string; status: 'pending' | 'in_progress' | 'completed' }[] }[];
   usage?: {
     inputTokens: number;
@@ -151,6 +153,8 @@ function sanitizeTurn(raw: unknown): SavedTurn | null {
     fallbackFrom: sanitizeFallbackFrom(r.fallbackFrom),
     maxTokensBudget: sanitizeMaxTokensBudget(r.maxTokensBudget),
     plan: typeof r.plan === 'string' ? r.plan.slice(0, 4096) : undefined,
+    thinking: typeof r.thinking === 'string' && r.thinking.length > 0 ? r.thinking.slice(0, 64_000) : undefined,
+    compactStats: typeof r.compactStats === 'string' && r.compactStats.length > 0 ? r.compactStats.slice(0, 80) : undefined,
     toolCalls,
     usage,
     chainStatus: r.chainStatus === 'ok' || r.chainStatus === 'broken' || r.chainStatus === 'error' ? r.chainStatus : undefined,
@@ -225,6 +229,8 @@ export function saveSessionTurns(
       endSeq: sanitizeEndSeq(t.endSeq),
       fallbackFrom: sanitizeFallbackFrom(t.fallbackFrom),
       maxTokensBudget: sanitizeMaxTokensBudget(t.maxTokensBudget),
+      thinking: typeof t.thinking === 'string' && t.thinking.length > 0 ? t.thinking.slice(0, 64_000) : undefined,
+      compactStats: typeof t.compactStats === 'string' && t.compactStats.length > 0 ? t.compactStats.slice(0, 80) : undefined,
       toolCalls: sanitizeToolCalls(t.toolCalls),
       usage: sanitizeUsage(t.usage),
       durationMs: typeof t.durationMs === 'number' && Number.isFinite(t.durationMs) && t.durationMs > 0

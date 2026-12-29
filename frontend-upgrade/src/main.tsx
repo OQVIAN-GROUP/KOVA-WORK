@@ -158,6 +158,7 @@ function App() {
   const [homeHasTurns,setHomeHasTurns] = useState(false);
   const [homeStopSignal,setHomeStopSignal] = useState(0);
   const [homeCompactSignal,setHomeCompactSignal] = useState(0);
+  const [homeCompactFocus,setHomeCompactFocus] = useState<string | undefined>(undefined);
   const [recentRelayTick,setRecentRelayTick] = useState(0);
   const [savedModel,setSavedModel] = useState<LastModelSelection>(() => loadLastModel() ?? UNCONFIGURED_MODEL);
   const [homeModel,setHomeModel] = useState(() => savedModel.label);
@@ -692,7 +693,7 @@ function App() {
     inChat, inSettings, hasThread: Boolean(activeSessionId || homeHasTurns),
     busy: homeRunBusy, focused: focusMode, workbench: workbenchOpen ? activeWorkbench : null,
   });
-  const dockThreadLibrary = layout === 'thread' && !compactShell;
+  const dockThreadLibrary = (layout === 'thread' || layout === 'activity') && !compactShell;
   const showThreadLibrary = inChat && !workbenchOpen &&
     (layout === 'focus' ? focusThreadsOpen : dockThreadLibrary ? !sidebarHidden : threadPeekOpen);
   const activeThread = chatSessions.find(s => s.id === activeSessionId);
@@ -1152,6 +1153,33 @@ function App() {
           kitsEnabled={capabilities.kits}
           onOpenKit={handleRunOpenKit}
           onForkPrompt={prompt => {
+            if (activeEngineSessionId && available) {
+              void invoke<{ id: string; title?: string }>('engine_session_fork', {
+                sessionId: activeEngineSessionId,
+                atSeq: Number.MAX_SAFE_INTEGER,
+                title: `${(activeThread?.title ?? prompt).slice(0, 80)} (fork)`,
+              }).then(forked => {
+                const added = prependChatSession(chatSessions, forked.title ?? prompt);
+                if (added) {
+                  setChatSessions(added.sessions);
+                  setActiveSessionId(added.created.id);
+                  setActiveEngineSessionId(forked.id);
+                  saveChatSessions(sessionScope, added.sessions);
+                  pruneOrphanedSessionTurns(sessionScope, added.sessions.map(s => s.id));
+                }
+                emitToast({ category: 'product_updates', title: 'Forked session' });
+              }).catch(() => {
+                const added = prependChatSession(chatSessions, prompt);
+                if (added) {
+                  setChatSessions(added.sessions);
+                  setActiveSessionId(added.created.id);
+                  saveChatSessions(sessionScope, added.sessions);
+                  pruneOrphanedSessionTurns(sessionScope, added.sessions.map(s => s.id));
+                }
+                setHomeDraft(prompt);
+              });
+              return;
+            }
             const added = prependChatSession(chatSessions, prompt);
             if (added) {
               setChatSessions(added.sessions);
@@ -1214,7 +1242,7 @@ function App() {
             setHomeDraft('');
             setSessionResetTick(t => t + 1);
           }}
-          onCompactSession={() => setHomeCompactSignal(s => s + 1)}
+          onCompactSession={focus => { setHomeCompactFocus(focus); setHomeCompactSignal(s => s + 1); }}
           compacting={homeCompacting}
           onExportSession={() => setHomeExportSignal(s => s + 1)}
           onPinSession={() => { if (activeSessionId) togglePinSession(activeSessionId); }}

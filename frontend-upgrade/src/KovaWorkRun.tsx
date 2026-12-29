@@ -5,7 +5,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, formatConversationMarkdown, formatToolDuration, parseDiffLines, resolveRunTarget, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
+import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, formatConversationMarkdown, formatToolDuration, modelContextWindow, parseDiffLines, resolveRunTarget, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
 import { runPollDelay } from './agentRun';
 import { DEFAULT_TURN_GAP, THREAD_VIRTUAL_OVERSCAN, THREAD_VIRTUALIZE_THRESHOLD, computeVirtualWindow, estimateTurnHeight } from './threadVirtualization';
 import { createStreamBatcher } from './streamBatch';
@@ -123,6 +123,7 @@ type MessageTurn = {
   maxTokensBudget?: number;
   toolCalls?: EngineToolOutcome[];
   plan?: string;
+  compactStats?: string;
   usage?: EngineUsage;
   permissionMode?: PermissionMode;
   steeredMessages?: string[];
@@ -222,6 +223,12 @@ function ActionGlyph({ kind }: { kind: 'copy' | 'check' | 'fork' | 'revert' | 'e
   );
 }
 
+function formatCompactTokens(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0';
+  if (n >= 1000) return `${Math.round(n / 1000)}k`;
+  return String(Math.round(n));
+}
+
 function MessageActions({
   targetKey,
   copiedKey,
@@ -229,6 +236,7 @@ function MessageActions({
   onFork,
   onRevert,
   onEdit,
+  editDisabled,
   onRegen,
   meta,
 }: {
@@ -238,6 +246,7 @@ function MessageActions({
   onFork: () => void;
   onRevert: () => void;
   onEdit?: () => void;
+  editDisabled?: boolean;
   onRegen?: () => void;
   meta?: React.ReactNode;
 }) {
@@ -248,7 +257,7 @@ function MessageActions({
         <ActionGlyph kind={copied ? 'check' : 'copy'} />
       </button>
       {onEdit && (
-        <button type="button" className="kova-msg-act" aria-label="Edit prompt" title="Edit and resend" onClick={onEdit}>
+        <button type="button" className="kova-msg-act" aria-label="Edit prompt" title={editDisabled ? 'Wait for the current response to finish' : 'Edit and resend'} disabled={editDisabled} onClick={onEdit}>
           <ActionGlyph kind="edit" />
         </button>
       )}
@@ -312,6 +321,7 @@ function KovaWorkRun({
   onCompactingChange,
   stopSignal,
   compactSignal,
+  compactFocus,
   onKitsExtracted,
   onOpenKit,
   kitsEnabled = true,
@@ -345,6 +355,7 @@ function KovaWorkRun({
   onCompactingChange?: (busy: boolean) => void;
   stopSignal?: number;
   compactSignal?: number;
+  compactFocus?: string;
   onKitsExtracted?: (kits: KitItem[]) => void;
   onOpenKit?: (kit: KitItem) => void;
   kitsEnabled?: boolean;
@@ -469,7 +480,20 @@ function KovaWorkRun({
   const prevStopRef = useRef(stopSignal ?? 0);
   const prevCompactRef = useRef(compactSignal ?? 0);
   const [compacting, setCompacting] = useState(false);
+  const [liveBackendCompacting, setLiveBackendCompacting] = useState(false);
+  const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const compactingRef = useRef(false);
+  const lastAutoCompactKeyRef = useRef<string | null>(null);
+  const autoCompactedSeenRef = useRef(new Set<string>());
+
+  useEffect(() => {
+    if (!lightboxSrc) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxSrc(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxSrc]);
   const [openToolCalls, setOpenToolCalls] = useState<Record<string, boolean>>({});
   const emittedKitTurnsRef = useRef(new Set<string>());
   const notifiedTurnsRef = useRef(new Set<string>());
@@ -727,6 +751,11 @@ function KovaWorkRun({
       compactingRef.current = true;
       setCompacting(true);
       onCompactingChange?.(true);
+      if (runScrollRef.current) {
+        window.requestAnimationFrame(() => {
+          if (runScrollRef.current) runScrollRef.current.scrollTop = runScrollRef.current.scrollHeight;
+        });
+      }
       emitToast({
         category: 'product_updates',
         title: 'Compacting conversation…',
@@ -740,15 +769,20 @@ function KovaWorkRun({
         onCompactingChange?.(false);
       };
       if (available && sessionIdRef.current) {
-        void invoke<{ compacted: boolean; summarizedEvents?: number; summary?: string; estimatedTokens?: number }>('engine_session_compact', {
+        void invoke<{ compacted: boolean; summarizedEvents?: number; summary?: string; beforeTokens?: number; estimatedTokens?: number }>('engine_session_compact', {
           sessionId: sessionIdRef.current,
           keepRecent: 4,
+          focus: compactFocus?.trim() || undefined,
         })
           .then(res => {
             if (res?.compacted) {
               const est = typeof res.estimatedTokens === 'number' && Number.isFinite(res.estimatedTokens) && res.estimatedTokens > 0
                 ? Math.round(res.estimatedTokens)
                 : 500;
+              const before = typeof res.beforeTokens === 'number' && Number.isFinite(res.beforeTokens) && res.beforeTokens > 0
+                ? Math.round(res.beforeTokens)
+                : 0;
+              const compactStats = before > 0 ? `${formatCompactTokens(before)} → ${formatCompactTokens(est)}` : undefined;
               const compactTurn: MessageTurn = {
                 id: `compact-${Date.now()}`,
                 mode: 'engine',
@@ -758,6 +792,7 @@ function KovaWorkRun({
                   : `**Context compacted** (summarized ${res.summarizedEvents ?? 0} event(s)).`,
                 error: '',
                 bin: 'compact',
+                compactStats,
                 status: 'done',
                 usage: {
                   inputTokens: est,
@@ -804,6 +839,70 @@ function KovaWorkRun({
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [compactSignal]);
+
+  // Auto-compact on model switch or when context reaches >=85% of the active model window.
+  useEffect(() => {
+    if (!available || !sessionIdRef.current || running || compacting || compactingRef.current) return;
+    if (turns.length === 0) return;
+    const latestWithUsage = [...turns].reverse().find(t => t.usage && ((t.usage.contextTokens ?? t.usage.totalTokens) > 0));
+    if (!latestWithUsage?.usage) return;
+    const used = latestWithUsage.usage.contextTokens ?? latestWithUsage.usage.totalTokens;
+    const windowSize = modelContextWindow(engineModel, engineProviderId);
+    if (!windowSize || used < windowSize * 0.85) return;
+    const key = `${sessionIdRef.current}:${engineProviderId ?? ''}:${engineModel ?? ''}:${latestWithUsage.id}`;
+    if (lastAutoCompactKeyRef.current === key) return;
+    lastAutoCompactKeyRef.current = key;
+    compactingRef.current = true;
+    setCompacting(true);
+    onCompactingChange?.(true);
+    if (runScrollRef.current) {
+      window.requestAnimationFrame(() => {
+        if (runScrollRef.current) runScrollRef.current.scrollTop = runScrollRef.current.scrollHeight;
+      });
+    }
+    void invoke<{ compacted: boolean; summarizedEvents?: number; summary?: string; beforeTokens?: number; estimatedTokens?: number }>('engine_session_compact', {
+      sessionId: sessionIdRef.current,
+      keepRecent: 4,
+      focus: compactFocus?.trim() || undefined,
+    })
+      .then(res => {
+        if (!res?.compacted) return;
+        const est = typeof res.estimatedTokens === 'number' && Number.isFinite(res.estimatedTokens) && res.estimatedTokens > 0
+          ? Math.round(res.estimatedTokens)
+          : 500;
+        const before = typeof res.beforeTokens === 'number' && Number.isFinite(res.beforeTokens) && res.beforeTokens > 0
+          ? Math.round(res.beforeTokens)
+          : used;
+        const compactStats = before > 0 ? `${formatCompactTokens(before)} → ${formatCompactTokens(est)}` : undefined;
+        const compactTurn: MessageTurn = {
+          id: `compact-${Date.now()}`,
+          mode: 'engine',
+          prompt: '',
+          output: res.summary
+            ? `**Context compacted** (summarized ${res.summarizedEvents ?? 0} event(s))\n\n${res.summary}`
+            : `**Context compacted** (summarized ${res.summarizedEvents ?? 0} event(s)).`,
+          error: '',
+          bin: 'compact',
+          compactStats,
+          status: 'done',
+          usage: {
+            inputTokens: est,
+            outputTokens: 0,
+            totalTokens: est,
+            contextTokens: est,
+          },
+        };
+        setTurns(prev => [...(prev.length > 4 ? compactTurns(prev, 4) : prev), compactTurn]);
+        onUsageChange?.(est, windowSize);
+      })
+      .catch(() => {})
+      .finally(() => {
+        compactingRef.current = false;
+        setCompacting(false);
+        onCompactingChange?.(false);
+      });
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [engineModel, engineProviderId, turns, running, compacting]);
 
   useEffect(() => {
     if (!available) return;
@@ -885,7 +984,8 @@ function KovaWorkRun({
     }
   }
 
-  function startPromptWithRepo(prompt: string, targetRepo: string) {
+  function startPromptWithRepo(prompt: string, targetRepo: string, imagesOverride?: Array<{ mediaType: string; dataBase64: string }>) {
+    const turnImages = imagesOverride ?? pendingImages;
     const seq = ++startSeqRef.current;
     const prevRun = activeRunRef.current;
     const prevTurnId = prevRun?.turnId ?? startingTurnIdRef.current;
@@ -915,7 +1015,7 @@ function KovaWorkRun({
       }
       startingTurnIdRef.current = id;
       setStartingTurnId(id);
-      setTurns(prev => [...markPrevSuperseded(prev), { id, mode, prompt, output: '', error: '', bin: `${engineProviderId} · ${model}`, status: 'running', toolCalls: [], startedAt: Date.now(), images: pendingImages }]);
+      setTurns(prev => [...markPrevSuperseded(prev), { id, mode, prompt, output: '', error: '', bin: `${engineProviderId} · ${model}`, status: 'running', toolCalls: [], startedAt: Date.now(), images: turnImages }]);
       const caps = loadCapabilities();
       invoke<EngineHandle>('engine_run_start', {
         workspaceId: workspaceId || 'company',
@@ -927,7 +1027,7 @@ function KovaWorkRun({
         sessionId: sessionIdRef.current,
         secretName: selectedEngineProvider?.secretName ?? null,
         permissionMode,
-        images: pendingImages?.length ? pendingImages : null,
+        images: turnImages?.length ? turnImages : null,
         systemPrompt: composeSystemPrompt(loadSystemPromptConfig()),
         toolAccess: caps.toolAccess,
         capabilities: {
@@ -1137,6 +1237,32 @@ function KovaWorkRun({
 
     const applyEngineSnapshot = (res: EnginePoll) => {
       if (!isCurrent()) return;
+      const pollExtra = res as EnginePoll & { compacting?: boolean; autoCompacted?: boolean };
+      if (typeof pollExtra.compacting === 'boolean') {
+        setLiveBackendCompacting(prev => {
+          if (!prev && pollExtra.compacting && runScrollRef.current) {
+            window.requestAnimationFrame(() => {
+              if (runScrollRef.current) runScrollRef.current.scrollTop = runScrollRef.current.scrollHeight;
+            });
+          }
+          return Boolean(pollExtra.compacting);
+        });
+      }
+      if (pollExtra.autoCompacted && !autoCompactedSeenRef.current.has(runId)) {
+        autoCompactedSeenRef.current.add(runId);
+        const est = res.usage?.contextTokens ?? res.usage?.totalTokens ?? 0;
+        const compactTurn: MessageTurn = {
+          id: `compact-auto-${Date.now()}`,
+          mode: 'engine',
+          prompt: '',
+          output: '**Context compacted** automatically to fit the active model window.',
+          error: '',
+          bin: 'compact',
+          status: 'done',
+          ...(est > 0 ? { usage: { inputTokens: est, outputTokens: 0, totalTokens: est, contextTokens: est } } : {}),
+        };
+        setTurns(prev => [...prev, compactTurn]);
+      }
       const snapshot = engineSnapshotKey(res);
       if (snapshot !== lastSnapshot) {
         lastSnapshot = snapshot;
@@ -1404,7 +1530,7 @@ function KovaWorkRun({
     sendInteractivePrompt('Execute the approved plan above step by step and verify the result.');
   }
 
-  function sendInteractivePrompt(prompt: string) {
+  function sendInteractivePrompt(prompt: string, imagesOverride?: Array<{ mediaType: string; dataBase64: string }>) {
     const clean = prompt.trim();
     if (!clean || !available) return;
     const launch = resolveSessionLaunch(repoCwd);
@@ -1413,7 +1539,7 @@ function KovaWorkRun({
       setTrustPrompt(clean);
       return;
     }
-    startPromptWithRepo(clean, launch.targetRepo);
+    startPromptWithRepo(clean, launch.targetRepo, imagesOverride);
   }
 
   async function rerunFromIndex(index: number, nextPrompt: string) {
@@ -1443,7 +1569,7 @@ function KovaWorkRun({
     setEditingIdx(null);
     setEditDraft('');
     setTurns(prev => prev.slice(0, index));
-    sendInteractivePrompt(clean);
+    sendInteractivePrompt(clean, target.images);
   }
 
   function openCanvasFromSnippet(title: string, language: string, content: string) {
@@ -1881,6 +2007,7 @@ function KovaWorkRun({
                         }}
                       />
                       <div className="kova-inline-edit-actions">
+                        <span className="kova-inline-edit-hint">Ctrl+Enter to send</span>
                         <button type="button" className="kova-ui-btn" onClick={() => setEditingIdx(null)}>
                           Cancel
                         </button>
@@ -1898,14 +2025,24 @@ function KovaWorkRun({
                     <>
                       <div className="kova-msg-bubble">
                         {turn.images && turn.images.length > 0 ? (
-                          turn.images.map((img, i) => (
-                            <img
-                              key={`img-${i}`}
-                              className="kova-msg-thumb"
-                              src={`data:${img.mediaType};base64,${img.dataBase64}`}
-                              alt={`image ${i + 1}`}
-                            />
-                          ))
+                          turn.images.map((img, i) => {
+                            const src = `data:${img.mediaType};base64,${img.dataBase64}`;
+                            return (
+                              <button
+                                key={`img-${i}`}
+                                type="button"
+                                className="kova-msg-thumb-btn"
+                                aria-label={`View image ${i + 1}`}
+                                onClick={() => setLightboxSrc(src)}
+                              >
+                                <img
+                                  className="kova-msg-thumb"
+                                  src={src}
+                                  alt={`image ${i + 1}`}
+                                />
+                              </button>
+                            );
+                          })
                         ) : null}
                         <p className="kova-msg-text">{stripContextHints(turn.prompt)}</p>
                       </div>
@@ -1914,6 +2051,7 @@ function KovaWorkRun({
                         copiedKey={copiedKey}
                         onCopy={() => copyText(`${turn.id}-u`, stripContextHints(turn.prompt))}
                         onEdit={() => { setEditingIdx(idx); setEditDraft(stripContextHints(turn.prompt)); }}
+                        editDisabled={running}
                         onFork={() => onForkPrompt(stripContextHints(turn.prompt))}
                         onRevert={() => revertTo(idx)}
                       />
@@ -1955,7 +2093,9 @@ function KovaWorkRun({
                 {turn.bin === 'compact' ? (
                   <div className="kova-compact-block" role="status">
                     <div className="kova-compact-divider">
-                      <span className="kova-compact-pill">Conversation compacted</span>
+                      <span className="kova-compact-pill">
+                        {turn.compactStats ? `Conversation compacted · ${turn.compactStats}` : 'Conversation compacted'}
+                      </span>
                     </div>
                     {parsed.body && (
                       <details className="kova-compact-summary">
@@ -1972,6 +2112,18 @@ function KovaWorkRun({
                         <img src={kovaLogo} alt="" width={20} height={20} />
                       </span>
                       <div className="kova-ai-body">
+                        {turn.toolCalls?.some(tc => tc.ok && !tc.running && (tc.name === 'memory_save' || tc.name === 'memory_note_save')) && (
+                          <div className="kova-memory-pill" role="status">
+                            <Icon name="sparkle" size={12} />
+                            <span>Updated memory</span>
+                          </div>
+                        )}
+                        {(turn.thinking || parsed.thinking) && (
+                          <details className="kova-thought-drawer" open={turn.status === 'running'}>
+                            <summary>{turn.status === 'running' ? 'Thinking…' : 'Thought'}</summary>
+                            <div className="kova-thought-body">{turn.thinking || parsed.thinking}</div>
+                          </details>
+                        )}
                         {todoList && todoList.length > 0 && idx === turns.length - 1 && (
                           <div className="kova-todo-card">
                             <button
@@ -2124,7 +2276,7 @@ function KovaWorkRun({
                               const current = turn.toolCalls?.find(tc => tc.running);
                               const query = current?.name === 'run_command' ? searchActivity(current.summary) : null;
                               if (query) return `Searching ${query}`;
-                              return describeLiveActivity(turn.toolCalls);
+                              return describeLiveActivity(turn.toolCalls, turn.thinking);
                             })()}
                             label={turn.toolCalls && turn.toolCalls.length > 0
                               ? turn.toolCalls[turn.toolCalls.length - 1].name
@@ -2234,7 +2386,6 @@ function KovaWorkRun({
                                     <button type="button" className="kova-run-link" title={`Review ${change.path}`}
                                       onClick={() => onOpenChanges(change.path)}>Review file</button>
                                   )}
-                                  {change.diff && <pre tabIndex={0}>{change.diff}</pre>}
                                 </details>
                               ))}
                             </details>
@@ -2353,7 +2504,7 @@ function KovaWorkRun({
           )}
         </div>
       )}
-      {compacting && (
+      {(compacting || liveBackendCompacting) && (
         <div className="kova-compact-block kova-compact-live" role="status" aria-live="polite">
           <div className="kova-compact-divider">
             <span className="kova-compact-pill kova-compact-pill--active">
@@ -2361,6 +2512,30 @@ function KovaWorkRun({
               Compacting conversation…
             </span>
           </div>
+        </div>
+      )}
+      {lightboxSrc && (
+        <div
+          className="kova-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Image preview"
+          onClick={() => setLightboxSrc(null)}
+        >
+          <button
+            type="button"
+            className="kova-lightbox-close"
+            aria-label="Close preview"
+            onClick={() => setLightboxSrc(null)}
+          >
+            ×
+          </button>
+          <img
+            src={lightboxSrc}
+            alt="Full size preview"
+            className="kova-lightbox-img"
+            onClick={e => e.stopPropagation()}
+          />
         </div>
       )}
       {queuedPrompts.length > 0 && (

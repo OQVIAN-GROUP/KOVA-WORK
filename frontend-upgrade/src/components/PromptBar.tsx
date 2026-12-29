@@ -482,12 +482,15 @@ const PromptBar: React.FC<PromptBarProps> = ({
 
   const modelGroups = useMemo(() => {
     if (open !== 'model') return [];
-    const groups = groupPickerModels(models, modelMode, modelSearch);
-    if (modelSearch.trim()) return groups;
+    const query = modelSearch.trim();
+    const groups = query
+      ? groupPickerModels(models, 'all' as ModelAuthMode, modelSearch)
+      : groupPickerModels(models, modelMode, modelSearch);
+    if (query) return groups;
     const recent = recentModelKeys
       .map(key => models.find(row => row.key === key && modelAuthMode(row.key, row.group, row.execution) === modelMode))
       .filter((row): row is PromptBarModel => Boolean(row));
-    if (recent.length) groups.push({ id: 'recent', label: 'Recent', brand: '', models: recent });
+    if (recent.length) groups.unshift({ id: 'recent', label: 'Recent', brand: '', models: recent });
     return groups;
   }, [open, modelSearch, modelMode, recentModelKeys, models]);
   const modelGroup = modelGroups.find(group => group.id === modelProviderId)
@@ -1466,6 +1469,18 @@ const PromptBar: React.FC<PromptBarProps> = ({
                 setAttachments([]);
               }
             }}>Steer</button>
+          )}
+          {busy && (
+            <button
+              type="button"
+              className="composer-run-btn"
+              aria-label="Stop"
+              title="Stop current run"
+              onMouseDown={e => e.preventDefault()}
+              onClick={() => latest.current.onStop?.()}
+            >
+              Stop
+            </button>
           )}
           <button
             type="button"

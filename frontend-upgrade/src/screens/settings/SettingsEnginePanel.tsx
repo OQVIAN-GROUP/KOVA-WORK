@@ -46,6 +46,9 @@ type MemoryEntry = {
   updatedAtMs: number;
 };
 
+type MemoryIdentityFileName = 'MEMORY.md' | 'USER.md' | 'SOUL.md' | 'TOOLS.md';
+const MEMORY_IDENTITY_FILES: MemoryIdentityFileName[] = ['MEMORY.md', 'USER.md', 'SOUL.md', 'TOOLS.md'];
+
 function errorText(reason: unknown): string {
   if (reason instanceof Error && reason.message.trim()) return reason.message.trim();
   const s = String(reason ?? '').trim();
@@ -72,6 +75,17 @@ export function EngineSessionsMemoryPanel({ activeWorkspaceId }: { activeWorkspa
   const [memContent, setMemContent] = useState('');
   const [memTag, setMemTag] = useState('general');
   const [notice, setNotice] = useState('');
+
+  const [identityFiles, setIdentityFiles] = useState<Record<MemoryIdentityFileName, string>>({
+    'MEMORY.md': '',
+    'USER.md': '',
+    'SOUL.md': '',
+    'TOOLS.md': '',
+  });
+  const [activeIdentityFile, setActiveIdentityFile] = useState<MemoryIdentityFileName>('MEMORY.md');
+  const [identityLoading, setIdentityLoading] = useState(available);
+  const [identitySaving, setIdentitySaving] = useState(false);
+  const [identityError, setIdentityError] = useState('');
 
   const loadSessions = useCallback(async () => {
     if (!available) return;
@@ -105,15 +119,55 @@ export function EngineSessionsMemoryPanel({ activeWorkspaceId }: { activeWorkspa
     }
   }, [available, workspaceId]);
 
+  const loadIdentityFiles = useCallback(async () => {
+    if (!available) return;
+    setIdentityLoading(true);
+    setIdentityError('');
+    try {
+      const res = await invoke<Record<string, string>>('kova_memory_files_read', { workspaceId });
+      const next: Record<MemoryIdentityFileName, string> = {
+        'MEMORY.md': typeof res?.['MEMORY.md'] === 'string' ? res['MEMORY.md'] : '',
+        'USER.md': typeof res?.['USER.md'] === 'string' ? res['USER.md'] : '',
+        'SOUL.md': typeof res?.['SOUL.md'] === 'string' ? res['SOUL.md'] : '',
+        'TOOLS.md': typeof res?.['TOOLS.md'] === 'string' ? res['TOOLS.md'] : '',
+      };
+      setIdentityFiles(next);
+    } catch (reason) {
+      setIdentityError(errorText(reason));
+    } finally {
+      setIdentityLoading(false);
+    }
+  }, [available, workspaceId]);
+
   useEffect(() => {
     if (!available) {
       setSessionsLoading(false);
       setMemoriesLoading(false);
+      setIdentityLoading(false);
       return;
     }
     void loadSessions();
     void loadMemories('');
-  }, [available, loadSessions, loadMemories]);
+    void loadIdentityFiles();
+  }, [available, loadSessions, loadMemories, loadIdentityFiles]);
+
+  async function saveIdentityFile() {
+    if (!available || identitySaving) return;
+    setIdentitySaving(true);
+    setIdentityError('');
+    try {
+      await invoke('kova_memory_file_write', {
+        workspaceId,
+        name: activeIdentityFile,
+        content: identityFiles[activeIdentityFile],
+      });
+      setNotice(`Saved ${activeIdentityFile}`);
+    } catch (reason) {
+      setIdentityError(errorText(reason));
+    } finally {
+      setIdentitySaving(false);
+    }
+  }
 
   async function verifySession(sessionId: string) {
     setSessionsError('');
@@ -393,6 +447,66 @@ export function EngineSessionsMemoryPanel({ activeWorkspaceId }: { activeWorkspa
             ))}
           </ul>
         )}
+      </section>
+
+      <section className="sp-sheet" aria-labelledby="sp-heading-memory-identity">
+        <div className="sp-sheet-head">
+          <div>
+            <h2 id="sp-heading-memory-identity">Memory &amp; Identity Files</h2>
+            <p>Edit persistent <span className="sp-mono">MEMORY.md</span>, <span className="sp-mono">USER.md</span>, <span className="sp-mono">SOUL.md</span>, and <span className="sp-mono">TOOLS.md</span> for <span className="sp-mono">{workspaceId}</span></p>
+          </div>
+          <div className="sp-control-inline">
+            <button type="button" className="sp-btn" disabled={identityLoading || identitySaving} onClick={() => void loadIdentityFiles()}>
+              Refresh
+            </button>
+            <button type="button" className="sp-btn sp-btn--primary" disabled={identityLoading || identitySaving} onClick={() => void saveIdentityFile()}>
+              {identitySaving ? 'Saving…' : `Save ${activeIdentityFile}`}
+            </button>
+          </div>
+        </div>
+
+        {identityError && (
+          <div className="sp-inline-pad">
+            <div className="sp-banner sp-banner--error" role="alert" style={{ marginTop: 0 }}>
+              <span>{identityError}</span>
+            </div>
+          </div>
+        )}
+
+        <div className="sp-inline-pad" style={{ display: 'grid', gap: 10 }}>
+          <div className="sp-segmented" role="tablist" aria-label="Memory and identity files">
+            {MEMORY_IDENTITY_FILES.map((fileName) => (
+              <button
+                key={fileName}
+                type="button"
+                role="tab"
+                className="sp-seg-btn"
+                aria-selected={activeIdentityFile === fileName}
+                aria-pressed={activeIdentityFile === fileName}
+                onClick={() => setActiveIdentityFile(fileName)}
+              >
+                {fileName}
+              </button>
+            ))}
+          </div>
+          {identityLoading ? (
+            <LoadingSkeleton label={`Loading ${activeIdentityFile}`} count={2} variant="row" />
+          ) : (
+            <textarea
+              aria-label={`Contents of ${activeIdentityFile}`}
+              className="sp-input sp-mono"
+              rows={8}
+              spellCheck={false}
+              value={identityFiles[activeIdentityFile]}
+              placeholder={`Write ${activeIdentityFile} instructions here…`}
+              onChange={(e) => {
+                const val = e.target.value;
+                setIdentityFiles((prev) => ({ ...prev, [activeIdentityFile]: val }));
+              }}
+              style={{ width: '100%', resize: 'vertical', lineHeight: 1.5 }}
+            />
+          )}
+        </div>
       </section>
     </>
   );
