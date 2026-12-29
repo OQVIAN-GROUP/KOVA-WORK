@@ -45,6 +45,7 @@ const MAX_TOOLS: usize = 200;
 const MAX_TOOL_NAME_CHARS: usize = 96;
 const MAX_TOOL_DESC_CHARS: usize = 500;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+const TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
 const RAW_SECRET_MARKERS: &[&str] = &[
     "ghp_",
@@ -252,14 +253,24 @@ fn validate_text(raw: &str, label: &str, max_chars: usize) -> Result<String, Str
 }
 
 pub fn validate_mcp_command(raw: &str) -> Result<String, String> {
-    let cmd = validate_text(raw, "a command binary name", MAX_COMMAND_CHARS)?;
-    let mut bytes = cmd.bytes();
-    let first = bytes.next().unwrap_or(0);
-    if !first.is_ascii_alphanumeric()
-        || !bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+    let cmd = validate_text(raw, "a command binary name or path", MAX_COMMAND_CHARS)?;
+    if cmd.contains("..") {
+        return Err("Command path must not contain '..' traversal".into());
+    }
+    let first = cmd.bytes().next().unwrap_or(0);
+    let valid_first = first.is_ascii_alphanumeric()
+        || first == b'/'
+        || first == b'.'
+        || (cfg!(windows) && first == b'\\');
+    if !valid_first
+        || !cmd.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || matches!(b, b'.' | b'_' | b'+' | b'-' | b'/')
+                || (cfg!(windows) && matches!(b, b'\\' | b':'))
+        })
     {
         return Err(
-            "Command must be a binary name only (no paths, whitespace, or shell characters)".into(),
+            "Command must be a binary name or safe path (no whitespace, '..', or shell characters)".into(),
         );
     }
     Ok(cmd)
@@ -1247,7 +1258,7 @@ fn call_mcp_once(
                 "method": "tools/call",
                 "params": { "name": tname, "arguments": arguments }
             });
-            let deadline = Instant::now() + PROBE_TIMEOUT;
+            let deadline = Instant::now() + TOOL_CALL_TIMEOUT;
             if writeln!(sess.stdin, "{call_req}").is_err() || sess.stdin.flush().is_err() {
                 evict_warm_session(sess);
                 return Err(format!("MCP server '{sid}' timed out calling '{tname}'"));
@@ -1664,10 +1675,11 @@ mod tests {
     }
 
     #[test]
-    fn command_validation_blocks_paths_and_shell_chars() {
+    fn command_validation_blocks_traversal_and_shell_chars() {
         assert_eq!(validate_mcp_command("npx").unwrap(), "npx");
         assert_eq!(validate_mcp_command("ox-ctx").unwrap(), "ox-ctx");
-        for bad in ["../bin/sh", "/usr/bin/node", "node;id", "npx && whoami", "cmd|cat", ""] {
+        assert_eq!(validate_mcp_command("/usr/bin/node").unwrap(), "/usr/bin/node");
+        for bad in ["../bin/sh", "node;id", "npx && whoami", "cmd|cat", ""] {
             assert!(validate_mcp_command(bad).is_err(), "should reject {bad:?}");
         }
     }

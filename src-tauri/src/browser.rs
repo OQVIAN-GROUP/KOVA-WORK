@@ -27,6 +27,16 @@ fn set_last_url(url: &str) {
     }
 }
 
+fn clear_last_url() {
+    if let Ok(mut g) = last_url_slot().lock() {
+        *g = None;
+    }
+}
+
+fn is_allowed_navigation_url(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") || url.as_str() == "about:blank"
+}
+
 fn get_last_url() -> Option<String> {
     last_url_slot().lock().ok().and_then(|g| g.clone())
 }
@@ -113,6 +123,7 @@ fn embed_open_sync(
         .ok_or_else(|| "Main window not available".to_string())?;
     let builder = WebviewBuilder::new(BROWSER_LABEL, WebviewUrl::External(parsed.clone()))
         .focused(false)
+        .on_navigation(is_allowed_navigation_url)
         .on_page_load(|_webview, payload| {
             let loaded = payload.url().to_string();
             if parse_safe_http_url(&loaded).is_ok() {
@@ -149,6 +160,7 @@ pub fn browser_embed_sync(
 
 #[tauri::command]
 pub fn browser_embed_close(app: AppHandle) -> Result<(), String> {
+    clear_last_url();
     if let Some(existing) = app.get_webview(BROWSER_LABEL) {
         let _ = existing.hide();
     }

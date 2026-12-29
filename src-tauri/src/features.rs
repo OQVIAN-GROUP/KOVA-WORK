@@ -6,10 +6,14 @@ use serde::Serialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
 
-const MAX_DIFF_BYTES: usize = 512 * 1024;
+const MAX_DIFF_BYTES: usize = 2 * 1024 * 1024;
 const MAX_JSON_BYTES: u64 = 2 * 1024 * 1024;
-const MAX_REPLAY_EVENTS: usize = 200;
+const MAX_REPLAY_EVENTS: usize = 1000;
+
+static ROUTINES_LOCK: Mutex<()> = Mutex::new(());
+static REPLAY_LOCK: Mutex<()> = Mutex::new(());
 
 fn read_json_file(path: &Path, fallback: Value) -> Result<Value, String> {
     read_json_capped(path, MAX_JSON_BYTES, fallback)
@@ -33,11 +37,12 @@ pub async fn git_diff_summary(cwd: Option<String>) -> Result<GitDiffSummary, Str
 
 fn git_diff_summary_blocking(cwd: Option<String>) -> Result<GitDiffSummary, String> {
     let dir = if let Some(ref raw) = cwd {
-        let p = PathBuf::from(raw.trim());
+        let trimmed = raw.trim();
+        let p = PathBuf::from(trimmed);
         if p.is_dir() {
             p
         } else {
-            std::env::current_dir().map_err(|e| format!("cwd error: {e}"))?
+            return Err(format!("invalid cwd directory: {trimmed}"));
         }
     } else {
         std::env::current_dir().map_err(|e| format!("cwd error: {e}"))?
@@ -73,6 +78,11 @@ fn git_diff_summary_blocking(cwd: Option<String>) -> Result<GitDiffSummary, Stri
     let mut raw_diff = if diff_out.status.success() {
         String::from_utf8_lossy(&diff_out.stdout).to_string()
     } else {
+        let cached = no_window(Command::new("git"))
+            .args(["diff", "--cached", "--no-color", "--"])
+            .current_dir(&dir)
+            .output()
+            .map_err(|e| format!("git diff --cached failed: {e}"))?;
         let fallback = no_window(Command::new("git"))
             .args(["diff", "--no-color", "--"])
             .current_dir(&dir)
@@ -87,38 +97,64 @@ fn git_diff_summary_blocking(cwd: Option<String>) -> Result<GitDiffSummary, Stri
                 truncated: false,
             });
         }
-        String::from_utf8_lossy(&fallback.stdout).to_string()
+        let mut combined = if cached.status.success() {
+            String::from_utf8_lossy(&cached.stdout).to_string()
+        } else {
+            String::new()
+        };
+        let unstaged = String::from_utf8_lossy(&fallback.stdout);
+        if !combined.is_empty() && !unstaged.is_empty() && !combined.ends_with('\n') {
+            combined.push('\n');
+        }
+        combined.push_str(&unstaged);
+        combined
     };
 
-    let untracked_out = no_window(Command::new("git"))
-        .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
-        .current_dir(&dir)
-        .output()
-        .map_err(|e| format!("git status failed: {e}"))?;
-    if untracked_out.status.success() {
-        for record in untracked_out.stdout.split(|byte| *byte == 0) {
-            if record.len() < 4 || &record[..2] != b"??" {
-                continue;
-            }
-            let relative = String::from_utf8_lossy(&record[3..]).replace('\\', "/");
-            if relative.is_empty() {
-                continue;
-            }
-            if let Some(pseudo) = untracked_file_diff(&dir, &relative) {
-                if !raw_diff.is_empty() && !raw_diff.ends_with('\n') {
-                    raw_diff.push('\n');
+    let mut truncated = raw_diff.len() > MAX_DIFF_BYTES;
+    if !truncated {
+        let untracked_out = no_window(Command::new("git"))
+            .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+            .current_dir(&dir)
+            .output()
+            .map_err(|e| format!("git status failed: {e}"))?;
+        if untracked_out.status.success() {
+            for record in untracked_out.stdout.split(|byte| *byte == 0) {
+                if raw_diff.len() >= MAX_DIFF_BYTES {
+                    truncated = true;
+                    break;
                 }
-                raw_diff.push_str(&pseudo);
-                raw_diff.push('\n');
+                if record.len() < 4 || &record[..2] != b"??" {
+                    continue;
+                }
+                let relative = String::from_utf8_lossy(&record[3..]).replace('\\', "/");
+                if relative.is_empty() {
+                    continue;
+                }
+                match untracked_file_diff(&dir, &relative) {
+                    UntrackedDiff::Content(pseudo) => {
+                        if !raw_diff.is_empty() && !raw_diff.ends_with('\n') {
+                            raw_diff.push('\n');
+                        }
+                        raw_diff.push_str(&pseudo);
+                        raw_diff.push('\n');
+                    }
+                    UntrackedDiff::TooLarge => {
+                        truncated = true;
+                    }
+                    UntrackedDiff::Skipped => {}
+                }
             }
         }
     }
 
-    let truncated = raw_diff.len() > MAX_DIFF_BYTES;
-    let diff = if truncated {
-        raw_diff.chars().take(MAX_DIFF_BYTES).collect()
+    if raw_diff.len() > MAX_DIFF_BYTES {
+        truncated = true;
+    }
+    let diff = if truncated && raw_diff.len() > MAX_DIFF_BYTES {
+        let end = raw_diff.floor_char_boundary(MAX_DIFF_BYTES);
+        raw_diff[..end].to_string()
     } else {
-        raw_diff.to_string()
+        raw_diff
     };
 
     Ok(GitDiffSummary {
@@ -130,24 +166,38 @@ fn git_diff_summary_blocking(cwd: Option<String>) -> Result<GitDiffSummary, Stri
     })
 }
 
-fn untracked_file_diff(dir: &Path, relative: &str) -> Option<String> {
+enum UntrackedDiff {
+    Content(String),
+    TooLarge,
+    Skipped,
+}
+
+fn untracked_file_diff(dir: &Path, relative: &str) -> UntrackedDiff {
     let path = dir.join(relative);
-    let metadata = std::fs::symlink_metadata(&path).ok()?;
+    let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+        return UntrackedDiff::Skipped;
+    };
     if !metadata.is_file() || metadata.file_type().is_symlink() {
-        return None;
+        return UntrackedDiff::Skipped;
     }
 
-    let file = std::fs::File::open(&path).ok()?;
+    let Ok(file) = std::fs::File::open(&path) else {
+        return UntrackedDiff::Skipped;
+    };
     let mut bytes = Vec::new();
     use std::io::Read;
-    file.take((MAX_DIFF_BYTES as u64) + 1)
+    if file
+        .take((MAX_DIFF_BYTES as u64) + 1)
         .read_to_end(&mut bytes)
-        .ok()?;
+        .is_err()
+    {
+        return UntrackedDiff::Skipped;
+    }
     if bytes.len() > MAX_DIFF_BYTES {
-        return None;
+        return UntrackedDiff::TooLarge;
     }
     if bytes.contains(&0) {
-        return None;
+        return UntrackedDiff::Skipped;
     }
     let text = String::from_utf8_lossy(&bytes).replace("\r\n", "\n");
     let lines: Vec<&str> = text.split('\n').collect();
@@ -175,12 +225,13 @@ fn untracked_file_diff(dir: &Path, relative: &str) -> Option<String> {
             diff.push('\n');
         }
     }
-    Some(diff)
+    UntrackedDiff::Content(diff)
 }
 
 /// Reads scheduled routines from `<hive>/routines.json`.
 #[tauri::command]
 pub fn routines_read() -> Result<Value, String> {
+    let _g = ROUTINES_LOCK.lock().map_err(|_| "routines lock poisoned")?;
     let path = hive_root()?.join("routines.json");
     let val = read_json_file(&path, serde_json::json!({ "routines": [] }))?;
     require_json_object(&val, &path)?;
@@ -213,6 +264,7 @@ pub fn routines_write(payload: Value) -> Result<Value, String> {
             ));
         }
     }
+    let _g = ROUTINES_LOCK.lock().map_err(|_| "routines lock poisoned")?;
     let path = hive_root()?.join("routines.json");
     write_json_atomic(&path, &payload, MAX_JSON_BYTES)?;
     Ok(payload)
@@ -221,6 +273,7 @@ pub fn routines_write(payload: Value) -> Result<Value, String> {
 /// Reads session replay timeline events from `<hive>/replay.json`.
 #[tauri::command]
 pub fn replay_read() -> Result<Value, String> {
+    let _g = REPLAY_LOCK.lock().map_err(|_| "replay lock poisoned")?;
     let path = hive_root()?.join("replay.json");
     let val = read_json_file(&path, serde_json::json!({ "events": [] }))?;
     require_json_object(&val, &path)?;
@@ -236,9 +289,10 @@ pub fn replay_read() -> Result<Value, String> {
     Ok(val)
 }
 
-/// Appends one event to `<hive>/replay.json`, capped at the last 200 events.
+/// Appends one event to `<hive>/replay.json`, capped at the last 1000 events.
 #[tauri::command]
 pub fn replay_append(event: Value) -> Result<Value, String> {
+    let _g = REPLAY_LOCK.lock().map_err(|_| "replay lock poisoned")?;
     let path = hive_root()?.join("replay.json");
     let mut doc = read_json_file(&path, serde_json::json!({ "events": [] }))?;
     let doc_shape = json_shape_name(&doc);

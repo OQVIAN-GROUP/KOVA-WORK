@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,7 +12,9 @@ use tauri::State;
 
 const MAX_EXPORT_BYTES: usize = 5 * 1024 * 1024;
 const MAX_FIELD_BYTES: usize = 4096;
+const TAIL_HASH_READ_BYTES: u64 = 64 * 1024;
 static AUDIT_SEQ: AtomicU64 = AtomicU64::new(1);
+static RECORD_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Default)]
 pub struct AuditLock(Mutex<()>);
@@ -71,8 +73,21 @@ fn compute_entry_hash(prev_hash: &str, entry: &AuditEntry) -> String {
         .collect()
 }
 
+fn read_tail_string(path: &Path, max_bytes: u64) -> Result<String, String> {
+    let mut file = File::open(path).map_err(|e| format!("audit open failed: {e}"))?;
+    let len = file.metadata().map_err(|e| format!("audit stat failed: {e}"))?.len();
+    if len > max_bytes {
+        file.seek(SeekFrom::End(-(max_bytes as i64)))
+            .map_err(|e| format!("audit seek failed: {e}"))?;
+    }
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)
+        .map_err(|e| format!("audit read failed: {e}"))?;
+    Ok(String::from_utf8_lossy(&buf).to_string())
+}
+
 fn read_last_entry_hash(path: &Path) -> String {
-    let Ok(raw) = fs::read_to_string(path) else {
+    let Ok(raw) = read_tail_string(path, TAIL_HASH_READ_BYTES) else {
         return GENESIS_HASH.to_string();
     };
     raw.lines()
@@ -210,7 +225,36 @@ pub fn verify_audit_chain(entries: &[AuditEntry]) -> AuditChainVerification {
         checked += 1;
         expected_prev = e.entry_hash.clone().unwrap_or_default();
     }
+    if !entries.is_empty() && checked == 0 {
+        return AuditChainVerification {
+            valid: false,
+            checked: 0,
+            broken_at: Some("hashes_stripped".to_string()),
+            head_hash: expected_prev,
+        };
+    }
     AuditChainVerification { valid: true, checked, broken_at: None, head_hash: expected_prev }
+}
+
+fn read_audit_entries_checked(path: &Path) -> Result<(Vec<AuditEntry>, Option<String>), String> {
+    let file = File::open(path).map_err(|e| format!("audit open failed: {e}"))?;
+    let mut entries = Vec::new();
+    let mut malformed = None;
+    for (idx, line_res) in BufReader::new(file).lines().enumerate() {
+        let line = line_res.map_err(|e| format!("audit read failed: {e}"))?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<AuditEntry>(&line) {
+            Ok(entry) => entries.push(entry),
+            Err(_) => {
+                if malformed.is_none() {
+                    malformed = Some(format!("malformed_line:{}", idx + 1));
+                }
+            }
+        }
+    }
+    Ok((entries, malformed))
 }
 
 #[tauri::command]
@@ -220,12 +264,15 @@ pub fn audit_verify_chain(lock: State<'_, AuditLock>) -> Result<AuditChainVerifi
     if !path.exists() {
         return Ok(verify_audit_chain(&[]));
     }
-    let file = File::open(path).map_err(|e| format!("audit open failed: {e}"))?;
-    let entries: Vec<AuditEntry> = BufReader::new(file)
-        .lines()
-        .map_while(Result::ok)
-        .filter_map(|l| serde_json::from_str::<AuditEntry>(&l).ok())
-        .collect();
+    let (entries, malformed) = read_audit_entries_checked(&path)?;
+    if let Some(reason) = malformed {
+        return Ok(AuditChainVerification {
+            valid: false,
+            checked: 0,
+            broken_at: Some(reason),
+            head_hash: GENESIS_HASH.to_string(),
+        });
+    }
     Ok(verify_audit_chain(&entries))
 }
 
@@ -253,11 +300,13 @@ fn truncate_str(s: &str, max_bytes: usize) -> String {
 
 /// Rust-only helper so any backend module can append an audit record.
 pub(crate) fn record_event(category: &str, action: &str, actor: &str, detail: Value) {
+    let Ok(_rg) = RECORD_LOCK.lock() else { return };
     let Ok(path) = audit_path() else { return };
+    let ts = now_epoch_ms();
     let seq = AUDIT_SEQ.fetch_add(1, Ordering::Relaxed);
     let entry = AuditEntry {
-        id: format!("aud-{}-{seq}", now_epoch_ms()),
-        timestamp_ms: now_epoch_ms(),
+        id: format!("aud-{ts}-{seq}"),
+        timestamp_ms: ts,
         category: truncate_str(category, 64),
         action: truncate_str(action, 128),
         actor: truncate_str(actor, 64),
@@ -300,10 +349,12 @@ pub fn audit_append(
         return Err("audit detail exceeds 4 KB limit".to_string());
     }
     let _g = lock.0.lock().map_err(|_| "audit lock poisoned")?;
+    let _rg = RECORD_LOCK.lock().map_err(|_| "audit record lock poisoned")?;
+    let ts = now_epoch_ms();
     let seq = AUDIT_SEQ.fetch_add(1, Ordering::Relaxed);
     let entry = AuditEntry {
-        id: format!("aud-{}-{seq}", now_epoch_ms()),
-        timestamp_ms: now_epoch_ms(),
+        id: format!("aud-{ts}-{seq}"),
+        timestamp_ms: ts,
         category: truncate_str(cat, 64),
         action: truncate_str(act, 128),
         actor: truncate_str(actor.as_deref().unwrap_or("system"), 64),
@@ -337,7 +388,7 @@ pub fn audit_list(
     if !path.exists() {
         return Ok(Vec::new());
     }
-    let lim = limit.unwrap_or(100).clamp(1, 500);
+    let lim = limit.unwrap_or(100).clamp(1, 5000);
     let filter_cat = category.map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty());
 
     let file = File::open(path).map_err(|e| format!("audit open failed: {e}"))?;
@@ -364,7 +415,7 @@ pub fn audit_export(lock: State<'_, AuditLock>) -> Result<String, String> {
     if !path.exists() {
         return Ok(String::new());
     }
-    let raw = fs::read_to_string(path).map_err(|e| format!("audit read failed: {e}"))?;
+    let raw = read_tail_string(&path, (MAX_EXPORT_BYTES as u64) + 1024)?;
     Ok(truncate_jsonl_tail(&raw, MAX_EXPORT_BYTES).to_string())
 }
 

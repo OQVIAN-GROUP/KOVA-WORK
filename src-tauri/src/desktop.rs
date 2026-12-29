@@ -200,6 +200,57 @@ pub async fn desktop_control_status(id: String) -> Result<DesktopToolStatus, Str
     crate::util::run_blocking(move || desktop_control_status_blocking(id)).await
 }
 
+const DOCTOR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+fn run_command_with_timeout(
+    mut cmd: Command,
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{e}"))?;
+    let stdout_handle = child.stdout.take().map(|mut r| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = r.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut r| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = r.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("timed out after {}s", timeout.as_secs()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("{e}")),
+        }
+    };
+    let stdout = stdout_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
 fn desktop_control_status_blocking(id: String) -> Result<DesktopToolStatus, String> {
     let bin = match id.as_str() {
         "deskdive" => "deskdive",
@@ -221,7 +272,9 @@ fn desktop_control_status_blocking(id: String) -> Result<DesktopToolStatus, Stri
 
     if id == "deskdive" {
         if let Some(ref exe) = found {
-            match crate::util::no_window(Command::new(exe)).args(["doctor", "--json"]).output() {
+            let mut cmd = crate::util::no_window(Command::new(exe));
+            cmd.args(["doctor", "--json"]);
+            match run_command_with_timeout(cmd, DOCTOR_TIMEOUT) {
                 Ok(out) => {
                     let exit_ok = out.status.success();
                     let raw = String::from_utf8_lossy(&out.stdout).trim().to_string();

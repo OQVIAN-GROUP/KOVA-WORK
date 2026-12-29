@@ -22,8 +22,8 @@ const DEFAULT_RELAY_PORT: u16 = 48120;
 const MAX_BODY_BYTES: usize = 256 * 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
-const MAX_MESSAGES_PER_ROOM: usize = 200;
-const MAX_ROOMS: usize = 64;
+const MAX_MESSAGES_PER_ROOM: usize = 2000;
+const MAX_ROOMS: usize = 512;
 const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
 const ENVELOPE_NONCE_MIN_LEN: usize = 12;
 const ENVELOPE_NONCE_MAX_LEN: usize = 128;
@@ -32,7 +32,7 @@ const E2E_KEY_BYTES: usize = 32;
 const E2E_NONCE_BYTES: usize = 24;
 const E2E_TAG_BYTES: usize = 16;
 const E2E_MAX_PLAINTEXT_BYTES: usize = 48 * 1024;
-const ENVELOPE_NONCE_CACHE_CAP: usize = 4_096;
+const ENVELOPE_NONCE_CACHE_CAP: usize = 32_768;
 const ENVELOPE_RATE_WINDOW_MS: u64 = 10_000;
 const ENVELOPE_RATE_MAX_REQUESTS: usize = 60;
 const ENVELOPE_RATE_MAX_CLIENTS: usize = 1_024;
@@ -850,8 +850,11 @@ fn read_room_envelopes(
 
 fn status_counts(conn: &Connection) -> Result<(usize, usize), rusqlite::Error> {
     let rooms: i64 = conn.query_row("SELECT COUNT(*) FROM relay_rooms", [], |r| r.get(0))?;
-    let total: i64 = conn.query_row("SELECT COUNT(*) FROM relay_messages", [], |r| r.get(0))?;
-    Ok((rooms.max(0) as usize, total.max(0) as usize))
+    let msgs: i64 = conn.query_row("SELECT COUNT(*) FROM relay_messages", [], |r| r.get(0))?;
+    let envs: i64 = conn
+        .query_row("SELECT COUNT(*) FROM relay_envelopes", [], |r| r.get(0))
+        .unwrap_or(0);
+    Ok((rooms.max(0) as usize, (msgs + envs).max(0) as usize))
 }
 
 fn send_json(stream: &mut TcpStream, status: &str, body: &str) {
@@ -899,6 +902,9 @@ fn host_allowed(host: Option<&str>, bind_host: &str, port: u16) -> bool {
         return true;
     }
     let bind = bind_host.trim().to_ascii_lowercase();
+    if bind == "0.0.0.0" || bind == "::" {
+        return h.ends_with(&format!(":{port}"));
+    }
     if !is_loopback_host(&bind) && !bind.is_empty() {
         let formatted = if bind.contains(':') && !bind.starts_with('[') {
             format!("[{bind}]:{port}")
@@ -1271,31 +1277,25 @@ pub fn relay_e2e_encrypt(
     )
 }
 
-/// Admits an envelope through the replay-nonce cache and rate limiter, then
-/// decrypts it with XChaCha20-Poly1305 + canonical AAD verification (#102).
+/// Decrypts a stored or received envelope with XChaCha20-Poly1305 + canonical
+/// AAD verification (#102). Does NOT consume the ingress replay-nonce cache so
+/// reading stored room envelopes locally never triggers "replayed envelope nonce".
 #[tauri::command]
 pub fn relay_e2e_decrypt(
-    gate: State<'_, EnvelopeGateState>,
-    client_id: Option<String>,
+    _gate: State<'_, EnvelopeGateState>,
+    _client_id: Option<String>,
     envelope: EncryptedEnvelope,
 ) -> Result<DecryptedEnvelope, String> {
-    let admitted = {
-        let mut guard = gate
-            .0
-            .lock()
-            .map_err(|_| "envelope gate lock poisoned".to_string())?;
-        guard.admit(client_id.as_deref().unwrap_or("local"), &envelope, now_epoch_ms())?
-    };
     let key = load_room_key_from_vault(&envelope.workspace_id, &envelope.room_id, &envelope.key_id)?;
     let plaintext = decrypt_envelope_with_key(&key, &envelope)?;
     Ok(DecryptedEnvelope {
-        workspace_id: admitted.workspace_id,
-        room_id: admitted.room_id,
-        key_id: admitted.key_id,
-        sent_at: admitted.sent_at,
+        workspace_id: envelope.workspace_id,
+        room_id: envelope.room_id,
+        key_id: envelope.key_id,
+        sent_at: envelope.sent_at,
         plaintext,
-        nonce_cache_size: admitted.nonce_cache_size,
-        client_requests_in_window: admitted.client_requests_in_window,
+        nonce_cache_size: 0,
+        client_requests_in_window: 0,
     })
 }
 
@@ -1471,12 +1471,20 @@ pub fn relay_start(
                                     r#"{"ok":false,"error":"invalid workspace or room id"}"#,
                                 );
                             } else if method == "GET" {
-                                let envs =
-                                    read_room_envelopes(&db, workspace, room_id, MAX_MESSAGES_PER_ROOM)
-                                        .unwrap_or_default();
-                                let out = json!({ "ok": true, "roomId": room_id, "envelopes": envs })
-                                    .to_string();
-                                send_json(&mut stream, "200 OK", &out);
+                                match read_room_envelopes(&db, workspace, room_id, MAX_MESSAGES_PER_ROOM) {
+                                    Ok(envs) => {
+                                        let out = json!({ "ok": true, "roomId": room_id, "envelopes": envs })
+                                            .to_string();
+                                        send_json(&mut stream, "200 OK", &out);
+                                    }
+                                    Err(err) => {
+                                        send_json(
+                                            &mut stream,
+                                            "500 Internal Server Error",
+                                            &json!({ "ok": false, "error": err }).to_string(),
+                                        );
+                                    }
+                                }
                             } else if method == "POST" {
                                 let parsed: Result<EncryptedEnvelope, _> =
                                     serde_json::from_str(&body);
@@ -1546,12 +1554,20 @@ pub fn relay_start(
                                 r#"{"ok":false,"error":"invalid workspace or room id"}"#,
                             );
                         } else if method == "GET" {
-                            let msgs =
-                                read_room_messages(&db, workspace, room_id, MAX_MESSAGES_PER_ROOM)
-                                    .unwrap_or_default();
-                            let out = json!({ "ok": true, "roomId": room_id, "messages": msgs })
-                                .to_string();
-                            send_json(&mut stream, "200 OK", &out);
+                            match read_room_messages(&db, workspace, room_id, MAX_MESSAGES_PER_ROOM) {
+                                Ok(msgs) => {
+                                    let out = json!({ "ok": true, "roomId": room_id, "messages": msgs })
+                                        .to_string();
+                                    send_json(&mut stream, "200 OK", &out);
+                                }
+                                Err(err) => {
+                                    send_json(
+                                        &mut stream,
+                                        "500 Internal Server Error",
+                                        &json!({ "ok": false, "error": err }).to_string(),
+                                    );
+                                }
+                            }
                         } else if method == "POST" {
                             if let Err(err) = message_limiter.allow(&peer_id, now_epoch_ms()) {
                                 send_json(

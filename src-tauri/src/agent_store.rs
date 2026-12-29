@@ -864,29 +864,32 @@ pub fn update_memory(
 
     let new_title = match title {
         Some(t) => {
-            let trimmed = t.trim();
-            if trimmed.is_empty() {
+            let clean = scrub_memory_text(t, MAX_MEMORY_TITLE);
+            if clean.is_empty() {
                 return Err("Memory title cannot be empty".into());
             }
-            trimmed.to_string()
+            clean
         }
         None => existing.title,
     };
     let new_content = match content {
         Some(c) => {
-            let trimmed = c.trim();
-            if trimmed.is_empty() {
+            let clean = scrub_memory_text(c, MAX_MEMORY_CONTENT);
+            if clean.is_empty() {
                 return Err("Memory content cannot be empty".into());
             }
-            trimmed.to_string()
+            clean
         }
         None => existing.content,
     };
     let new_tag = match scope_tag {
-        Some(s) if !s.trim().is_empty() => s.trim().to_string(),
+        Some(s) if !s.trim().is_empty() => s.trim().chars().take(64).collect(),
         _ => existing.scope_tag,
     };
-    let new_salience = salience.map(|value| value.clamp(0.1, 10.0)).unwrap_or(existing.salience);
+    let new_salience = salience
+        .filter(|value| value.is_finite())
+        .map(|value| value.clamp(0.1, 10.0))
+        .unwrap_or(existing.salience);
     let now = now_epoch_ms() as i64;
 
     conn.execute(
@@ -1032,7 +1035,10 @@ pub fn list_interrupted_runs(
     let sessions = list_sessions(conn, workspace_id)?;
     let max_check = limit.clamp(1, 20);
     let mut out = Vec::new();
-    for s in sessions.into_iter().take(max_check) {
+    for s in sessions {
+        if out.len() >= max_check {
+            break;
+        }
         let events = list_events(conn, &s.id)?;
         let mut latest_prompt_seq = 0i64;
         let mut latest_prompt = String::new();

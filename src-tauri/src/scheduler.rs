@@ -71,11 +71,27 @@ pub fn parse_natural_schedule(input: &str) -> Result<ParsedSchedule, String> {
 
     if let Some(rest) = lc.strip_prefix("every ") {
         let rest = rest.trim();
-        let (num_str, mult) = if let Some(n) = rest.strip_suffix("minutes").or_else(|| rest.strip_suffix("min")).or_else(|| rest.strip_suffix('m')) {
+        let (num_str, mult) = if let Some(n) = rest
+            .strip_suffix("minutes")
+            .or_else(|| rest.strip_suffix("minute"))
+            .or_else(|| rest.strip_suffix("mins"))
+            .or_else(|| rest.strip_suffix("min"))
+            .or_else(|| rest.strip_suffix('m'))
+        {
             (n.trim(), 60u64)
-        } else if let Some(n) = rest.strip_suffix("hours").or_else(|| rest.strip_suffix("hour")).or_else(|| rest.strip_suffix('h')) {
+        } else if let Some(n) = rest
+            .strip_suffix("hours")
+            .or_else(|| rest.strip_suffix("hour"))
+            .or_else(|| rest.strip_suffix("hrs"))
+            .or_else(|| rest.strip_suffix("hr"))
+            .or_else(|| rest.strip_suffix('h'))
+        {
             (n.trim(), 3600u64)
-        } else if let Some(n) = rest.strip_suffix("days").or_else(|| rest.strip_suffix("day")).or_else(|| rest.strip_suffix('d')) {
+        } else if let Some(n) = rest
+            .strip_suffix("days")
+            .or_else(|| rest.strip_suffix("day"))
+            .or_else(|| rest.strip_suffix('d'))
+        {
             (n.trim(), 86_400u64)
         } else {
             return Err(format!("unsupported interval unit in '{trimmed}' (use m, h, or d)"));
@@ -324,6 +340,13 @@ pub fn scheduler_upsert(
 
     let _g = lock.0.lock().map_err(|_| "scheduler lock poisoned")?;
     let mut list = read_schedules()?;
+    let existing_paused = list
+        .iter()
+        .find(|m| m.id == id)
+        .map(|m| m.paused)
+        .unwrap_or(false);
+    let mut mission = mission;
+    mission.paused = existing_paused;
     if let Some(pos) = list.iter().position(|m| m.id == id) {
         list[pos] = mission.clone();
     } else {
@@ -405,6 +428,38 @@ pub fn scheduler_due_missions(
         write_schedules(&list)?;
     }
     Ok(due)
+}
+
+/// Checks `schedules.json` for due unpaused missions, advances their next run,
+/// and dispatches a `scheduler:mission-due` event to the frontend/listeners.
+pub fn dispatch_due_missions(app: &tauri::AppHandle) {
+    use tauri::Emitter;
+    let now = now_epoch_ms();
+    let mut list = match read_schedules() {
+        Ok(items) => items,
+        Err(_) => return,
+    };
+    let due = collect_due_missions(&mut list, now, true);
+    if due.is_empty() {
+        return;
+    }
+    if let Err(e) = write_schedules(&list) {
+        eprintln!("scheduler dispatch: failed saving schedules.json: {e}");
+        return;
+    }
+    for mission in due {
+        let _ = app.emit(
+            "scheduler:mission-due",
+            json!({
+                "id": mission.id,
+                "name": mission.name,
+                "prompt": mission.prompt,
+                "target": mission.target,
+                "nextRunMs": mission.next_run_ms,
+                "dispatchedAt": now,
+            }),
+        );
+    }
 }
 
 #[cfg(test)]

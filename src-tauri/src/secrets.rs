@@ -67,7 +67,7 @@ fn now_epoch_ms() -> u64 {
 
 fn valid_secret_name(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 96
+        && name.len() <= 160
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
@@ -882,7 +882,8 @@ mod tests {
         assert!(!valid_secret_name(""));
         assert!(!valid_secret_name("bad name with spaces"));
         assert!(!valid_secret_name("../escape"));
-        assert!(!valid_secret_name(&"a".repeat(97)));
+        assert!(!valid_secret_name(&"a".repeat(161)));
+        assert!(valid_secret_name(&format!("webhook_{}", "a".repeat(128))));
     }
 
     #[test]

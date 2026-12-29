@@ -1540,9 +1540,9 @@ fn models_url_for_provider(provider_id: &str, base: &str) -> String {
         let root = base.strip_suffix("/v1").unwrap_or(base);
         format!("{root}/api/tags")
     } else if matches!(key_lower.as_str(), "anthropic" | "anthropic-api") {
-        format!("{base}/models?limit={MAX_MODELS_PER_PROVIDER}")
+        format!("{base}/models?limit={}", MAX_MODELS_PER_PROVIDER.min(1000))
     } else if matches!(key_lower.as_str(), "gemini" | "gemini-api" | "google") {
-        format!("{base}/models?pageSize={MAX_MODELS_PER_PROVIDER}")
+        format!("{base}/models?pageSize={}", MAX_MODELS_PER_PROVIDER.min(1000))
     } else {
         format!("{base}/models")
     }
@@ -2212,6 +2212,7 @@ pub async fn providers_discover_local() -> Result<Vec<LocalDiscoveredModel>, Str
     tauri::async_runtime::spawn_blocking(|| {
         let mut found = Vec::new();
         let client = reqwest::blocking::Client::builder()
+            .no_proxy()
             .connect_timeout(std::time::Duration::from_millis(1500))
             .timeout(std::time::Duration::from_millis(1500))
             .build()
@@ -2457,11 +2458,11 @@ mod tests {
     fn models_url_for_provider_uses_high_limits_and_ollama_tags() {
         assert_eq!(
             models_url_for_provider("anthropic-api", "https://api.anthropic.com/v1"),
-            "https://api.anthropic.com/v1/models?limit=10000"
+            "https://api.anthropic.com/v1/models?limit=1000"
         );
         assert_eq!(
             models_url_for_provider("gemini-api", "https://generativelanguage.googleapis.com/v1beta"),
-            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=10000"
+            "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000"
         );
         assert_eq!(
             models_url_for_provider("ollama-local", "http://127.0.0.1:11434/v1"),

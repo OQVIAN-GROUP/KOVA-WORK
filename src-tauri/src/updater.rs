@@ -23,8 +23,34 @@ pub(crate) fn is_updater_pubkey_configured(pubkey: Option<&str>) -> bool {
     !trimmed.is_empty() && !trimmed.starts_with("REPLACE_")
 }
 
-pub(crate) fn configured_updater_pubkey() -> Option<&'static str> {
-    option_env!("KOVA_UPDATER_PUBKEY")
+pub(crate) fn configured_updater_pubkey() -> Option<String> {
+    if let Some(env_key) = option_env!("KOVA_UPDATER_PUBKEY") {
+        if is_updater_pubkey_configured(Some(env_key)) {
+            return Some(env_key.trim().to_string());
+        }
+    }
+    let conf: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).ok()?;
+    let conf_key = conf["plugins"]["updater"]["pubkey"].as_str()?;
+    is_updater_pubkey_configured(Some(conf_key)).then(|| conf_key.trim().to_string())
+}
+
+#[cfg(desktop)]
+fn check_appimage_writable() -> Result<(), String> {
+    if let Ok(appimage) = std::env::var("APPIMAGE") {
+        let p = std::path::Path::new(&appimage);
+        if let Some(parent) = p.parent() {
+            let meta = std::fs::metadata(parent)
+                .map_err(|e| format!("APPIMAGE directory not accessible ({}): {e}", parent.display()))?;
+            if meta.permissions().readonly() {
+                return Err(format!(
+                    "APPIMAGE directory is read-only ({}); move the AppImage to a writable folder to auto-update.",
+                    parent.display()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -51,6 +77,7 @@ pub async fn app_check_update(app: tauri::AppHandle) -> Result<UpdateCheckResult
         let updater = app
             .updater_builder()
             .pubkey(pubkey)
+            .timeout(std::time::Duration::from_secs(30))
             .endpoints(vec![endpoint])
             .map_err(|e| format!("Failed configuring updater: {e}"))?
             .build()
@@ -102,12 +129,14 @@ pub async fn app_install_update(app: tauri::AppHandle) -> Result<bool, String> {
     #[cfg(desktop)]
     {
         use tauri_plugin_updater::UpdaterExt;
+        check_appimage_writable()?;
         let endpoint = UPDATER_ENDPOINT
             .parse::<tauri::Url>()
             .map_err(|e| format!("Invalid updater endpoint: {e}"))?;
         let updater = app
             .updater_builder()
             .pubkey(pubkey)
+            .timeout(std::time::Duration::from_secs(30))
             .endpoints(vec![endpoint])
             .map_err(|e| format!("Failed configuring updater: {e}"))?
             .build()

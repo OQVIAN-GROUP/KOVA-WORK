@@ -34,6 +34,64 @@ fn filter_appdir_env_value(val: &str, appdir: &str) -> Option<String> {
     }
 }
 
+const APPIMAGE_COLON_ENV_KEYS: &[&str] = &[
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "GIO_MODULE_DIR",
+    "GTK_PATH",
+    "GDK_PIXBUF_MODULE_FILE",
+    "QT_PLUGIN_PATH",
+    "PATH",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "PYTHONUSERBASE",
+    "PERL5LIB",
+    "NODE_PATH",
+    "XDG_DATA_DIRS",
+    "GSETTINGS_SCHEMA_DIR",
+    "GI_TYPELIB_PATH",
+    "GTK_EXE_PREFIX",
+    "GTK_DATA_PREFIX",
+    "GST_PLUGIN_PATH",
+    "XDG_CONFIG_DIRS",
+    "FONTCONFIG_PATH",
+    "PKG_CONFIG_PATH",
+    "SSL_CERT_FILE",
+];
+
+const APPIMAGE_REMOVE_ENV_KEYS: &[&str] = &["APPDIR", "APPIMAGE", "OWD"];
+
+/// Returns AppImage environment sanitization directives as `(key, Some(clean))`
+/// to override or `(key, None)` to remove, so subprocess launchers (`no_window`
+/// and `pty.rs`) share the exact same logic.
+#[cfg(target_os = "linux")]
+pub fn sanitized_appimage_env() -> Vec<(&'static str, Option<String>)> {
+    let mut ops = Vec::new();
+    let appdir_os = match std::env::var_os("APPDIR") {
+        Some(v) => v,
+        None => return ops,
+    };
+    let appdir = appdir_os.to_string_lossy();
+    if appdir.is_empty() {
+        return ops;
+    }
+    for key in APPIMAGE_COLON_ENV_KEYS {
+        if let Some(val_os) = std::env::var_os(key) {
+            let val = val_os.to_string_lossy();
+            ops.push((*key, filter_appdir_env_value(&val, &appdir)));
+        }
+    }
+    for key in APPIMAGE_REMOVE_ENV_KEYS {
+        ops.push((*key, None));
+    }
+    ops
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn sanitized_appimage_env() -> Vec<(&'static str, Option<String>)> {
+    Vec::new()
+}
+
 /// Passes `CREATE_NO_WINDOW` (0x0800_0000) on Windows so GUI-subsystem
 /// parents spawning console-subsystem children (curl, git, CLI providers)
 /// never flash a visible console window. On Linux, strips AppImage `APPDIR`
@@ -45,37 +103,12 @@ pub fn no_window(command: std::process::Command) -> std::process::Command {
 
 #[cfg(target_os = "linux")]
 pub fn no_window(mut command: std::process::Command) -> std::process::Command {
-    if let Some(appdir_os) = std::env::var_os("APPDIR") {
-        let appdir = appdir_os.to_string_lossy();
-        if !appdir.is_empty() {
-            for key in [
-                "LD_LIBRARY_PATH",
-                "LD_PRELOAD",
-                "GIO_MODULE_DIR",
-                "GTK_PATH",
-                "GDK_PIXBUF_MODULE_FILE",
-                "QT_PLUGIN_PATH",
-                "PATH",
-                "PYTHONHOME",
-                "PYTHONPATH",
-                "PYTHONUSERBASE",
-                "PERL5LIB",
-                "NODE_PATH",
-                "XDG_DATA_DIRS",
-            ] {
-                if let Some(val_os) = std::env::var_os(key) {
-                    let val = val_os.to_string_lossy();
-                    match filter_appdir_env_value(&val, &appdir) {
-                        Some(clean) => {
-                            command.env(key, clean);
-                        }
-                        None => {
-                            command.env_remove(key);
-                        }
-                    }
-                }
+    for (key, value) in sanitized_appimage_env() {
+        match value {
+            Some(clean) => {
+                command.env(key, clean);
             }
-            for key in ["APPDIR", "APPIMAGE", "OWD"] {
+            None => {
                 command.env_remove(key);
             }
         }

@@ -157,7 +157,7 @@ pub fn people_list(
     let mut stmt = conn
         .prepare(
             "SELECT workspace_id, id, name, role, email, channel, updated_at
-             FROM people WHERE workspace_id = ?1 ORDER BY updated_at DESC LIMIT 200",
+             FROM people WHERE workspace_id = ?1 ORDER BY updated_at DESC LIMIT 2000",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
@@ -240,14 +240,14 @@ pub fn messages_list(
     if !valid_id(&workspace_id) || !valid_id(&person_id) {
         return Err("invalid workspace_id or person_id".to_string());
     }
-    let lim = limit.unwrap_or(100).clamp(1, 500);
+    let lim = limit.unwrap_or(100).clamp(1, 2000);
     let conn = state.conn.lock().map_err(|_| "comms db lock poisoned")?;
     let mut stmt = conn
         .prepare(
             "SELECT id, workspace_id, person_id, channel, direction, body, delivery_status, created_at
              FROM messages
              WHERE workspace_id = ?1 AND person_id = ?2
-             ORDER BY created_at ASC LIMIT ?3",
+             ORDER BY created_at DESC LIMIT ?3",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
@@ -264,7 +264,9 @@ pub fn messages_list(
             })
         })
         .map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    let mut list = rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    list.reverse();
+    Ok(list)
 }
 
 #[derive(Serialize)]
@@ -369,108 +371,120 @@ else:
 }
 
 #[tauri::command]
-pub fn messages_send(
-    state: State<'_, CommsDbState>,
+pub async fn messages_send(
+    app: tauri::AppHandle,
     workspace_id: String,
     person_id: String,
     channel: Option<String>,
     body: String,
     subject: Option<String>,
 ) -> Result<MessageRecord, String> {
-    if !valid_id(&workspace_id) || !valid_id(&person_id) {
-        return Err("invalid workspace_id or person_id".to_string());
-    }
-    let clean_body = body.trim();
-    if clean_body.is_empty() || clean_body.len() > 16 * 1024 {
-        return Err("message body must be 1-16384 bytes".to_string());
-    }
-    let ch = channel.unwrap_or_else(|| "internal".to_string());
-    if !ALLOWED_CHANNELS.contains(&ch.as_str()) {
-        return Err("unsupported channel".to_string());
-    }
+    use tauri::Manager;
+    crate::util::run_blocking(move || {
+        let state = app.state::<CommsDbState>();
+        if !valid_id(&workspace_id) || !valid_id(&person_id) {
+            return Err("invalid workspace_id or person_id".to_string());
+        }
+        let clean_body = body.trim();
+        if clean_body.is_empty() || clean_body.len() > 16 * 1024 {
+            return Err("message body must be 1-16384 bytes".to_string());
+        }
+        let ch = channel.unwrap_or_else(|| "internal".to_string());
+        if !ALLOWED_CHANNELS.contains(&ch.as_str()) {
+            return Err("unsupported channel".to_string());
+        }
 
-    let status = if ch == "internal" {
-        "sent".to_string()
-    } else if ch == "email" {
-        let recipient = {
-            let conn = state.conn.lock().map_err(|_| "comms db lock poisoned")?;
-            let found: Result<String, _> = conn.query_row(
-                "SELECT email FROM people WHERE workspace_id = ?1 AND id = ?2",
-                params![workspace_id, person_id],
-                |r| r.get(0),
-            );
-            found.ok().filter(|s| !s.trim().is_empty())
-        };
-        if let Some(to_addr) = recipient.or_else(|| {
-            if person_id.contains('@') {
-                Some(person_id.clone())
-            } else {
-                None
-            }
-        }) {
-            if smtp_status().configured {
-                let subj = subject
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("Message from KOVA AGENT");
-                match send_via_smtp_vault(&to_addr, subj, clean_body) {
-                    Ok(()) => "sent".to_string(),
-                    Err(err) => {
-                        crate::audit::record_event(
-                            "comms",
-                            "email_send_failed",
-                            "system",
-                            json!({ "workspaceId": workspace_id, "personId": person_id, "error": err }),
-                        );
-                        "failed".to_string()
+        let status = if ch == "internal" {
+            "sent".to_string()
+        } else if ch == "email" {
+            let recipient = {
+                let conn = state.conn.lock().map_err(|_| "comms db lock poisoned")?;
+                let found: Result<String, _> = conn.query_row(
+                    "SELECT email FROM people WHERE workspace_id = ?1 AND id = ?2",
+                    params![workspace_id, person_id],
+                    |r| r.get(0),
+                );
+                found.ok().filter(|s| !s.trim().is_empty())
+            };
+            if let Some(to_addr) = recipient.or_else(|| {
+                if person_id.contains('@') {
+                    Some(person_id.clone())
+                } else {
+                    None
+                }
+            }) {
+                if smtp_status().configured {
+                    let subj_raw = subject
+                        .as_deref()
+                        .map(|s| s.replace(['\r', '\n'], " "))
+                        .unwrap_or_default();
+                    let subj = {
+                        let t = subj_raw.trim();
+                        if t.is_empty() {
+                            "Message from KOVA AGENT"
+                        } else {
+                            t
+                        }
+                    };
+                    match send_via_smtp_vault(&to_addr, subj, clean_body) {
+                        Ok(()) => "sent".to_string(),
+                        Err(err) => {
+                            crate::audit::record_event(
+                                "comms",
+                                "email_send_failed",
+                                "system",
+                                json!({ "workspaceId": workspace_id, "personId": person_id, "error": err }),
+                            );
+                            return Err(format!("SMTP send failed: {err}"));
+                        }
                     }
+                } else {
+                    "queued".to_string()
                 }
             } else {
                 "queued".to_string()
             }
         } else {
             "queued".to_string()
-        }
-    } else {
-        "queued".to_string()
-    };
+        };
 
-    let ts = now_epoch_ms();
-    let seq = COMMS_SEQ.fetch_add(1, Ordering::Relaxed);
-    let rec = MessageRecord {
-        id: format!("msg-{ts}-{seq}"),
-        workspace_id,
-        person_id,
-        channel: ch,
-        direction: "outbound".to_string(),
-        body: clean_body.to_string(),
-        delivery_status: status,
-        created_at: ts,
-    };
-    let conn = state.conn.lock().map_err(|_| "comms db lock poisoned")?;
-    conn.execute(
-        "INSERT INTO messages (id, workspace_id, person_id, channel, direction, body, delivery_status, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            rec.id,
-            rec.workspace_id,
-            rec.person_id,
-            rec.channel,
-            rec.direction,
-            rec.body,
-            rec.delivery_status,
-            rec.created_at
-        ],
-    )
-    .map_err(|e| e.to_string())?;
-    crate::audit::record_event(
-        "comms",
-        "message_send",
-        "user",
-        json!({ "workspaceId": rec.workspace_id, "channel": rec.channel, "status": rec.delivery_status }),
-    );
-    Ok(rec)
+        let ts = now_epoch_ms();
+        let seq = COMMS_SEQ.fetch_add(1, Ordering::Relaxed);
+        let rec = MessageRecord {
+            id: format!("msg-{ts}-{seq}"),
+            workspace_id,
+            person_id,
+            channel: ch,
+            direction: "outbound".to_string(),
+            body: clean_body.to_string(),
+            delivery_status: status,
+            created_at: ts,
+        };
+        let conn = state.conn.lock().map_err(|_| "comms db lock poisoned")?;
+        conn.execute(
+            "INSERT INTO messages (id, workspace_id, person_id, channel, direction, body, delivery_status, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                rec.id,
+                rec.workspace_id,
+                rec.person_id,
+                rec.channel,
+                rec.direction,
+                rec.body,
+                rec.delivery_status,
+                rec.created_at
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        crate::audit::record_event(
+            "comms",
+            "message_send",
+            "user",
+            json!({ "workspaceId": rec.workspace_id, "channel": rec.channel, "status": rec.delivery_status }),
+        );
+        Ok(rec)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -485,7 +499,7 @@ pub fn meetings_list(
     let mut stmt = conn
         .prepare(
             "SELECT id, workspace_id, title, status, participants, notes, created_at
-             FROM meetings WHERE workspace_id = ?1 ORDER BY created_at DESC LIMIT 200",
+             FROM meetings WHERE workspace_id = ?1 ORDER BY created_at DESC LIMIT 2000",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
@@ -558,6 +572,30 @@ pub fn meetings_create(
 }
 
 #[tauri::command]
+pub fn meetings_update_status(
+    state: State<'_, CommsDbState>,
+    workspace_id: String,
+    meeting_id: String,
+    status: String,
+) -> Result<bool, String> {
+    if !valid_id(&workspace_id) || !valid_id(&meeting_id) {
+        return Err("invalid workspace_id or meeting_id".to_string());
+    }
+    let clean = status.trim().to_ascii_lowercase();
+    if !matches!(clean.as_str(), "scheduled" | "live" | "ended") {
+        return Err("status must be 'scheduled', 'live', or 'ended'".to_string());
+    }
+    let conn = state.conn.lock().map_err(|_| "comms db lock poisoned")?;
+    let updated = conn
+        .execute(
+            "UPDATE meetings SET status = ?1 WHERE workspace_id = ?2 AND id = ?3",
+            params![clean, workspace_id, meeting_id],
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(updated > 0)
+}
+
+#[tauri::command]
 pub fn meetings_add_note(
     state: State<'_, CommsDbState>,
     workspace_id: String,
@@ -597,7 +635,7 @@ pub fn meetings_add_note(
 // contract and the team agrees to flip it on — see docs/BACKEND-API.md §7.
 // ---------------------------------------------------------------------------
 
-const MAX_GROUP_MEMBERS: usize = 64;
+const MAX_GROUP_MEMBERS: usize = 256;
 const MAX_GROUP_NAME_CHARS: usize = 120;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -729,7 +767,7 @@ fn list_groups(conn: &Connection, workspace_id: &str) -> Result<Vec<GroupRecord>
     let mut stmt = conn
         .prepare(
             "SELECT workspace_id, id, name, room_id, members, created_at, updated_at
-             FROM groups WHERE workspace_id = ?1 ORDER BY updated_at DESC LIMIT 200",
+             FROM groups WHERE workspace_id = ?1 ORDER BY updated_at DESC LIMIT 2000",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
@@ -993,7 +1031,7 @@ mod tests {
             .map(|i| person(&format!("p{i}")))
             .collect::<Vec<_>>();
         let err = validate_group_members(&conn, "company", &too_many, &agents).expect_err("cap");
-        assert!(err.contains("at most 64 members"), "{err}");
+        assert!(err.contains("at most 256 members"), "{err}");
 
         // Room must exist in the workspace.
         validate_group_room(&["room-a".to_string()], "room-a").expect("known room");

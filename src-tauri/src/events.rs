@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 use tauri::State;
 
 pub const DEFAULT_EVENT_PORT: u16 = 48125;
-const MAX_BUFFERED_EVENTS: usize = 256;
-const SUBSCRIBER_QUEUE_CAP: usize = 64;
+const MAX_BUFFERED_EVENTS: usize = 2048;
+const SUBSCRIBER_QUEUE_CAP: usize = 512;
+const MAX_SSE_CLIENTS: usize = 64;
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_LINES: usize = 32;
@@ -54,7 +55,20 @@ fn classify_severity(kind: &str, payload: &Value) -> String {
 fn classify_source(kind: &str, actor: &str, payload: &Value) -> String {
     if let Some(raw) = payload.get("source").and_then(|v| v.as_str()) {
         let s = raw.trim().to_ascii_lowercase();
-        if matches!(s.as_str(), "sse" | "relay" | "governor" | "budget" | "runner" | "harness") {
+        if matches!(
+            s.as_str(),
+            "sse"
+                | "relay"
+                | "governor"
+                | "budget"
+                | "runner"
+                | "harness"
+                | "router"
+                | "agent_engine"
+                | "daemon"
+                | "scheduler"
+                | "webhooks"
+        ) {
             return s;
         }
     }
@@ -62,6 +76,16 @@ fn classify_source(kind: &str, actor: &str, payload: &Value) -> String {
     let a = actor.to_ascii_lowercase();
     if k.contains("relay") || a.contains("relay") {
         "relay".to_string()
+    } else if k.contains("router") || a.contains("router") {
+        "router".to_string()
+    } else if k.contains("agent_engine") || a.contains("agent_engine") {
+        "agent_engine".to_string()
+    } else if k.contains("daemon") || a.contains("daemon") {
+        "daemon".to_string()
+    } else if k.contains("scheduler") || k.contains("routine") || a.contains("scheduler") {
+        "scheduler".to_string()
+    } else if k.contains("webhook") || a.contains("webhook") {
+        "webhooks".to_string()
     } else if k.contains("budget") || k.contains("usage") || a.contains("usage") {
         "budget".to_string()
     } else if k.contains("breaker") || k.contains("reflect") || a.contains("governor") {
@@ -99,7 +123,12 @@ fn format_sse_frame(event: &HarnessEvent) -> String {
 pub fn publish(kind: &str, actor: &str, payload: Value) {
     let Ok(mut b) = bus().lock() else { return };
     b.next_id = b.next_id.saturating_add(1);
-    let clean_kind: String = kind.trim().chars().take(64).collect();
+    let clean_kind: String = kind
+        .trim()
+        .chars()
+        .filter(|&c| c != '\r' && c != '\n')
+        .take(64)
+        .collect();
     let clean_actor: String = actor.trim().chars().take(64).collect();
     let parent_id = payload
         .get("parentId")
@@ -199,16 +228,25 @@ fn snapshot_replay(since_seq: u64, limit: usize) -> Vec<HarnessEvent> {
         .collect()
 }
 
-fn subscribe() -> (Vec<String>, Receiver<String>) {
+fn subscribe(last_event_id: Option<u64>) -> Result<(Vec<String>, Receiver<String>), &'static str> {
     let (tx, rx) = mpsc::sync_channel(SUBSCRIBER_QUEUE_CAP);
     let replay = if let Ok(mut b) = bus().lock() {
-        let frames: Vec<String> = b.buffer.iter().map(format_sse_frame).collect();
+        b.subscribers.retain(|s| !matches!(s.try_send(String::new()), Err(mpsc::TrySendError::Disconnected(_))));
+        if b.subscribers.len() >= MAX_SSE_CLIENTS {
+            return Err("too many concurrent SSE clients");
+        }
+        let frames: Vec<String> = b
+            .buffer
+            .iter()
+            .filter(|e| last_event_id.is_none_or(|id| e.id > id))
+            .map(format_sse_frame)
+            .collect();
         b.subscribers.push(tx);
         frames
     } else {
         Vec::new()
     };
-    (replay, rx)
+    Ok((replay, rx))
 }
 
 fn subscriber_and_buffer_counts() -> (usize, usize) {
@@ -243,6 +281,7 @@ struct EventRequest {
     path: String,
     host: String,
     origin: String,
+    last_event_id: Option<u64>,
 }
 
 fn read_http_head(stream: &mut TcpStream) -> Result<Vec<u8>, &'static str> {
@@ -298,6 +337,7 @@ fn parse_event_request(head: &[u8]) -> Result<EventRequest, &'static str> {
 
     let mut host = String::new();
     let mut origin = String::new();
+    let mut last_event_id = None;
     let mut seen_host = false;
     let mut seen_origin = false;
     let mut header_count = 0usize;
@@ -326,6 +366,8 @@ fn parse_event_request(head: &[u8]) -> Result<EventRequest, &'static str> {
             }
             seen_origin = true;
             origin = v.trim().to_string();
+        } else if key.eq_ignore_ascii_case("last-event-id") {
+            last_event_id = v.trim().parse::<u64>().ok();
         }
     }
 
@@ -334,6 +376,7 @@ fn parse_event_request(head: &[u8]) -> Result<EventRequest, &'static str> {
         path: path.to_string(),
         host,
         origin,
+        last_event_id,
     })
 }
 
@@ -346,6 +389,7 @@ fn handle_client(mut stream: TcpStream, port: u16, running: Arc<AtomicBool>) {
         path,
         host: host_header,
         origin: origin_header,
+        last_event_id,
     } = match request {
         Ok(req) => req,
         Err(_) => {
@@ -356,7 +400,7 @@ fn handle_client(mut stream: TcpStream, port: u16, running: Arc<AtomicBool>) {
         }
     };
 
-    if !host_header.is_empty() && !host_allowed(&host_header, port) {
+    if host_header.is_empty() || !host_allowed(&host_header, port) {
         let _ = stream.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
     }
@@ -402,10 +446,15 @@ Connection: keep-alive\r\n\
                 ));
             }
             headers.push_str("\r\n");
+            let Ok((replay, rx)) = subscribe(last_event_id) else {
+                let _ = stream.write_all(
+                    b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                return;
+            };
             if stream.write_all(headers.as_bytes()).is_err() {
                 return;
             }
-            let (replay, rx) = subscribe();
             for frame in replay {
                 if stream.write_all(frame.as_bytes()).is_err() {
                     return;
@@ -415,6 +464,9 @@ Connection: keep-alive\r\n\
             while running.load(Ordering::Relaxed) {
                 match rx.recv_timeout(KEEPALIVE_INTERVAL) {
                     Ok(frame) => {
+                        if frame.is_empty() {
+                            continue;
+                        }
                         if stream.write_all(frame.as_bytes()).is_err() || stream.flush().is_err() {
                             break;
                         }
@@ -444,19 +496,25 @@ struct RunningStream {
 pub struct EventStreamState(Mutex<Option<RunningStream>>);
 
 impl EventStreamState {
-    pub fn stop(&self) {
+    pub fn stop(&self) -> Option<u16> {
         let mut guard = match self.0.lock() {
             Ok(g) => g,
-            Err(_) => return,
+            Err(_) => return None,
         };
         if let Some(mut s) = guard.take() {
+            let stopped_port = s.port;
             s.running.store(false, Ordering::SeqCst);
+            if let Ok(mut b) = bus().lock() {
+                b.subscribers.clear();
+            }
             // Wake accept() immediately with a loopback connect.
             let _ = TcpStream::connect(("127.0.0.1", s.port));
             if let Some(handle) = s.handle.take() {
                 let _ = handle.join();
             }
+            return Some(stopped_port);
         }
+        None
     }
 }
 
@@ -536,12 +594,12 @@ pub fn event_stream_start(
 
 #[tauri::command]
 pub fn event_stream_stop(state: State<'_, EventStreamState>) -> EventStreamStatus {
-    state.stop();
+    let port = state.stop().unwrap_or(DEFAULT_EVENT_PORT);
     let (subs, buf) = subscriber_and_buffer_counts();
     EventStreamStatus {
         running: false,
-        port: DEFAULT_EVENT_PORT,
-        url: format!("http://127.0.0.1:{DEFAULT_EVENT_PORT}/events"),
+        port,
+        url: format!("http://127.0.0.1:{port}/events"),
         subscribers: subs,
         buffered: buf,
         dropped_events: dropped_event_count(),
@@ -769,13 +827,14 @@ mod origin_matrix_tests {
             assert!(resp.starts_with("HTTP/1.1 403"), "spoofed Origin {origin} not rejected: {resp}");
             assert!(!resp.contains("data:"), "event frame leaked for Origin {origin}");
         }
-        // Missing Host is rejected, not allowed through. Use a disallowed Origin
-        // so the server answers 403 immediately instead of streaming SSE.
-        let resp = raw_event_request("", "https://evil.com", "/events");
-        assert!(
-            resp.starts_with("HTTP/1.1 400") || resp.starts_with("HTTP/1.1 403"),
-            "missing Host should be rejected: {resp}"
-        );
+        // Missing Host must return 403 even with a valid or empty Origin.
+        for origin in ["http://127.0.0.1:5173", ""] {
+            let resp = raw_event_request("", origin, "/events");
+            assert!(
+                resp.starts_with("HTTP/1.1 403"),
+                "missing Host with Origin {origin:?} must return 403: {resp}"
+            );
+        }
     }
 
     #[test]

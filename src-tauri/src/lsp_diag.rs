@@ -11,6 +11,77 @@ use std::path::Path;
 use std::process::Command;
 
 const MAX_DIAGNOSTICS: usize = 500;
+const DIAG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn run_diag_cmd(mut cmd: Command) -> Option<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = cmd
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let stdout_handle = child.stdout.take().map(|mut r| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = r.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_handle = child.stderr.take().map(|mut r| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = r.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if start.elapsed() >= DIAG_TIMEOUT {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(_) => return None,
+        }
+    };
+    let stdout = stdout_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr = stderr_handle.and_then(|h| h.join().ok()).unwrap_or_default();
+    Some(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Splits a diagnostic line into `(file, line, column, message)` while
+/// preserving a leading Windows drive prefix like `C:\...` or `D:/...`.
+fn split_file_line_col_msg(t: &str) -> Option<(String, usize, usize, String)> {
+    let bytes = t.as_bytes();
+    let (prefix, rest) = if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        (&t[..2], &t[2..])
+    } else {
+        ("", t)
+    };
+    let mut parts = rest.splitn(4, ':');
+    let file_part = parts.next()?;
+    let ln_str = parts.next()?;
+    let col_str = parts.next()?;
+    let msg = parts.next()?;
+    let line_no = ln_str.trim().parse::<usize>().ok()?;
+    let col_no = col_str.trim().parse::<usize>().unwrap_or(1);
+    Some((
+        format!("{prefix}{}", file_part.trim()).replace('\\', "/"),
+        line_no,
+        col_no,
+        msg.trim().chars().take(240).collect(),
+    ))
+}
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -48,21 +119,15 @@ pub fn parse_cargo_short(output: &str) -> Vec<LspDiagnostic> {
         } else {
             continue;
         };
-        let mut parts = t.splitn(4, ':');
-        let Some(file) = parts.next() else { continue };
-        let Some(ln_str) = parts.next() else { continue };
-        let Some(col_str) = parts.next() else { continue };
-        let Some(msg) = parts.next() else { continue };
-        let Ok(line_no) = ln_str.trim().parse::<usize>() else {
+        let Some((file, line_no, col_no, message)) = split_file_line_col_msg(t) else {
             continue;
         };
-        let col_no = col_str.trim().parse::<usize>().unwrap_or(1);
         hits.push(LspDiagnostic {
-            file: file.trim().replace('\\', "/"),
+            file,
             line: line_no,
             column: col_no,
             severity: severity.to_string(),
-            message: msg.trim().chars().take(240).collect(),
+            message,
             source: "rustc".to_string(),
         });
         if hits.len() >= MAX_DIAGNOSTICS {
@@ -116,16 +181,15 @@ fn run_cargo_diag(root: &Path) -> Option<(bool, Vec<LspDiagnostic>)> {
     } else {
         return None;
     };
-    let out = crate::util::no_window(Command::new("cargo"))
-        .args([
-            "check",
-            "--manifest-path",
-            &manifest.to_string_lossy(),
-            "--message-format=short",
-        ])
-        .current_dir(root)
-        .output()
-        .ok()?;
+    let mut cmd = crate::util::no_window(Command::new("cargo"));
+    cmd.args([
+        "check",
+        "--manifest-path",
+        &manifest.to_string_lossy(),
+        "--message-format=short",
+    ])
+    .current_dir(root);
+    let out = run_diag_cmd(cmd)?;
     let combined = format!(
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
@@ -150,32 +214,23 @@ fn run_tsc_diag(root: &Path) -> Option<(bool, Vec<LspDiagnostic>)> {
         .join("typescript")
         .join("bin")
         .join("tsc");
+    let npx_bin = if cfg!(windows) { "npx.cmd" } else { "npx" };
     let out = if tsc_js.is_file() {
-        match crate::util::no_window(Command::new("node"))
-            .args([tsc_js.to_string_lossy().as_ref(), "--noEmit"])
-            .current_dir(&project_dir)
-            .output()
-        {
-            Ok(o) => o,
-            Err(_) => crate::util::no_window(Command::new("npx.cmd"))
+        let mut cmd = crate::util::no_window(Command::new("node"));
+        cmd.args([tsc_js.to_string_lossy().as_ref(), "--noEmit"])
+            .current_dir(&project_dir);
+        run_diag_cmd(cmd).or_else(|| {
+            let mut fallback = crate::util::no_window(Command::new(npx_bin));
+            fallback
                 .args(["--no-install", "tsc", "--noEmit"])
-                .current_dir(&project_dir)
-                .output()
-                .ok()?,
-        }
+                .current_dir(&project_dir);
+            run_diag_cmd(fallback)
+        })?
     } else {
-        match crate::util::no_window(Command::new("npx.cmd"))
-            .args(["--no-install", "tsc", "--noEmit"])
-            .current_dir(&project_dir)
-            .output()
-        {
-            Ok(o) => o,
-            Err(_) => crate::util::no_window(Command::new("npx"))
-                .args(["--no-install", "tsc", "--noEmit"])
-                .current_dir(&project_dir)
-                .output()
-                .ok()?,
-        }
+        let mut cmd = crate::util::no_window(Command::new(npx_bin));
+        cmd.args(["--no-install", "tsc", "--noEmit"])
+            .current_dir(&project_dir);
+        run_diag_cmd(cmd)?
     };
     let combined = format!(
         "{}\n{}",
@@ -191,18 +246,9 @@ pub fn parse_ruff_concise(output: &str) -> Vec<LspDiagnostic> {
     let mut hits = Vec::new();
     for line in output.lines() {
         let t = line.trim();
-        let mut parts = t.splitn(4, ':');
-        let Some(file) = parts.next() else { continue };
-        let Some(ln_str) = parts.next() else { continue };
-        let Some(col_str) = parts.next() else { continue };
-        let Some(msg) = parts.next() else { continue };
-        let Ok(line_no) = ln_str.trim().parse::<usize>() else {
+        let Some((file, line_no, col_no, msg_trim)) = split_file_line_col_msg(t) else {
             continue;
         };
-        let Ok(col_no) = col_str.trim().parse::<usize>() else {
-            continue;
-        };
-        let msg_trim = msg.trim();
         if msg_trim.is_empty() {
             continue;
         }
@@ -216,11 +262,11 @@ pub fn parse_ruff_concise(output: &str) -> Vec<LspDiagnostic> {
             "warning"
         };
         hits.push(LspDiagnostic {
-            file: file.trim().replace('\\', "/"),
+            file,
             line: line_no,
             column: col_no,
             severity: severity.to_string(),
-            message: msg_trim.chars().take(240).collect(),
+            message: msg_trim,
             source: "ruff".to_string(),
         });
         if hits.len() >= MAX_DIAGNOSTICS {
@@ -365,11 +411,11 @@ fn run_python_diag(root: &Path) -> Option<(String, bool, Vec<LspDiagnostic>)> {
     if !has_python_files(root) {
         return None;
     }
-    if let Ok(out) = crate::util::no_window(Command::new("ruff"))
+    let mut ruff_cmd = crate::util::no_window(Command::new("ruff"));
+    ruff_cmd
         .args(["check", "--output-format", "concise", "."])
-        .current_dir(root)
-        .output()
-    {
+        .current_dir(root);
+    if let Some(out) = run_diag_cmd(ruff_cmd) {
         let combined = format!(
             "{}\n{}",
             String::from_utf8_lossy(&out.stdout),
@@ -377,11 +423,9 @@ fn run_python_diag(root: &Path) -> Option<(String, bool, Vec<LspDiagnostic>)> {
         );
         return Some(("ruff".to_string(), out.status.success(), parse_ruff_concise(&combined)));
     }
-    if let Ok(out) = crate::util::no_window(Command::new("pyright"))
-        .args(["--outputjson"])
-        .current_dir(root)
-        .output()
-    {
+    let mut pyright_cmd = crate::util::no_window(Command::new("pyright"));
+    pyright_cmd.args(["--outputjson"]).current_dir(root);
+    if let Some(out) = run_diag_cmd(pyright_cmd) {
         let stdout = String::from_utf8_lossy(&out.stdout);
         return Some(("pyright".to_string(), out.status.success(), parse_pyright_json(&stdout)));
     }

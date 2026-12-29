@@ -151,12 +151,12 @@ pub fn default_router_config() -> RouterConfig {
             },
             RouteEntry {
                 id: "opencode-go-kimi-k3".to_string(),
-                provider: "opencode".to_string(),
+                provider: "opencode-go".to_string(),
                 model: "opencode-go/kimi-k3".to_string(),
                 tier: ModelTier::Balanced,
                 input_cost_per_m: 0.60,
                 output_cost_per_m: 2.40,
-                secret_name: None,
+                secret_name: Some("opencode_api_key".to_string()),
                 enabled: true,
                 priority: 10,
                 max_context_tokens: 200_000,
@@ -518,8 +518,7 @@ pub fn route_with_budget_guard(
 
 pub fn route_task_internal(req: RouteRequest) -> Result<RouteDecision, String> {
     let cfg = load_router_config_internal()?;
-    let open_breakers = crate::governor::open_breaker_ids();
-    select_route(&cfg, &req, &open_breakers)
+    select_route(&cfg, &req, &[])
 }
 
 #[tauri::command]

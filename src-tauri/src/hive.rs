@@ -3,9 +3,11 @@ use serde_json::Value;
 use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 const MAX_BOARD_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_TASK_BYTES: u64 = 5 * 1024 * 1024;
+static TASKS_LOCK: Mutex<()> = Mutex::new(());
 
 fn valid_agent_id(id: &str) -> bool {
     !id.is_empty()
@@ -78,27 +80,58 @@ pub fn hive_read_memory(agent_id: String) -> Result<String, String> {
     if !valid_agent_id(&agent_id) {
         return Err("invalid agent id".to_string());
     }
-    let path = hive_root()?.join("agents").join(&agent_id).join("memory.md");
-    if !path.exists() {
-        return Ok(String::new());
+    let dir = hive_root()?.join("agents").join(&agent_id);
+    let mem_path = dir.join("memory.md");
+    let mut out = if mem_path.exists() {
+        read_capped(&mem_path, MAX_BOARD_BYTES)?
+    } else {
+        String::new()
+    };
+    let handoff_path = dir.join("handoff.md");
+    if handoff_path.exists() {
+        let handoff = read_capped(&handoff_path, MAX_BOARD_BYTES)?;
+        if !handoff.trim().is_empty() {
+            if !out.is_empty() {
+                out.push_str("\n\n---\n\n");
+            }
+            out.push_str(&handoff);
+        }
     }
-    read_capped(&path, MAX_BOARD_BYTES)
+    Ok(out)
+}
+
+fn validate_tasks_shape(val: &Value) -> Result<(), String> {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| "Invalid tasks.json: expected a JSON object".to_string())?;
+    if let Some(tasks) = obj.get("tasks") {
+        if !tasks.is_array() {
+            return Err("Invalid tasks.json: \"tasks\" must be an array".to_string());
+        }
+    }
+    Ok(())
 }
 
 /// Reads `<hive>/tasks.json`, returning `{ tasks: [] }` when missing.
 #[tauri::command]
 pub fn hive_read_tasks() -> Result<Value, String> {
+    let _g = TASKS_LOCK.lock().map_err(|_| "tasks lock poisoned")?;
     let path = hive_root()?.join("tasks.json");
     if !path.exists() {
         return Ok(serde_json::json!({ "tasks": [] }));
     }
     let raw = read_capped(&path, MAX_TASK_BYTES)?;
-    serde_json::from_str(&raw).map_err(|e| format!("Invalid tasks.json: {e}"))
+    let val: Value =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid tasks.json: {e}"))?;
+    validate_tasks_shape(&val)?;
+    Ok(val)
 }
 
 /// Atomically writes `<hive>/tasks.json`.
 #[tauri::command]
 pub fn hive_write_tasks(payload: Value) -> Result<Value, String> {
+    validate_tasks_shape(&payload)?;
+    let _g = TASKS_LOCK.lock().map_err(|_| "tasks lock poisoned")?;
     let path = hive_root()?.join("tasks.json");
     write_json_atomic(&path, &payload, MAX_TASK_BYTES)?;
     Ok(payload)
@@ -132,7 +165,7 @@ pub fn ensure_harness_home() -> Result<Value, String> {
 pub fn hive_health() -> Value {
     let root = hive_root().ok();
     serde_json::json!({
-        "ok": true,
+        "ok": root.is_some(),
         "backend": "rust",
         "version": env!("CARGO_PKG_VERSION"),
         "hiveRoot": root.map(|p| p.to_string_lossy().to_string())

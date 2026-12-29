@@ -100,8 +100,38 @@ pub struct ToolHookEvent {
     pub ok: bool,
 }
 
+fn contains_sk_secret(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i + 3 <= bytes.len() {
+        if &bytes[i..i + 3] == b"sk-" {
+            let boundary_before = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            if boundary_before {
+                let rest = &bytes[i + 3..];
+                let token_len = rest
+                    .iter()
+                    .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_' || **b == b'-')
+                    .count();
+                if rest.starts_with(b"ant-")
+                    || rest.starts_with(b"proj-")
+                    || token_len >= 12
+                {
+                    return true;
+                }
+                if i > 0 && (bytes[i - 1] == b'=' || bytes[i - 1] == b':' || bytes[i - 1] == b' ')
+                    && token_len >= 6
+                {
+                    return true;
+                }
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 fn redact_and_bound(text: &str) -> String {
-    let redacted = if text.contains("sk-")
+    let redacted = if contains_sk_secret(text)
         || text.contains("ghp_")
         || text.contains("Bearer ")
         || text.to_ascii_lowercase().contains("password=")

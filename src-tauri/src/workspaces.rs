@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::State;
 
-const MAX_WORKSPACES: usize = 32;
+const MAX_WORKSPACES: usize = 256;
 static WS_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Default)]
@@ -94,6 +94,23 @@ fn read_store() -> Result<WorkspaceStore, String> {
     }
     let raw = fs::read_to_string(&path).map_err(|e| format!("Failed reading workspaces: {e}"))?;
     serde_json::from_str(&raw).map_err(|e| format!("Invalid workspaces.json: {e}"))
+}
+
+/// Returns the active workspace's configured `hive_dir` if present and non-empty.
+#[allow(dead_code)]
+pub(crate) fn active_workspace_hive_dir() -> Option<PathBuf> {
+    let store = read_store().ok()?;
+    let active = store
+        .workspaces
+        .iter()
+        .find(|w| w.id == store.active_id)
+        .or_else(|| store.workspaces.first())?;
+    let trimmed = active.hive_dir.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(trimmed))
+    }
 }
 
 fn write_store(store: &WorkspaceStore) -> Result<(), String> {

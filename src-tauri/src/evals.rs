@@ -2,14 +2,13 @@ use crate::context::{ox_repo_map, ox_symbol_search, ox_trim_output};
 use crate::util::{hive_root, now_epoch_ms, read_json_capped, required_json_field, write_json_atomic};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 use tauri::State;
 
-const MAX_HISTORY: usize = 50;
+const MAX_HISTORY: usize = 500;
 const MAX_HISTORY_BYTES: u64 = 2 * 1024 * 1024;
 static EVAL_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -79,69 +78,105 @@ fn compute_comparison(base: &EvalRun, cand: &EvalRun) -> EvalComparison {
 }
 
 /// Runs the built-in KOVA AGENT harness benchmark suite on a repo directory
-/// and persists the run to `<hive>/eval-history.json` (last 50 runs).
+/// and persists the run to `<hive>/eval-history.json` (last 500 runs).
 #[tauri::command]
-pub fn evals_run(
+pub async fn evals_run(
     lock: State<'_, EvalsLock>,
     repo_cwd: Option<String>,
     label: Option<String>,
 ) -> Result<EvalRun, String> {
     let run_start = Instant::now();
-    let dir = if let Some(ref raw) = repo_cwd {
-        fs::canonicalize(raw.trim()).map_err(|e| format!("invalid repo_cwd: {e}"))?
-    } else {
-        std::env::current_dir().map_err(|e| format!("cwd error: {e}"))?
+    let dir = match repo_cwd.as_deref() {
+        Some(raw) => {
+            let trusted = crate::harness::read_trusted_repos()?;
+            crate::harness::resolve_trusted_repo_with_list(Some(raw.to_string()), &trusted)?
+        }
+        None => std::env::current_dir().map_err(|e| format!("cwd error: {e}"))?,
     };
     let dir_str = dir.to_string_lossy().to_string();
 
-    let mut cases = Vec::new();
+    let (cases, map_bytes, trim_saved_pct) = crate::util::run_blocking({
+        let dir_str = dir_str.clone();
+        move || {
+            let mut cases = Vec::new();
 
-    // Case 1: Deterministic Repo Map generation
-    let t0 = Instant::now();
-    let map_res = ox_repo_map(Some(dir_str.clone()), Some(12 * 1024));
-    let (map_bytes, map_ok, map_detail) = match map_res {
-        Ok(m) => (
-            m.bytes,
-            m.files_scanned > 0,
-            format!("{} files, {} bytes{}", m.files_scanned, m.bytes, if m.truncated { " (capped)" } else { "" }),
-        ),
-        Err(e) => (0, false, e),
-    };
-    cases.push(EvalCaseResult {
-        name: "repo_map".to_string(),
-        ok: map_ok,
-        duration_ms: t0.elapsed().as_millis() as u64,
-        detail: map_detail,
-    });
+            // Case 1: Deterministic Repo Map generation
+            let t0 = Instant::now();
+            let map_res = ox_repo_map(Some(dir_str.clone()), Some(256 * 1024));
+            let (map_bytes, map_ok, map_detail) = match map_res {
+                Ok(m) => (
+                    m.bytes,
+                    m.files_scanned > 0,
+                    format!(
+                        "{} files, {} bytes{}",
+                        m.files_scanned,
+                        m.bytes,
+                        if m.truncated { " (capped)" } else { "" }
+                    ),
+                ),
+                Err(e) => (0, false, e),
+            };
+            cases.push(EvalCaseResult {
+                name: "repo_map".to_string(),
+                ok: map_ok,
+                duration_ms: t0.elapsed().as_millis() as u64,
+                detail: map_detail,
+            });
 
-    // Case 2: Log Trimmer token-savings benchmark
-    let t1 = Instant::now();
-    let noisy = format!(
-        "{}\n\x1b[31merror[E0425]: cannot find value `x`\x1b[0m\n{}",
-        "Compiling dep v1.0.0\n".repeat(40),
-        "warning: unused variable\n".repeat(25)
-    );
-    let trim = ox_trim_output(noisy, Some(25));
-    cases.push(EvalCaseResult {
-        name: "trim_output".to_string(),
-        ok: trim.saved_pct >= 50.0 && !trim.output.contains("\x1b["),
-        duration_ms: t1.elapsed().as_millis() as u64,
-        detail: format!("saved {:.1}% ({} -> {} bytes)", trim.saved_pct, trim.original_bytes, trim.trimmed_bytes),
-    });
+            // Case 2: Log Trimmer token-savings benchmark
+            let t1 = Instant::now();
+            let noisy = format!(
+                "{}\n\x1b[31merror[E0425]: cannot find value `x`\x1b[0m\n{}",
+                "Compiling dep v1.0.0\n".repeat(40),
+                "warning: unused variable\n".repeat(25)
+            );
+            let trim = ox_trim_output(noisy, Some(25));
+            cases.push(EvalCaseResult {
+                name: "trim_output".to_string(),
+                ok: trim.saved_pct >= 50.0 && !trim.output.contains("\x1b["),
+                duration_ms: t1.elapsed().as_millis() as u64,
+                detail: format!(
+                    "saved {:.1}% ({} -> {} bytes)",
+                    trim.saved_pct, trim.original_bytes, trim.trimmed_bytes
+                ),
+            });
 
-    // Case 3: Bounded symbol search speed
-    let t2 = Instant::now();
-    let sym_res = ox_symbol_search("fn".to_string(), Some(dir_str.clone()));
-    let (sym_ok, sym_detail) = match sym_res {
-        Ok(hits) => (true, format!("{} hit(s)", hits.len())),
-        Err(e) => (false, e),
-    };
-    cases.push(EvalCaseResult {
-        name: "symbol_search".to_string(),
-        ok: sym_ok,
-        duration_ms: t2.elapsed().as_millis() as u64,
-        detail: sym_detail,
-    });
+            // Case 3: Bounded symbol search speed
+            let t2 = Instant::now();
+            let sym_tokens = ["fn", "function", "def", "class", "const", "export"];
+            let mut chosen_hits = None;
+            let mut chosen_err = None;
+            for tok in sym_tokens {
+                match ox_symbol_search(tok.to_string(), Some(dir_str.clone())) {
+                    Ok(hits) if !hits.is_empty() => {
+                        chosen_hits = Some((tok, hits.len()));
+                        break;
+                    }
+                    Ok(_) => continue,
+                    Err(e) => {
+                        chosen_err = Some(e);
+                        break;
+                    }
+                }
+            }
+            let (sym_ok, sym_detail) = if let Some((tok, n)) = chosen_hits {
+                (true, format!("{n} hit(s) for '{tok}'"))
+            } else if let Some(e) = chosen_err {
+                (false, e)
+            } else {
+                (false, "0 hits for common symbol tokens".to_string())
+            };
+            cases.push(EvalCaseResult {
+                name: "symbol_search".to_string(),
+                ok: sym_ok,
+                duration_ms: t2.elapsed().as_millis() as u64,
+                detail: sym_detail,
+            });
+
+            Ok::<_, String>((cases, map_bytes, trim.saved_pct))
+        }
+    })
+    .await?;
 
     let passed = cases.iter().filter(|c| c.ok).count();
     let total = cases.len();
@@ -165,7 +200,7 @@ pub fn evals_run(
         pass_rate_pct,
         duration_ms: run_start.elapsed().as_millis() as u64,
         repo_map_bytes: map_bytes,
-        trim_saved_pct: trim.saved_pct,
+        trim_saved_pct,
         cases,
     };
 
@@ -229,78 +264,85 @@ pub struct ContextBenchmark {
 /// Measures real `ox_repo_map` cold vs cached latency, `ox_trim_output` token savings,
 /// `ox_outline` compression on a representative file, and auto-discovered instruction files.
 #[tauri::command]
-pub fn evals_benchmark_context(repo_cwd: Option<String>) -> Result<ContextBenchmark, String> {
-    let dir = if let Some(ref raw) = repo_cwd {
-        fs::canonicalize(raw.trim()).map_err(|e| format!("invalid repo_cwd: {e}"))?
-    } else {
-        std::env::current_dir().map_err(|e| format!("cwd error: {e}"))?
+pub async fn evals_benchmark_context(repo_cwd: Option<String>) -> Result<ContextBenchmark, String> {
+    let dir = match repo_cwd.as_deref() {
+        Some(raw) => {
+            let trusted = crate::harness::read_trusted_repos()?;
+            crate::harness::resolve_trusted_repo_with_list(Some(raw.to_string()), &trusted)?
+        }
+        None => std::env::current_dir().map_err(|e| format!("cwd error: {e}"))?,
     };
     let dir_str = dir.to_string_lossy().to_string();
 
-    let t0 = Instant::now();
-    let first = ox_repo_map(Some(dir_str.clone()), Some(12 * 1024))?;
-    let first_call_ms = t0.elapsed().as_millis() as u64;
+    crate::util::run_blocking(move || {
+        let _ = crate::context::ox_cache_clear();
 
-    let t1 = Instant::now();
-    let second = ox_repo_map(Some(dir_str.clone()), Some(12 * 1024))?;
-    let cached_call_ms = t1.elapsed().as_millis() as u64;
+        let t0 = Instant::now();
+        let first = ox_repo_map(Some(dir_str.clone()), Some(256 * 1024))?;
+        let first_call_ms = t0.elapsed().as_millis() as u64;
 
-    let noisy = format!(
-        "{}\n\x1b[31merror[E0425]: cannot find value `x`\x1b[0m\n{}",
-        "Compiling dep v1.0.0\n".repeat(40),
-        "warning: unused variable\n".repeat(25)
-    );
-    let trim = ox_trim_output(noisy, Some(25));
+        let t1 = Instant::now();
+        let second = ox_repo_map(Some(dir_str.clone()), Some(256 * 1024))?;
+        let cached_call_ms = t1.elapsed().as_millis() as u64;
 
-    // Measure cold vs cached outline latency and savings on the top PageRank file.
-    let top_file = first
-        .map
-        .lines()
-        .find(|line| !line.starts_with(' ') && !line.trim().is_empty())
-        .map(|rel| rel.trim().to_string());
-    let (
-        outline_bytes,
-        outline_saved_pct,
-        outline_first_call_ms,
-        outline_cached_call_ms,
-        outline_second_call_was_cached,
-    ) = if let Some(rel) = top_file {
-        let to0 = Instant::now();
-        let o1 = crate::context::ox_outline(rel.clone(), Some(dir_str.clone())).ok();
-        let o_cold = to0.elapsed().as_millis() as u64;
-        let to1 = Instant::now();
-        let o2 = crate::context::ox_outline(rel, Some(dir_str.clone())).ok();
-        let o_warm = to1.elapsed().as_millis() as u64;
-        (
-            o1.as_ref().map(|o| o.outline_bytes).unwrap_or(0),
-            o1.as_ref().map(|o| o.saved_pct).unwrap_or(0.0),
-            o_cold,
-            o_warm,
-            o2.map(|o| o.cached).unwrap_or(false),
-        )
-    } else {
-        (0, 0.0, 0, 0, false)
-    };
+        let noisy = format!(
+            "{}\n\x1b[31merror[E0425]: cannot find value `x`\x1b[0m\n{}",
+            "Compiling dep v1.0.0\n".repeat(40),
+            "warning: unused variable\n".repeat(25)
+        );
+        let trim = ox_trim_output(noisy, Some(25));
 
-    let discovered_context_files = crate::context::ox_discover_context(Some(dir_str.clone()))
-        .map(|d| d.files.len())
-        .unwrap_or(0);
+        // Measure cold vs cached outline latency and savings on the top PageRank file.
+        let top_file = first
+            .map
+            .lines()
+            .find(|line| !line.starts_with(' ') && !line.trim().is_empty())
+            .map(|rel| rel.trim().to_string());
+        let (
+            outline_bytes,
+            outline_saved_pct,
+            outline_first_call_ms,
+            outline_cached_call_ms,
+            outline_second_call_was_cached,
+        ) = if let Some(rel) = top_file {
+            let to0 = Instant::now();
+            let o1 = crate::context::ox_outline(rel.clone(), Some(dir_str.clone())).ok();
+            let o_cold = to0.elapsed().as_millis() as u64;
+            let to1 = Instant::now();
+            let o2 = crate::context::ox_outline(rel, Some(dir_str.clone())).ok();
+            let o_warm = to1.elapsed().as_millis() as u64;
+            (
+                o1.as_ref().map(|o| o.outline_bytes).unwrap_or(0),
+                o1.as_ref().map(|o| o.saved_pct).unwrap_or(0.0),
+                o_cold,
+                o_warm,
+                o2.map(|o| o.cached).unwrap_or(false),
+            )
+        } else {
+            (0, 0.0, 0, 0, false)
+        };
 
-    Ok(ContextBenchmark {
-        repo_cwd: dir_str,
-        files_scanned: first.files_scanned,
-        repo_map_bytes: first.bytes,
-        first_call_ms,
-        cached_call_ms,
-        second_call_was_cached: second.cached,
-        trim_saved_pct: trim.saved_pct,
-        outline_bytes,
-        outline_saved_pct,
-        outline_first_call_ms,
-        outline_cached_call_ms,
-        outline_second_call_was_cached,
-        discovered_context_files,
+        let discovered_context_files = crate::context::ox_discover_context(Some(dir_str.clone()))
+            .map(|d| d.files.len())
+            .unwrap_or(0);
+
+        Ok(ContextBenchmark {
+            repo_cwd: dir_str,
+            files_scanned: first.files_scanned,
+            repo_map_bytes: first.bytes,
+            first_call_ms,
+            cached_call_ms,
+            second_call_was_cached: second.cached,
+            trim_saved_pct: trim.saved_pct,
+            outline_bytes,
+            outline_saved_pct,
+            outline_first_call_ms,
+            outline_cached_call_ms,
+            outline_second_call_was_cached,
+            discovered_context_files,
+        })
     })
+    .await
 }
 
 #[allow(dead_code)]
@@ -348,22 +390,27 @@ pub fn score_coding_suite(
     tasks: &[CodingBenchmarkTask],
     outcomes: &[CodingTaskOutcome],
 ) -> CodingSuiteReport {
+    let mut seen = std::collections::HashMap::<&str, &CodingTaskOutcome>::new();
+    for o in outcomes {
+        seen.insert(o.id.as_str(), o);
+    }
+    let deduped: Vec<&CodingTaskOutcome> = seen.into_values().collect();
     let total = tasks.len();
-    let passed = outcomes.iter().filter(|o| o.passed).count();
+    let passed = deduped.iter().filter(|o| o.passed).count().min(total);
     let pass_rate_pct = if total == 0 {
         0.0
     } else {
         (passed as f32 / total as f32) * 100.0
     };
-    let mut turns: Vec<usize> = outcomes.iter().map(|o| o.turns).collect();
+    let mut turns: Vec<usize> = deduped.iter().map(|o| o.turns).collect();
     turns.sort_unstable();
     let median_turns = if turns.is_empty() {
         0
     } else {
         turns[turns.len() / 2]
     };
-    let total_latency_ms = outcomes.iter().map(|o| o.latency_ms).sum();
-    let total_tokens = outcomes.iter().map(|o| o.tokens).sum();
+    let total_latency_ms = deduped.iter().map(|o| o.latency_ms).sum();
+    let total_tokens = deduped.iter().map(|o| o.tokens).sum();
     CodingSuiteReport {
         total,
         passed,

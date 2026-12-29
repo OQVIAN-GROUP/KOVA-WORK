@@ -11,11 +11,11 @@ use tauri::{AppHandle, Emitter, State};
 
 const DEFAULT_PORT: u16 = 47821;
 const MAX_BODY_BYTES: usize = 1024 * 1024;
-const MAX_STORED_PAYLOAD_BYTES: usize = 64 * 1024;
+const MAX_STORED_PAYLOAD_BYTES: usize = 512 * 1024;
 const MAX_HEADERS: usize = 64;
 const MAX_HEADER_BYTES: usize = 32 * 1024;
-const MAX_EVENTS: usize = 100;
-const MAX_CONCURRENT_CONNECTIONS: usize = 8;
+const MAX_EVENTS: usize = 1000;
+const MAX_CONCURRENT_CONNECTIONS: usize = 64;
 const HOOK_RATE_WINDOW_MS: u64 = 10_000;
 const HOOK_RATE_MAX_REQUESTS: usize = 60;
 const HOOK_RATE_MAX_CLIENTS: usize = 1_024;
@@ -64,12 +64,22 @@ struct RunningHandle {
     thread: Option<JoinHandle<()>>,
 }
 
-#[derive(Default)]
 pub struct WebhookServerState {
     running: Arc<AtomicBool>,
     port: Arc<Mutex<u16>>,
     events: Arc<Mutex<Vec<WebhookEventRecord>>>,
     handle: Mutex<Option<RunningHandle>>,
+}
+
+impl Default for WebhookServerState {
+    fn default() -> Self {
+        Self {
+            running: Arc::new(AtomicBool::new(false)),
+            port: Arc::new(Mutex::new(DEFAULT_PORT)),
+            events: Arc::new(Mutex::new(Vec::new())),
+            handle: Mutex::new(None),
+        }
+    }
 }
 
 impl WebhookServerState {
@@ -172,7 +182,7 @@ fn parse_http_request(stream: &mut TcpStream) -> ParseOutcome {
     let method = method.to_ascii_uppercase();
     let path = raw_path.split('?').next().unwrap_or("/").to_string();
 
-    let mut headers = HashMap::new();
+    let mut headers: HashMap<String, String> = HashMap::new();
     for line in lines {
         if line.is_empty() {
             continue;
@@ -187,14 +197,18 @@ fn parse_http_request(stream: &mut TcpStream) -> ParseOutcome {
         if key.is_empty() {
             return ParseOutcome::BadRequest("malformed header");
         }
-        if headers.contains_key(&key) {
-            return ParseOutcome::BadRequest(if key == "host" {
-                "duplicate host"
-            } else {
-                "duplicate header"
-            });
+        if let Some(existing) = headers.get_mut(&key) {
+            if key == "host" {
+                return ParseOutcome::BadRequest("duplicate host");
+            }
+            if key == "content-length" || key == "transfer-encoding" {
+                return ParseOutcome::BadRequest("duplicate header");
+            }
+            existing.push_str(", ");
+            existing.push_str(v.trim());
+        } else {
+            headers.insert(key, v.trim().to_string());
         }
-        headers.insert(key, v.trim().to_string());
     }
 
     if headers
@@ -344,29 +358,32 @@ fn verify_secret_value(expected: Option<&str>, provided: Option<&str>) -> bool {
     constant_time_eq(exp.as_bytes(), prov.as_bytes())
 }
 
-/// Fail-closed webhook authentication: checks Secret Vault first (`webhook_<hook_id>`),
-/// then falls back to `config.json` triggers. Rejects on errors, unknown hooks, or empty/whitespace secrets.
+/// Fail-closed webhook authentication: checks `config.json` `enabled: false` first,
+/// then Secret Vault (`webhook_<hook_id>`), then `config.json` trigger secret.
+/// Rejects on errors, disabled hooks, unknown hooks, or empty/whitespace secrets.
 fn verify_hook_secret(hook_id: &str, provided: Option<&str>) -> bool {
+    if let Ok(cfg) = crate::config::config_read() {
+        if let Some(list) = cfg.get("webhookTriggers").and_then(|v| v.as_array()) {
+            for t in list {
+                let tid = t.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                if tid == hook_id {
+                    let enabled = t.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
+                    if !enabled {
+                        return false;
+                    }
+                    let vault_key = format!("webhook_{hook_id}");
+                    if let Some(vault_secret) = crate::secrets::read_secret_internal(&vault_key) {
+                        return verify_secret_value(Some(&vault_secret), provided);
+                    }
+                    let expected = t.get("secret").and_then(|v| v.as_str());
+                    return verify_secret_value(expected, provided);
+                }
+            }
+        }
+    }
     let vault_key = format!("webhook_{hook_id}");
     if let Some(vault_secret) = crate::secrets::read_secret_internal(&vault_key) {
         return verify_secret_value(Some(&vault_secret), provided);
-    }
-    let Ok(cfg) = crate::config::config_read() else {
-        return false;
-    };
-    let Some(list) = cfg.get("webhookTriggers").and_then(|v| v.as_array()) else {
-        return false;
-    };
-    for t in list {
-        let tid = t.get("id").and_then(|v| v.as_str()).unwrap_or("");
-        if tid == hook_id {
-            let enabled = t.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false);
-            let expected = t.get("secret").and_then(|v| v.as_str());
-            if !enabled {
-                return false;
-            }
-            return verify_secret_value(expected, provided);
-        }
     }
     false
 }
@@ -515,7 +532,10 @@ pub fn webhook_server_start(
                                         );
                                     } else if !verify_hook_secret(
                                         hook_id,
-                                        headers.get("x-md-webhook-secret").map(|s| s.as_str()),
+                                        headers
+                                            .get("x-kova-webhook-secret")
+                                            .or_else(|| headers.get("x-md-webhook-secret"))
+                                            .map(|s| s.as_str()),
                                     ) {
                                         send_http(
                                             &mut stream,
@@ -529,13 +549,63 @@ pub fn webhook_server_start(
                                             id: format!("wh-{}-{seq}", now_epoch_ms()),
                                             hook_id: hook_id.to_string(),
                                             received_at: now_epoch_ms(),
-                                            payload,
+                                            payload: payload.clone(),
                                         };
                                         if let Ok(mut list) = events_w.lock() {
                                             list.push(rec.clone());
                                             if list.len() > MAX_EVENTS {
                                                 let drop_n = list.len() - MAX_EVENTS;
                                                 list.drain(0..drop_n);
+                                            }
+                                        }
+                                        if let Some(jq) = tauri::Manager::try_state::<
+                                            crate::job_queue::JobQueueState,
+                                        >(&app_w)
+                                        {
+                                            if let Some(issue) = payload.get("issue") {
+                                                let ws_id = payload
+                                                    .get("workspaceId")
+                                                    .and_then(|v| v.as_str())
+                                                    .unwrap_or("company")
+                                                    .to_string();
+                                                let issue_number = issue
+                                                    .get("number")
+                                                    .and_then(|v| v.as_u64())
+                                                    .unwrap_or(seq);
+                                                let title = issue
+                                                    .get("title")
+                                                    .and_then(|v| v.as_str())
+                                                    .unwrap_or("")
+                                                    .to_string();
+                                                let body_txt = issue
+                                                    .get("body")
+                                                    .and_then(|v| v.as_str())
+                                                    .unwrap_or("")
+                                                    .to_string();
+                                                let labels: Vec<String> = issue
+                                                    .get("labels")
+                                                    .and_then(|v| v.as_array())
+                                                    .map(|arr| {
+                                                        arr.iter()
+                                                            .filter_map(|l| {
+                                                                l.as_str().or_else(|| {
+                                                                    l.get("name")
+                                                                        .and_then(|n| n.as_str())
+                                                                })
+                                                            })
+                                                            .map(String::from)
+                                                            .collect()
+                                                    })
+                                                    .unwrap_or_default();
+                                                let _ = crate::job_queue::job_enqueue_from_webhook(
+                                                    jq,
+                                                    ws_id,
+                                                    issue_number,
+                                                    title,
+                                                    body_txt,
+                                                    labels,
+                                                    None,
+                                                );
                                             }
                                         }
                                         let _ = app_w.emit("webhook:inbound", rec);
@@ -609,22 +679,22 @@ mod tests {
     }
 
     #[test]
-    fn webhook_payload_is_capped_at_64kb() {
+    fn webhook_payload_is_capped_at_512kb() {
         let small = build_capped_webhook_payload(r#"{"ok":true}"#);
         assert_eq!(small["ok"], true);
 
-        let huge_body = format!(r#"{{"data":"{}"}}"#, "x".repeat(200 * 1024));
+        let huge_body = format!(r#"{{"data":"{}"}}"#, "x".repeat(700 * 1024));
         let capped = build_capped_webhook_payload(&huge_body);
         assert_eq!(capped["truncated"], true);
         assert_eq!(capped["originalBytes"], huge_body.len());
         let encoded_len = serde_json::to_vec(&capped).unwrap().len();
         assert!(
             encoded_len <= MAX_STORED_PAYLOAD_BYTES,
-            "capped payload exceeded 64 KB: {encoded_len}"
+            "capped payload exceeded 512 KB: {encoded_len}"
         );
 
-        // Escaping-heavy payload under 64 KB raw that expands past 64 KB when JSON-encoded.
-        let quotes = "\"".repeat(50 * 1024);
+        // Escaping-heavy payload under 512 KB raw that expands past 512 KB when JSON-encoded.
+        let quotes = "\"".repeat(300 * 1024);
         let capped_quotes = build_capped_webhook_payload(&quotes);
         assert_eq!(capped_quotes["truncated"], true);
         assert!(serde_json::to_vec(&capped_quotes).unwrap().len() <= MAX_STORED_PAYLOAD_BYTES);

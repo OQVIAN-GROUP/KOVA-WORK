@@ -436,6 +436,13 @@ pub fn harness_trusted_repo_remove(
 fn read_stream_capped<R: Read>(mut reader: R) -> String {
     let mut buf = Vec::new();
     let _ = reader.by_ref().take(MAX_CHECK_BYTES).read_to_end(&mut buf);
+    // Drain remaining output so the child never receives SIGPIPE on passing commands.
+    let mut sink = [0u8; 8192];
+    while let Ok(n) = reader.read(&mut sink) {
+        if n == 0 {
+            break;
+        }
+    }
     String::from_utf8_lossy(&buf).to_string()
 }
 
@@ -543,11 +550,19 @@ pub fn harness_verify_blocking(
     }
 
     let mut checks = Vec::new();
+    let npm_bin = if cfg!(windows) { "npm.cmd" } else { "npm" };
     if dir.join("tsconfig.web.json").exists() {
         checks.push(run_check(
             "typecheck:web",
-            if cfg!(windows) { "npm.cmd" } else { "npm" },
+            npm_bin,
             &["run", "typecheck:web"],
+            &dir,
+        ));
+    } else if dir.join("tsconfig.json").exists() && dir.join("package.json").exists() {
+        checks.push(run_check(
+            "typecheck",
+            if cfg!(windows) { "npx.cmd" } else { "npx" },
+            &["--no-install", "tsc", "--noEmit"],
             &dir,
         ));
     }
@@ -558,6 +573,14 @@ pub fn harness_verify_blocking(
             &["check", "--manifest-path", "src-tauri/Cargo.toml"],
             &dir,
         ));
+    } else if dir.join("Cargo.toml").exists() {
+        checks.push(run_check("cargo check", "cargo", &["check"], &dir));
+    }
+    if dir.join("go.mod").exists() {
+        checks.push(run_check("go vet", "go", &["vet", "./..."], &dir));
+    }
+    if dir.join("pyproject.toml").exists() {
+        checks.push(run_check("ruff check", "ruff", &["check", "."], &dir));
     }
     let ok = !checks.is_empty() && checks.iter().all(|c| c.ok);
     crate::events::publish(
@@ -743,6 +766,16 @@ fn remove_worktree_in_trusted_repo(
         }
         return Err(stderr);
     }
+    let branch = format!("ox/{task_id}");
+    let branch_args: &[&str] = if force {
+        &["branch", "-D", &branch]
+    } else {
+        &["branch", "-d", &branch]
+    };
+    let _ = no_window(Command::new("git"))
+        .args(branch_args)
+        .current_dir(&git_dir)
+        .output();
     Ok(true)
 }
 
@@ -1124,18 +1157,18 @@ fn validate_budget_payload(payload: &Value) -> Result<(), String> {
     crate::config::guard_no_secrets(payload)?;
     if let Some(v) = obj.get("maxTurns") {
         let Some(n) = v.as_u64() else {
-            return Err("budgets.maxTurns must be an integer between 1 and 200".to_string());
+            return Err("budgets.maxTurns must be an integer between 1 and 10000".to_string());
         };
-        if !(1..=200).contains(&n) {
-            return Err("budgets.maxTurns must be between 1 and 200".to_string());
+        if !(1..=10_000).contains(&n) {
+            return Err("budgets.maxTurns must be between 1 and 10000".to_string());
         }
     }
     if let Some(v) = obj.get("maxMinutes") {
         let Some(n) = v.as_u64() else {
-            return Err("budgets.maxMinutes must be an integer between 1 and 480".to_string());
+            return Err("budgets.maxMinutes must be an integer between 1 and 10080".to_string());
         };
-        if !(1..=480).contains(&n) {
-            return Err("budgets.maxMinutes must be between 1 and 480".to_string());
+        if !(1..=10_080).contains(&n) {
+            return Err("budgets.maxMinutes must be between 1 and 10080".to_string());
         }
     }
     if let Some(v) = obj.get("maxCostUsd") {
@@ -1320,6 +1353,7 @@ pub fn spawn_routine_scheduler(app: AppHandle) {
         let mut last_error = String::new();
         loop {
             std::thread::sleep(std::time::Duration::from_secs(60));
+            crate::scheduler::dispatch_due_missions(&app);
             let root = match hive_root() {
                 Ok(root) => root,
                 Err(e) => {
@@ -1737,20 +1771,20 @@ pub fn merge_verified_worktree_batch(
     let mut rejected_count = 0usize;
 
     for cand in candidates {
-        let prev_head = Command::new("git")
+        let prev_head = no_window(Command::new("git"))
             .args(["rev-parse", "HEAD"])
             .current_dir(repo_root)
             .output()
             .map_err(|e| format!("git rev-parse HEAD failed: {e}"))?;
         let head_sha = String::from_utf8_lossy(&prev_head.stdout).trim().to_string();
 
-        let merge = Command::new("git")
+        let merge = no_window(Command::new("git"))
             .args(["merge", "--no-ff", "--no-edit", &cand.branch])
             .current_dir(repo_root)
             .output()
             .map_err(|e| format!("git merge failed: {e}"))?;
         if !merge.status.success() {
-            let _ = Command::new("git")
+            let _ = no_window(Command::new("git"))
                 .args(["merge", "--abort"])
                 .current_dir(repo_root)
                 .status();
@@ -1764,14 +1798,13 @@ pub fn merge_verified_worktree_batch(
             continue;
         }
 
-        let verify = if cfg!(windows) {
-            Command::new("cmd").args(["/C", verify_cmd]).current_dir(repo_root).output()
+        let verify_result = if cfg!(windows) {
+            run_check("verify", "cmd", &["/C", verify_cmd], repo_root)
         } else {
-            Command::new("sh").args(["-c", verify_cmd]).current_dir(repo_root).output()
-        }
-        .map_err(|e| format!("verify_cmd spawn failed: {e}"))?;
+            run_check("verify", "sh", &["-c", verify_cmd], repo_root)
+        };
 
-        if verify.status.success() {
+        if verify_result.ok {
             merged_count += 1;
             outcomes.push(WorktreeMergeOutcome {
                 task_id: cand.task_id.clone(),
@@ -1780,7 +1813,7 @@ pub fn merge_verified_worktree_batch(
                 reason: "verified".to_string(),
             });
         } else {
-            let _ = Command::new("git")
+            let _ = no_window(Command::new("git"))
                 .args(["reset", "--hard", &head_sha])
                 .current_dir(repo_root)
                 .status();

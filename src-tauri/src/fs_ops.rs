@@ -153,7 +153,6 @@ pub fn fs_write_text(path: String, content: String) -> Result<(), String> {
     fs::write(&target, content).map_err(|e| format!("write failed for {path}: {e}"))
 }
 
-#[tauri::command]
 pub(crate) fn stat_trusted_paths(paths: &[String], trusted: &[String]) -> Vec<(String, StatInfo)> {
     paths
         .iter()

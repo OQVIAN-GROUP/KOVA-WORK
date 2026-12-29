@@ -43,6 +43,7 @@ fn resolve_git_dir(repo_cwd: Option<String>) -> Result<PathBuf, String> {
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "repo_cwd is required".to_string())?;
     let p = fs::canonicalize(&raw).map_err(|e| format!("invalid repo_cwd: {e}"))?;
+    let p = crate::harness::strip_windows_verbatim(&p);
     if !p.is_dir() {
         return Err("repo_cwd is not a directory".to_string());
     }
@@ -71,7 +72,8 @@ fn repo_root(dir: &Path) -> Result<PathBuf, String> {
         .trim()
         .to_string();
     let p = PathBuf::from(&raw);
-    Ok(fs::canonicalize(&p).unwrap_or(p))
+    let canon = fs::canonicalize(&p).unwrap_or(p);
+    Ok(crate::harness::strip_windows_verbatim(&canon))
 }
 
 fn metadata_dir(dir: &Path) -> Result<PathBuf, String> {
@@ -362,14 +364,17 @@ pub fn checkpoint_restore_blocking(id: String, repo_cwd: Option<String>) -> Resu
 
     let snapshot_set: HashSet<&str> = snapshot_paths.iter().map(String::as_str).collect();
     let current_tracked = parse_nul_paths(&git_stdout(&root, &["ls-files", "-z"])?);
+
+    // Validate index reset & checkout before deleting any tracked files added
+    // since the snapshot, so a checkout error never leaves deletions behind.
+    git_stdout(&root, &["read-tree", "--reset", &ref_name])?;
+    git_stdout(&root, &["checkout-index", "-a", "-f"])?;
+
     for path in &current_tracked {
         if !snapshot_set.contains(path.as_str()) {
             remove_file_and_prune_dirs(&root, path)?;
         }
     }
-
-    git_stdout(&root, &["read-tree", "--reset", &ref_name])?;
-    git_stdout(&root, &["checkout-index", "-a", "-f"])?;
 
     crate::audit::record_event("checkpoint", "restore", "user", json!({ "id": id }));
     Ok(id)

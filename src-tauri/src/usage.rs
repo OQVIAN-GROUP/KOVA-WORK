@@ -386,7 +386,7 @@ pub fn usage_summary(
     let mut stmt = conn
         .prepare(
             "SELECT id, workspace_id, agent_id, model, task_id, input_tokens, output_tokens, cache_read_tokens, cost_usd, created_at
-             FROM usage_events WHERE workspace_id = ?1 AND created_at >= ?2 ORDER BY created_at DESC LIMIT 5000",
+             FROM usage_events WHERE workspace_id = ?1 AND created_at >= ?2 ORDER BY created_at DESC",
         )
         .map_err(|e| e.to_string())?;
     let rows = stmt
@@ -558,6 +558,19 @@ fn parse_usage_jsonl_line(line: &str, model_hint: &str) -> Option<(String, u64, 
         .and_then(|x| x.as_u64())
         .unwrap_or(0);
 
+    let cache_creation = usage
+        .get("cache_creation_input_tokens")
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+    let reasoning = usage
+        .get("reasoning_tokens")
+        .or_else(|| usage.pointer("/completion_tokens_details/reasoning_tokens"))
+        .or_else(|| usage.pointer("/output_tokens_details/reasoning_tokens"))
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+    let input = input.saturating_add(cache_creation);
+    let output = output.saturating_add(reasoning);
+
     if input == 0 && output == 0 && cache_read == 0 {
         return None;
     }
@@ -588,11 +601,62 @@ fn parse_usage_jsonl_line(line: &str, model_hint: &str) -> Option<(String, u64, 
     let explicit_ts = v
         .get("timestamp_ms")
         .or_else(|| v.get("ts"))
-        .and_then(|x| x.as_i64());
+        .and_then(|x| x.as_i64())
+        .or_else(|| {
+            v.get("timestamp")
+                .and_then(|x| x.as_str())
+                .and_then(parse_iso8601_ms)
+        });
     let has_explicit_ts = explicit_ts.is_some();
     let ts = explicit_ts.unwrap_or_else(now_epoch_ms);
 
     Some((model, input, output, cache_read, cost, ts, has_explicit_ts))
+}
+
+/// Minimal zero-dependency parser for ISO-8601 UTC timestamps (`YYYY-MM-DDTHH:MM:SS[.fff]Z`).
+fn parse_iso8601_ms(s: &str) -> Option<i64> {
+    let b = s.trim().as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || (b[10] != b'T' && b[10] != b' ') {
+        return None;
+    }
+    if b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let parse_num = |range: std::ops::Range<usize>| -> Option<i64> {
+        std::str::from_utf8(b.get(range)?).ok()?.parse::<i64>().ok()
+    };
+    let year = parse_num(0..4)?;
+    let month = parse_num(5..7)?;
+    let day = parse_num(8..10)?;
+    let hour = parse_num(11..13)?;
+    let min = parse_num(14..16)?;
+    let sec = parse_num(17..19)?;
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || min > 59 || sec > 60 {
+        return None;
+    }
+    // Days from civil date using Howard Hinnant's algorithm.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    let secs = days * 86_400 + hour * 3_600 + min * 60 + sec;
+    let mut ms = 0i64;
+    if let Some(rest) = b.get(19..).filter(|r| r.starts_with(b".")) {
+        let digits: String = rest[1..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .take(3)
+            .map(|&c| c as char)
+            .collect();
+        if !digits.is_empty() {
+            let padded = format!("{digits:0<3}");
+            ms = padded.parse::<i64>().unwrap_or(0);
+        }
+    }
+    Some(secs.saturating_mul(1000).saturating_add(ms))
 }
 
 /// Ingests allowlisted usage metadata from a JSONL file into `usage.db`.

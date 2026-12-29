@@ -31,7 +31,7 @@ const EXT_MAX_INFLIGHT: usize = 64;
 const EXT_MAX_RESULTS: usize = 64;
 const EXT_RESULT_TTL: Duration = Duration::from_secs(30);
 const EXT_CONNECTED_TTL_MS: u64 = 45_000;
-const MAX_CONCURRENT_CONNECTIONS: usize = 8;
+const MAX_CONCURRENT_CONNECTIONS: usize = 64;
 
 #[derive(Clone, Debug, Serialize)]
 struct ExtJob {
@@ -197,10 +197,10 @@ pub(crate) fn run_extension_action(
 }
 
 pub const DEFAULT_DAEMON_PORT: u16 = 48129;
-const MAX_BODY_BYTES: usize = 512 * 1024;
+const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADERS: usize = 64;
-const REQUEST_DEADLINE: Duration = Duration::from_secs(5);
+const REQUEST_DEADLINE: Duration = Duration::from_secs(30);
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]

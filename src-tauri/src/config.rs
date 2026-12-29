@@ -35,17 +35,12 @@ const FORBIDDEN_SECRET_KEY_SUBSTRINGS: &[&str] = &[
 // invisible format chars and whitespace. `sk-`/`sk_` use a token-boundary check
 // so ordinary words like "task-runner" or "desk-lead" are not rejected.
 const FORBIDDEN_SECRET_MARKERS: &[&str] = &[
-    "ghp_",
     "gho_",
     "ghu_",
     "ghs_",
     "ghr_",
-    "github_pat_",
     "glpat-",
     "nvapi-",
-    "xox",
-    "aiza",
-    "akia",
     "npm_",
     "pypi-",
     "kova_canary_",
@@ -349,6 +344,30 @@ fn looks_like_jwt_token(value: &str) -> bool {
     false
 }
 
+fn has_prefixed_token(value: &str, prefix: &str, min_rest: usize) -> bool {
+    let cleaned: String = value
+        .chars()
+        .filter(|c| !is_format_or_bidi_char(*c))
+        .flat_map(char::to_lowercase)
+        .collect();
+    let bytes = cleaned.as_bytes();
+    for (idx, _) in cleaned.match_indices(prefix) {
+        let prev_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        if !prev_ok {
+            continue;
+        }
+        let rest = &cleaned[idx + prefix.len()..];
+        let tok_len = rest
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            .count();
+        if tok_len >= min_rest {
+            return true;
+        }
+    }
+    false
+}
+
 fn contains_secret_marker(value: &str) -> bool {
     let compact = normalize_for_secret_scan(value);
     let lower_raw: String = value
@@ -357,7 +376,18 @@ fn contains_secret_marker(value: &str) -> bool {
         .flat_map(char::to_lowercase)
         .collect();
 
-    if has_sk_prefix_token(value) || looks_like_jwt_token(value) {
+    if has_sk_prefix_token(value)
+        || looks_like_jwt_token(value)
+        || has_prefixed_token(value, "akia", 16)
+        || has_prefixed_token(value, "aiza", 30)
+        || has_prefixed_token(value, "ghp_", 6)
+        || has_prefixed_token(value, "github_pat_", 3)
+        || has_prefixed_token(value, "xoxb-", 8)
+        || has_prefixed_token(value, "xoxa-", 8)
+        || has_prefixed_token(value, "xoxp-", 8)
+        || has_prefixed_token(value, "xoxr-", 8)
+        || has_prefixed_token(value, "xoxs-", 8)
+    {
         return true;
     }
     for marker in FORBIDDEN_SECRET_MARKERS {

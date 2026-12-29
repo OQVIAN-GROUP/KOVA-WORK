@@ -16,8 +16,8 @@ use tauri::State;
 
 const MAX_JOBS_LIST: usize = 1000;
 const MAX_TITLE_CHARS: usize = 160;
-const MAX_PROMPT_CHARS: usize = 256 * 1024;
-const MAX_WEBHOOK_LABELS: usize = 32;
+const MAX_PROMPT_CHARS: usize = 2 * 1024 * 1024;
+const MAX_WEBHOOK_LABELS: usize = 256;
 const MAX_LABEL_CHARS: usize = 64;
 
 fn bound_labels(labels: Vec<String>) -> Vec<String> {
@@ -187,7 +187,7 @@ fn enqueue_in_conn(
         return Err("title and prompt are required".to_string());
     }
     let now = now_epoch_ms_i64();
-    let retries = max_retries.clamp(0, 5);
+    let retries = max_retries.clamp(0, 20);
     conn.execute(
         "INSERT INTO jobs (workspace_id, title, prompt, status, priority, attempts, max_retries, routed_model, created_at, updated_at)
          VALUES (?1, ?2, ?3, 'queued', ?4, 0, ?5, ?6, ?7, ?7)",
@@ -202,37 +202,66 @@ fn claim_next_in_conn(
     workspace_id: &str,
     agent_id: &str,
 ) -> Result<Option<WorkerJob>, String> {
+    claim_in_conn(conn, workspace_id, agent_id, None)
+}
+
+fn claim_in_conn(
+    conn: &Connection,
+    workspace_id: &str,
+    agent_id: &str,
+    job_id: Option<i64>,
+) -> Result<Option<WorkerJob>, String> {
     if !valid_ws_id(workspace_id) || agent_id.trim().is_empty() {
         return Err("invalid workspace_id or agent_id".to_string());
     }
-    let next_id: Option<i64> = conn
-        .query_row(
-            "SELECT id FROM jobs
-             WHERE workspace_id = ?1 AND status = 'queued'
-             ORDER BY priority ASC, id ASC
-             LIMIT 1",
-            params![workspace_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| format!("job query failed: {e}"))?;
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|e| format!("job claim begin failed: {e}"))?;
+    let res = (|| -> Result<Option<WorkerJob>, String> {
+        let next_id: Option<i64> = if let Some(target_id) = job_id {
+            conn.query_row(
+                "SELECT id FROM jobs
+                 WHERE id = ?1 AND workspace_id = ?2 AND status = 'queued'",
+                params![target_id, workspace_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("job query failed: {e}"))?
+        } else {
+            conn.query_row(
+                "SELECT id FROM jobs
+                 WHERE workspace_id = ?1 AND status = 'queued'
+                 ORDER BY priority ASC, id ASC
+                 LIMIT 1",
+                params![workspace_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| format!("job query failed: {e}"))?
+        };
 
-    let Some(id) = next_id else {
-        return Ok(None);
-    };
-    let now = now_epoch_ms_i64();
-    let updated = conn
-        .execute(
-            "UPDATE jobs
-             SET status = 'running', assigned_agent = ?1, attempts = attempts + 1, updated_at = ?2
-             WHERE id = ?3 AND status = 'queued'",
-            params![agent_id.trim(), now, id],
-        )
-        .map_err(|e| format!("job claim failed: {e}"))?;
-    if updated == 0 {
-        return Ok(None);
+        let Some(id) = next_id else {
+            return Ok(None);
+        };
+        let now = now_epoch_ms_i64();
+        let updated = conn
+            .execute(
+                "UPDATE jobs
+                 SET status = 'running', assigned_agent = ?1, attempts = attempts + 1, updated_at = ?2
+                 WHERE id = ?3 AND status = 'queued'",
+                params![agent_id.trim(), now, id],
+            )
+            .map_err(|e| format!("job claim failed: {e}"))?;
+        if updated == 0 {
+            return Ok(None);
+        }
+        fetch_job(conn, workspace_id, id).map(Some)
+    })();
+    if res.is_ok() {
+        let _ = conn.execute_batch("COMMIT");
+    } else {
+        let _ = conn.execute_batch("ROLLBACK");
     }
-    fetch_job(conn, workspace_id, id).map(Some)
+    res
 }
 
 fn fail_in_conn(
@@ -241,22 +270,30 @@ fn fail_in_conn(
     id: i64,
     error: &str,
 ) -> Result<WorkerJob, String> {
+    if !valid_ws_id(workspace_id) {
+        return Err("invalid workspace_id".to_string());
+    }
     let job = fetch_job(conn, workspace_id, id)?;
     if job.status != "running" {
         return Err(format!("job {id} is not running (status: {})", job.status));
     }
-    let next_status = if job.attempts <= job.max_retries {
-        "queued"
-    } else {
-        "failed"
-    };
+    let requeue = job.attempts <= job.max_retries;
+    let next_status = if requeue { "queued" } else { "failed" };
     let now = now_epoch_ms_i64();
-    let err_clean: String = error.trim().chars().take(500).collect();
-    conn.execute(
-        "UPDATE jobs SET status = ?1, last_error = ?2, updated_at = ?3
-         WHERE id = ?4 AND workspace_id = ?5",
-        params![next_status, err_clean, now, id, workspace_id],
-    )
+    let err_clean: String = error.trim().chars().take(4000).collect();
+    if requeue {
+        conn.execute(
+            "UPDATE jobs SET status = ?1, assigned_agent = NULL, last_error = ?2, updated_at = ?3
+             WHERE id = ?4 AND workspace_id = ?5",
+            params![next_status, err_clean, now, id, workspace_id],
+        )
+    } else {
+        conn.execute(
+            "UPDATE jobs SET status = ?1, last_error = ?2, updated_at = ?3
+             WHERE id = ?4 AND workspace_id = ?5",
+            params![next_status, err_clean, now, id, workspace_id],
+        )
+    }
     .map_err(|e| format!("job fail update failed: {e}"))?;
     fetch_job(conn, workspace_id, id)
 }
@@ -361,6 +398,12 @@ pub fn job_list(
     let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
     let mut jobs = Vec::new();
     if let Some(st) = status.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        if !matches!(
+            st.as_str(),
+            "queued" | "running" | "completed" | "failed" | "cancelled"
+        ) {
+            return Err(format!("invalid job status: {st}"));
+        }
         let mut stmt = conn
             .prepare(
                 "SELECT id, workspace_id, title, prompt, status, priority, attempts, max_retries,
@@ -381,7 +424,8 @@ pub fn job_list(
                 "SELECT id, workspace_id, title, prompt, status, priority, attempts, max_retries,
                         assigned_agent, routed_model, last_error, created_at, updated_at
                  FROM jobs WHERE workspace_id = ?1
-                 ORDER BY priority ASC, id ASC LIMIT ?2",
+                 ORDER BY CASE status WHEN 'queued' THEN 0 WHEN 'running' THEN 1 WHEN 'failed' THEN 2 WHEN 'completed' THEN 3 ELSE 4 END ASC,
+                          priority ASC, id ASC LIMIT ?2",
             )
             .map_err(|e| format!("jobs prepare failed: {e}"))?;
         let rows = stmt
@@ -399,9 +443,18 @@ pub fn job_claim_next(
     state: State<'_, JobQueueState>,
     workspace_id: String,
     agent_id: String,
+    job_id: Option<i64>,
 ) -> Result<Option<WorkerJob>, String> {
     let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
-    claim_next_in_conn(&conn, &workspace_id, &agent_id)
+    let job = claim_in_conn(&conn, &workspace_id, &agent_id, job_id)?;
+    if let Some(ref j) = job {
+        crate::events::publish(
+            "job_claimed",
+            "router",
+            json!({ "jobId": j.id, "workspaceId": j.workspace_id, "agentId": j.assigned_agent }),
+        );
+    }
+    Ok(job)
 }
 
 #[tauri::command]
@@ -411,7 +464,13 @@ pub fn job_complete(
     id: i64,
 ) -> Result<WorkerJob, String> {
     let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
-    complete_in_conn(&conn, &workspace_id, id)
+    let job = complete_in_conn(&conn, &workspace_id, id)?;
+    crate::events::publish(
+        "job_completed",
+        "router",
+        json!({ "jobId": job.id, "workspaceId": job.workspace_id }),
+    );
+    Ok(job)
 }
 
 #[tauri::command]
@@ -425,7 +484,13 @@ pub fn job_fail(
         return Err("invalid workspace_id".to_string());
     }
     let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
-    fail_in_conn(&conn, &workspace_id, id, &error)
+    let job = fail_in_conn(&conn, &workspace_id, id, &error)?;
+    crate::events::publish(
+        "job_failed",
+        "router",
+        json!({ "jobId": job.id, "workspaceId": job.workspace_id, "status": job.status }),
+    );
+    Ok(job)
 }
 
 /// Maps a GitHub issue webhook payload into a prioritized worker job inside
@@ -472,6 +537,11 @@ pub fn job_enqueue_from_webhook(
         2,
         routed.as_deref(),
     )?;
+    crate::events::publish(
+        "job_enqueued",
+        "webhook",
+        json!({ "jobId": job.id, "workspaceId": job.workspace_id, "routedModel": job.routed_model }),
+    );
     Ok(Some(job))
 }
 
@@ -482,7 +552,13 @@ pub fn job_cancel(
     id: i64,
 ) -> Result<WorkerJob, String> {
     let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
-    cancel_in_conn(&conn, &workspace_id, id)
+    let job = cancel_in_conn(&conn, &workspace_id, id)?;
+    crate::events::publish(
+        "job_cancelled",
+        "router",
+        json!({ "jobId": job.id, "workspaceId": job.workspace_id }),
+    );
+    Ok(job)
 }
 
 #[cfg(test)]
@@ -576,9 +652,9 @@ mod tests {
                 .is_none()
         );
 
-        // Oversized title, body, and >32 labels are bounded deterministically.
-        let mut many_labels: Vec<String> = (0..40).map(|i| format!("lbl-{i}")).collect();
-        many_labels.push("kova-auto".into()); // index 40 -> past MAX_WEBHOOK_LABELS (32)
+        // Oversized title, body, and >256 labels are bounded deterministically.
+        let mut many_labels: Vec<String> = (0..260).map(|i| format!("lbl-{i}")).collect();
+        many_labels.push("kova-auto".into()); // index 260 -> past MAX_WEBHOOK_LABELS (256)
         assert!(prepare_webhook_job("company", 3, "t", "b", many_labels, None).unwrap().is_none());
 
         let huge_title = "T".repeat(1_000);

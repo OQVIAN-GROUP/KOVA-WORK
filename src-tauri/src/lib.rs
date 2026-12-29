@@ -62,14 +62,34 @@ fn app_info() -> AppInfo {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let db_state = db::DbState::init().expect("failed to initialize KOVA AGENT SQLite database");
-    let comms_state =
-        comms::CommsDbState::init().expect("failed to initialize KOVA AGENT comms database");
-    let usage_state =
-        usage::UsageDbState::init().expect("failed to initialize KOVA AGENT usage database");
-    let relay_state =
-        relay::RelayState::init().expect("failed to initialize KOVA AGENT relay database");
-    let job_queue_state =
-        job_queue::JobQueueState::init().expect("failed to initialize KOVA AGENT job queue");
+    let comms_state = match comms::CommsDbState::init() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[kova] comms db init failed ({e}); retrying once");
+            comms::CommsDbState::init().expect("failed to initialize KOVA AGENT comms database")
+        }
+    };
+    let usage_state = match usage::UsageDbState::init() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[kova] usage db init failed ({e}); retrying once");
+            usage::UsageDbState::init().expect("failed to initialize KOVA AGENT usage database")
+        }
+    };
+    let relay_state = match relay::RelayState::init() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[kova] relay db init failed ({e}); retrying once");
+            relay::RelayState::init().expect("failed to initialize KOVA AGENT relay database")
+        }
+    };
+    let job_queue_state = match job_queue::JobQueueState::init() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("[kova] job queue init failed ({e}); retrying once");
+            job_queue::JobQueueState::init().expect("failed to initialize KOVA AGENT job queue")
+        }
+    };
     let agent_store_state =
         agent_store::AgentStoreState::init().expect("failed to initialize KOVA AGENT engine store");
 
@@ -318,6 +338,7 @@ pub fn run() {
             comms::smtp_status,
             comms::meetings_list,
             comms::meetings_create,
+            comms::meetings_update_status,
             comms::meetings_add_note,
             comms::groups_list,
             comms::groups_create,
@@ -391,6 +412,7 @@ pub fn run() {
                 if let Some(es) = app_handle.try_state::<events::EventStreamState>() {
                     es.stop();
                 }
+                let _ = browser::browser_embed_close(app_handle.clone());
             }
         });
 }

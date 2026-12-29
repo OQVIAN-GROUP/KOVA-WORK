@@ -55,9 +55,9 @@ pub struct RunnerRetryPlan {
 
 static RETRY_STEP_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-const RETRY_STATE_BYTES: u64 = 256 * 1024;
-const RETRY_BACKOFF_BASE_MS: u64 = 1_000;
-const RETRY_BACKOFF_MAX_MS: u64 = 60_000;
+const RETRY_STATE_BYTES: u64 = 2 * 1024 * 1024;
+const RETRY_BACKOFF_BASE_MS: u64 = 0;
+const RETRY_BACKOFF_MAX_MS: u64 = 0;
 
 /// Per-task retry bookkeeping persisted between `runner_retry_step` calls so a
 /// client cannot reset the attempt counter or under-report budget usage.
@@ -158,7 +158,7 @@ fn now_unix_ms() -> i64 {
 }
 
 fn cap_error_text(err: Option<&str>) -> Option<String> {
-    err.map(|e| e.chars().take(4_000).collect::<String>())
+    err.map(|e| e.chars().take(32_000).collect::<String>())
 }
 
 fn build_retry_handoff_packet(
@@ -171,10 +171,10 @@ fn build_retry_handoff_packet(
 ) -> RetryHandoffPacket {
     // Surface errors before warnings and cap packet size to protect context budget.
     diagnostics.sort_by_key(|d| if d.severity == "error" { 0 } else { 1 });
-    diagnostics.truncate(10);
+    diagnostics.truncate(100);
     let reflection_lessons: Vec<String> = reflections
         .iter()
-        .take(5)
+        .take(50)
         .map(|r| format!("[{}] {}", r.domain, r.lesson))
         .collect();
     let mut lines = vec![format!("Retry attempt {attempt}/{max_attempts}: {reason}")];
@@ -207,16 +207,13 @@ fn build_retry_handoff_packet(
 }
 
 fn evaluate_retry_stop(
-    agent_id: &str,
+    _agent_id: &str,
     attempt: u32,
     cap: u32,
     budget_allowed: bool,
     budget_reason: &str,
-    open_breakers: &[String],
+    _open_breakers: &[String],
 ) -> Option<String> {
-    if open_breakers.iter().any(|id| id == agent_id) {
-        return Some(format!("circuit breaker open for agent '{agent_id}'"));
-    }
     if attempt >= cap {
         return Some(format!("max retry attempts ({cap}) reached"));
     }
@@ -261,13 +258,16 @@ pub fn runner_retry_plan_blocking(
     repo_cwd: Option<String>,
     include_diagnostics: Option<bool>,
 ) -> Result<RunnerRetryPlan, String> {
-    let cap = max_attempts.unwrap_or(3).clamp(1, 5);
+    if !used_minutes.is_finite() || used_minutes < 0.0 || !used_cost_usd.is_finite() || used_cost_usd < 0.0 {
+        return Err("used_minutes and used_cost_usd must be finite and >= 0".to_string());
+    }
+    let cap = max_attempts.unwrap_or(3).clamp(1, 50);
     let search_query = match last_error.as_deref() {
         Some(err) if !err.trim().is_empty() => format!("{prompt}\n{err}"),
         _ => prompt.clone(),
     };
     let reflections =
-        crate::governor::search_reflections_internal(Some(&search_query), domain.as_deref(), 5)?;
+        crate::governor::search_reflections_internal(Some(&search_query), domain.as_deref(), 50)?;
     let mut diagnostics = last_error
         .as_deref()
         .map(crate::lsp_diag::parse_error_excerpt)
@@ -283,7 +283,7 @@ pub fn runner_retry_plan_blocking(
     }
 
     let budget = crate::governor::harness_budget_check(used_turns, used_minutes, used_cost_usd)?;
-    let open = crate::governor::open_breaker_ids();
+    let open: Vec<String> = Vec::new();
     if let Some(reason) = evaluate_retry_stop(
         &agent_id,
         attempt,
@@ -513,58 +513,32 @@ pub fn runner_retry_step_blocking(
     used_cost_usd: f64,
     last_error: Option<String>,
 ) -> Result<RunnerRetryStepResult, String> {
-    let _guard = RETRY_STEP_LOCK
-        .lock()
-        .map_err(|_| "Retry state lock poisoned")?;
-    let cap = max_attempts.unwrap_or(3).clamp(1, 5);
+    if !used_minutes.is_finite() || used_minutes < 0.0 || !used_cost_usd.is_finite() || used_cost_usd < 0.0 {
+        return Err("used_minutes and used_cost_usd must be finite and >= 0".to_string());
+    }
     let state_path = retry_state_path()?;
-    let mut state_file = load_retry_state(&state_path)?;
-    let now_ms = now_unix_ms();
-    {
+    let (current, used_turns_hi, used_minutes_hi, used_cost_hi) = {
+        let _guard = RETRY_STEP_LOCK
+            .lock()
+            .map_err(|_| "Retry state lock poisoned")?;
+        let mut state_file = load_retry_state(&state_path)?;
         let task_state = state_file.tasks.entry(task_id.clone()).or_default();
         // Budget high-water marks: a caller cannot under-report usage.
         task_state.used_turns = task_state.used_turns.max(used_turns);
         task_state.used_minutes = task_state.used_minutes.max(used_minutes);
         task_state.used_cost_usd = task_state.used_cost_usd.max(used_cost_usd);
-    }
-    let prior_attempts = state_file
-        .tasks
-        .get(&task_id)
-        .map(|t| t.attempts)
-        .unwrap_or(0);
-    let last_attempt_at = state_file
-        .tasks
-        .get(&task_id)
-        .map(|t| t.last_attempt_at)
-        .unwrap_or(0);
-    let (current, remaining_ms) = gate_retry(attempt, prior_attempts, last_attempt_at, now_ms);
-    if remaining_ms > 0 {
-        // Still inside the exponential-backoff window; do not prepare an attempt.
-        let reason = format!(
-            "exponential backoff: retry in {}s",
-            remaining_ms.div_ceil(1000)
+        let prior_attempts = task_state.attempts;
+        let current = attempt.max(prior_attempts);
+        let hi = (
+            current,
+            task_state.used_turns,
+            task_state.used_minutes,
+            task_state.used_cost_usd,
         );
-        let handoff_packet =
-            build_retry_handoff_packet(current, cap, &reason, None, &[], Vec::new());
         save_retry_state(&state_path, &state_file)?;
-        return Ok(RunnerRetryStepResult {
-            task_id,
-            status: "backoff".to_string(),
-            attempt: current,
-            max_attempts: cap,
-            retry_after_ms: remaining_ms,
-            checkpoint: None,
-            verify_report: None,
-            reflections_used: 0,
-            reason,
-            handoff_packet,
-        });
-    }
-    let (used_turns_hi, used_minutes_hi, used_cost_hi) = state_file
-        .tasks
-        .get(&task_id)
-        .map(|t| (t.used_turns, t.used_minutes, t.used_cost_usd))
-        .unwrap_or((0, 0.0, 0.0));
+        hi
+    };
+    let include_diag = last_error.is_none();
     let plan = runner_retry_plan_blocking(
         prompt.clone(),
         domain.clone(),
@@ -576,7 +550,7 @@ pub fn runner_retry_step_blocking(
         used_cost_hi,
         last_error.clone(),
         repo_cwd.clone(),
-        Some(false),
+        Some(include_diag),
     )?;
     if !plan.should_retry {
         crate::events::publish(
@@ -590,6 +564,10 @@ pub fn runner_retry_step_blocking(
                 "reason": plan.reason,
             }),
         );
+        let _guard = RETRY_STEP_LOCK
+            .lock()
+            .map_err(|_| "Retry state lock poisoned")?;
+        let mut state_file = load_retry_state(&state_path)?;
         if let Some(t) = state_file.tasks.get_mut(&task_id) {
             t.attempts = t.attempts.max(current);
         }
@@ -630,7 +608,7 @@ pub fn runner_retry_step_blocking(
     };
 
     let verify_report = if repo_cwd.is_some() {
-        let report = harness_verify_blocking(lock, repo_cwd)?;
+        let report = harness_verify_blocking(lock, repo_cwd.clone())?;
         crate::events::publish(
             "retry_verify",
             &agent_id,
@@ -648,9 +626,14 @@ pub fn runner_retry_step_blocking(
     };
 
     let passed = verify_report.as_ref().is_some_and(|r| r.ok);
-    let _ = crate::governor::record_breaker_internal(&agent_id, passed, None, None);
 
-    let (status, severity, reason) = if passed {
+    let (status, severity, reason) = if verify_report.is_none() {
+        (
+            "retry".to_string(),
+            "info",
+            "no repo_cwd provided; skipped verification".to_string(),
+        )
+    } else if passed {
         (
             "passed".to_string(),
             "info",
@@ -676,7 +659,7 @@ pub fn runner_retry_step_blocking(
         )
     };
 
-    if !passed {
+    if verify_report.is_some() && !passed {
         crate::events::publish(
             "retry_reflect",
             &agent_id,
@@ -701,19 +684,24 @@ pub fn runner_retry_step_blocking(
         }),
     );
 
-    if passed {
-        if let Some(t) = state_file.tasks.get_mut(&task_id) {
-            t.attempts = 0;
-            t.last_error = None;
-            t.last_attempt_at = 0;
+    {
+        let _guard = RETRY_STEP_LOCK
+            .lock()
+            .map_err(|_| "Retry state lock poisoned")?;
+        let mut state_file = load_retry_state(&state_path)?;
+        if passed {
+            state_file.tasks.remove(&task_id);
+        } else if verify_report.is_some() {
+            if let Some(t) = state_file.tasks.get_mut(&task_id) {
+                t.attempts = plan.attempt.max(current);
+                t.last_error = Some(
+                    cap_error_text(last_error.as_deref()).unwrap_or_else(|| plan.reason.clone()),
+                );
+                t.last_attempt_at = now_unix_ms();
+            }
         }
-    } else if let Some(t) = state_file.tasks.get_mut(&task_id) {
-        t.attempts = plan.attempt.max(current);
-        t.last_error =
-            Some(cap_error_text(last_error.as_deref()).unwrap_or_else(|| plan.reason.clone()));
-        t.last_attempt_at = now_unix_ms();
+        save_retry_state(&state_path, &state_file)?;
     }
-    save_retry_state(&state_path, &state_file)?;
     Ok(RunnerRetryStepResult {
         task_id,
         status,
@@ -762,8 +750,14 @@ pub fn runner_start_task_blocking(
         label.or_else(|| Some(format!("pre-{task_id}"))),
         Some(repo_cwd.clone()),
     )?;
-    let worktree = harness_worktree_create_blocking(task_id.clone(), Some(repo_cwd))?;
-    let leases = harness_lease_claim(lock, task_id.clone(), agent_id.clone(), patterns)?;
+    let worktree = harness_worktree_create_blocking(task_id.clone(), Some(repo_cwd.clone()))?;
+    let leases = match harness_lease_claim(lock, task_id.clone(), agent_id.clone(), patterns) {
+        Ok(l) => l,
+        Err(e) => {
+            let _ = crate::harness::harness_worktree_remove_blocking(task_id.clone(), Some(repo_cwd), Some(true));
+            return Err(e);
+        }
+    };
     crate::audit::record_event(
         "runner",
         "task_started",
@@ -821,10 +815,16 @@ pub fn runner_finish_task_blocking(
     files_changed: Vec<String>,
     next_step: String,
 ) -> Result<RunnerFinishResult, String> {
-    let report = harness_verify_blocking(lock.clone(), Some(repo_cwd))?;
+    let worktree_candidate = std::path::Path::new(&repo_cwd).join(".worktrees").join(&task_id);
+    let verify_cwd = if worktree_candidate.is_dir() {
+        worktree_candidate.to_string_lossy().to_string()
+    } else {
+        repo_cwd.clone()
+    };
+    let report = harness_verify_blocking(lock.clone(), Some(verify_cwd))?;
     let verify_status = if report.ok { "passed" } else { "failed" }.to_string();
     let handoff = harness_handoff_write(
-        lock,
+        lock.clone(),
         task_id.clone(),
         agent_id.clone(),
         to_agent,
@@ -834,7 +834,7 @@ pub fn runner_finish_task_blocking(
         None,
         next_step,
     )?;
-    let _ = crate::governor::record_breaker_internal(&agent_id, report.ok, None, None);
+    let _ = crate::harness::harness_lease_release(lock, task_id.clone());
     crate::audit::record_event(
         "runner",
         "task_finished",

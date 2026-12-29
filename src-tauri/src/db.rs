@@ -17,7 +17,6 @@ const SCHEMA_SQL: &str = "
                 text TEXT NOT NULL,
                 created_at INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_history_agent ON command_history(workspace_id, agent_id, created_at DESC);
 
             CREATE TABLE IF NOT EXISTS team_members (
                 workspace_id TEXT NOT NULL DEFAULT 'company',
@@ -229,6 +228,10 @@ impl DbState {
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| format!("sqlite schema failed: {e}"))?;
         migrate_workspace_columns(&conn)?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_history_agent ON command_history(workspace_id, agent_id, created_at DESC);",
+        )
+        .map_err(|e| format!("sqlite index failed: {e}"))?;
         Ok(Self {
             conn: Mutex::new(conn),
         })

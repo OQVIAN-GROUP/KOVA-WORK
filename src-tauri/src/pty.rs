@@ -162,6 +162,16 @@ pub fn pty_spawn(
     if let Some(ref cwd) = resolved_cwd {
         cmd.cwd(cwd);
     }
+    for (k, v) in crate::util::sanitized_appimage_env() {
+        match v {
+            Some(clean) => cmd.env(k, clean),
+            None => cmd.env_remove(k),
+        }
+    }
+    let inherited_term = std::env::var("TERM").unwrap_or_default();
+    if inherited_term.trim().is_empty() || inherited_term.eq_ignore_ascii_case("dumb") {
+        cmd.env("TERM", "xterm-256color");
+    }
     for (k, v) in &opts.env {
         if env_key_allowed(k, v) {
             cmd.env(k, v);

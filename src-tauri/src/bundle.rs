@@ -47,15 +47,9 @@ pub struct BundleImportSummary {
 /// (Issue #209). Checked case-insensitively so `SK-…` / `bearer …` cannot
 /// slip past the way the previous case-sensitive list allowed.
 const SECRET_VALUE_MARKERS: &[&str] = &[
-    "sk-",
-    "ghp_",
     "gho_",
     "ghs_",
-    "github_pat_",
     "glpat-",
-    "akia",
-    "aiza",
-    "xox",
     "nvapi-",
     "eyj",
     "bearer ",
@@ -65,11 +59,44 @@ const SECRET_VALUE_MARKERS: &[&str] = &[
     "pypi-",
 ];
 
+fn has_prefixed_token(s: &str, prefix: &str, min_rest: usize) -> bool {
+    let lower = s.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    for (idx, _) in lower.match_indices(prefix) {
+        let prev_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        if !prev_ok {
+            continue;
+        }
+        let rest = &lower[idx + prefix.len()..];
+        let tok_len = rest
+            .bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            .count();
+        if tok_len >= min_rest {
+            return true;
+        }
+    }
+    false
+}
+
 fn secret_like_str(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();
-    SECRET_VALUE_MARKERS
+    if SECRET_VALUE_MARKERS
         .iter()
         .any(|marker| lower.contains(marker))
+    {
+        return true;
+    }
+    has_prefixed_token(s, "sk-", 8)
+        || has_prefixed_token(s, "akia", 16)
+        || has_prefixed_token(s, "aiza", 30)
+        || has_prefixed_token(s, "ghp_", 10)
+        || has_prefixed_token(s, "github_pat_", 10)
+        || has_prefixed_token(s, "xoxb-", 8)
+        || has_prefixed_token(s, "xoxa-", 8)
+        || has_prefixed_token(s, "xoxp-", 8)
+        || has_prefixed_token(s, "xoxr-", 8)
+        || has_prefixed_token(s, "xoxs-", 8)
 }
 
 fn contains_secret_like_value(val: &Value) -> bool {

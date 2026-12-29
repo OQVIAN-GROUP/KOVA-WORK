@@ -839,8 +839,6 @@ pub fn build_curl_config(plan: &HttpRequestPlan, timeout_secs: u64) -> Result<St
     cfg.push_str("silent\nshow-error\nno-buffer\nfail-with-body\n");
     cfg.push_str(&format!("max-time = {timeout_secs}\n"));
     cfg.push_str("connect-timeout = 10\n");
-    cfg.push_str("speed-limit = 1\n");
-    cfg.push_str("speed-time = 20\n");
     cfg.push_str("max-redirs = 0\n");
     if plan.is_loopback_http {
         cfg.push_str("proto = \"=http\"\n");
@@ -1003,6 +1001,9 @@ pub fn parse_sse_data_line(protocol: ApiProtocol, line: &str) -> ParsedSseChunk 
                     .and_then(Value::as_array)
                 {
                     for part in parts {
+                        if part.get("thought").and_then(Value::as_bool) == Some(true) {
+                            continue;
+                        }
                         if let Some(t) = part.get("text").and_then(Value::as_str) {
                             out.delta.push_str(t);
                         }
@@ -1407,6 +1408,7 @@ fn start_cli_run(
     let bound_prompt =
         bind_prompt_with_extensions(&prompt, ext_ctx.as_deref(), MAX_CLI_PROMPT_BYTES);
     let free_chat = provider_id == "opencode-sub"
+        && repo_cwd.trim().is_empty()
         && model
             .as_deref()
             .is_some_and(crate::providers::is_opencode_cli_free_model);
@@ -2209,8 +2211,8 @@ mod tests {
         assert!(cfg.contains("max-redirs = 0"));
         assert!(cfg.contains("max-time = 30"));
         assert!(cfg.contains("connect-timeout = 10"));
-        assert!(cfg.contains("speed-limit = 1"));
-        assert!(cfg.contains("speed-time = 20"));
+        assert!(!cfg.contains("speed-limit"));
+        assert!(!cfg.contains("speed-time"));
 
         let bad_plan = build_http_request(
             &sample_route("anthropic", "claude-sonnet-4"),
