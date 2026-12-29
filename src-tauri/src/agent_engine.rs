@@ -1785,7 +1785,7 @@ pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static st
              \n\
              # Doing tasks\n\
              - Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n\
-             - Keep changes minimal, scoped, and idiomatic. Do not over-engineer, refactor unrelated code, or add unrequested features. Always prefer editing an existing file over creating a new one.\n\
+             - Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade immediately (run the skill's scripts/tools, edit the files, and verify) — never dodge by claiming guidelines are already applied or asking for permission to restyle.\n\
              - Keep calling tools in the same turn until you have a concrete result — never end a turn with a promise like 'Let me check next' without invoking the tool.\n\
              - Verify edits with the relevant build, typecheck, or test command before claiming done; fix any [Auto-diagnostics] or test failures first.\n\
              \n\

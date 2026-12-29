@@ -55,6 +55,13 @@ pub fn no_window(mut command: std::process::Command) -> std::process::Command {
                 "GTK_PATH",
                 "GDK_PIXBUF_MODULE_FILE",
                 "QT_PLUGIN_PATH",
+                "PATH",
+                "PYTHONHOME",
+                "PYTHONPATH",
+                "PYTHONUSERBASE",
+                "PERL5LIB",
+                "NODE_PATH",
+                "XDG_DATA_DIRS",
             ] {
                 if let Some(val_os) = std::env::var_os(key) {
                     let val = val_os.to_string_lossy();
@@ -67,6 +74,9 @@ pub fn no_window(mut command: std::process::Command) -> std::process::Command {
                         }
                     }
                 }
+            }
+            for key in ["APPDIR", "APPIMAGE", "OWD"] {
+                command.env_remove(key);
             }
         }
     }
