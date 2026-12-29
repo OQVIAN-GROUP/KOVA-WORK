@@ -34,7 +34,9 @@ export function engineSnapshotKey(res: {
   tokensPerSec?: number | null;
   error?: string | null;
 }): string {
-  const lastTool = res.toolCalls[res.toolCalls.length - 1];
+  const toolsKey = res.toolCalls
+    .map((t, i) => `${i}:${t.ok ? 1 : 0}:${t.running ? 1 : 0}:${t.output?.length ?? 0}`)
+    .join(',');
   return [
     res.status,
     res.done ? 1 : 0,
@@ -42,7 +44,7 @@ export function engineSnapshotKey(res: {
     res.thinking?.length ?? 0,
     res.plan?.length ?? 0,
     res.toolCalls.length,
-    lastTool ? `${lastTool.ok ? 1 : 0}${lastTool.running ? 1 : 0}:${lastTool.output?.length ?? 0}` : '',
+    toolsKey,
     res.pendingApproval?.callId ?? '',
     res.pendingQuestion?.callId ?? '',
     res.steeredMessages?.length ?? 0,

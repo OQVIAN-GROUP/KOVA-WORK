@@ -2080,7 +2080,7 @@ function KovaWorkRun({
                                           </div>
                                           <pre tabIndex={0}>{tc.output}</pre>
                                         </div>
-                                      ) : <p className="kova-activity-note">No output recorded.</p>}
+                                      ) : <p className="kova-activity-note">{tc.running ? 'Running…' : 'No output recorded.'}</p>}
                                     </details>
                                   );
                                 })}

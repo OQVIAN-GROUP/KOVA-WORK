@@ -19,7 +19,8 @@ use crate::agent_store::{
 use crate::agent_store::delete_memory;
 use crate::extensions::{
     build_session_extensions_context, build_skills_prompt_context, call_enabled_mcp_tool,
-    discover_enabled_mcp_tools, install_skill_from_source, load_skill_by_id, looks_like_raw_secret, MountedMcpTool,
+    discover_enabled_mcp_tools, expand_custom_slash_command, install_skill_from_source,
+    load_skill_by_id, looks_like_raw_secret, MountedMcpTool,
 };
 use crate::governor::{
     add_reflection_internal, harness_budget_check, open_breaker_ids, record_breaker_internal,
@@ -56,7 +57,7 @@ const HARD_MAX_TURNS: usize = 10_000;
 const MAX_TOOL_OUTPUT_BYTES: usize = 512 * 1024;
 const MAX_WRITE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SEARCH_MATCHES: usize = 2000;
-const MAX_STORED_ENGINE_RUNS: usize = 16;
+const MAX_STORED_ENGINE_RUNS: usize = 64;
 pub(crate) const MAX_DYNAMIC_MCP_TOOLS: usize = 128;
 /// Total cap for one streaming HTTP turn. Long enough that any realistic
 /// provider generation finishes; the real guard is the 20s low-speed idle
@@ -65,13 +66,13 @@ pub(crate) const MAX_DYNAMIC_MCP_TOOLS: usize = 128;
 const HTTP_STREAM_MAX_SECS: u64 = 3600;
 /// Seconds with transfer speed under 1 byte/s before curl aborts a stream.
 const HTTP_STREAM_IDLE_SECS: u64 = 300;
-const MAX_IDENTICAL_TOOL_CALLS: usize = 10;
-const MAX_CONSECUTIVE_TOOL_FAILURES: usize = 10;
+const MAX_IDENTICAL_TOOL_CALLS: usize = 25;
+const MAX_CONSECUTIVE_TOOL_FAILURES: usize = 25;
 const MAX_TOOL_CALLS_PER_TURN: usize = 1024;
 const MAX_RUN_TOTAL_TOKENS: u64 = 1_000_000_000;
 const MAX_MESSAGES_CONTEXT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STREAM_TEXT_BYTES: usize = 64 * 1024 * 1024;
-const MAX_SUBPROCESS_RETAIN_BYTES: usize = 128 * 1024;
+const MAX_SUBPROCESS_RETAIN_BYTES: usize = 512 * 1024;
 const MAX_SUBPROCESS_KILL_BYTES: usize = 256 * 1024 * 1024;
 const MAX_WEB_FETCH_BYTES: usize = 16 * 1024 * 1024;
 const MAX_WEB_SEARCH_BYTES: usize = 4 * 1024 * 1024;
@@ -298,6 +299,51 @@ fn summarize_tool_call(call: &ToolCall) -> String {
             .get("id")
             .and_then(Value::as_str)
             .unwrap_or("(id)")
+            .to_string(),
+        "load_skill" => call
+            .args
+            .get("id")
+            .or_else(|| call.args.get("skill"))
+            .or_else(|| call.args.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("(skill)")
+            .to_string(),
+        "install_skill" => call
+            .args
+            .get("source")
+            .and_then(Value::as_str)
+            .unwrap_or("(source)")
+            .to_string(),
+        "search_text" => call
+            .args
+            .get("query")
+            .or_else(|| call.args.get("pattern"))
+            .and_then(Value::as_str)
+            .unwrap_or("(query)")
+            .to_string(),
+        "web_search" => call
+            .args
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or("(query)")
+            .to_string(),
+        "web_fetch" => call
+            .args
+            .get("url")
+            .and_then(Value::as_str)
+            .unwrap_or("(url)")
+            .to_string(),
+        "memory_recall" => call
+            .args
+            .get("query")
+            .and_then(Value::as_str)
+            .unwrap_or("(memory)")
+            .to_string(),
+        "list_dir" => call
+            .args
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or(".")
             .to_string(),
         "glob_files" => call
             .args
@@ -1244,7 +1290,7 @@ pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolT
     }
 }
 
-const GLOBAL_INSTRUCTION_FILES: &[&str] = &["SOUL.md", "USER.md", "MEMORY.md", "TOOLS.md"];
+const GLOBAL_INSTRUCTION_FILES: &[&str] = &["SOUL.md", "USER.md", "MEMORY.md", "TOOLS.md", "CLAUDE.md"];
 const PROJECT_INSTRUCTION_FILES: &[&str] = &[
     "KOVA.md",
     ".hermes.md",
@@ -1252,9 +1298,12 @@ const PROJECT_INSTRUCTION_FILES: &[&str] = &[
     "AGENT.md",
     "agent.md",
     "CLAUDE.md",
+    "CLAUDE.local.md",
+    ".claude/CLAUDE.md",
+    ".kova/CLAUDE.md",
     "GEMINI.md",
 ];
-const MAX_INSTRUCTION_FILE_BYTES: usize = 32 * 1024;
+const MAX_INSTRUCTION_FILE_BYTES: usize = 128 * 1024;
 
 fn read_confined_md_file(base_dir: &Path, filename: &str, max_bytes: usize) -> Option<String> {
     let Ok(canon_base) = fs::canonicalize(base_dir) else {
@@ -1674,6 +1723,16 @@ pub(crate) fn load_instruction_md_context(
                 let block = format!("# User instructions ({name})\n{text}");
                 global_used = global_used.saturating_add(block.len());
                 global_parts.push(block);
+            }
+        }
+        if let Some(claude_home) = dirs::home_dir().map(|h| h.join(".claude")) {
+            if claude_home != dir && global_used < half_cap {
+                let remaining = (half_cap - global_used).min(MAX_INSTRUCTION_FILE_BYTES);
+                if let Some(text) = read_confined_md_file(&claude_home, "CLAUDE.md", remaining) {
+                    let block = format!("# User instructions (~/.claude/CLAUDE.md)\n{text}");
+                    global_used = global_used.saturating_add(block.len());
+                    global_parts.push(block);
+                }
             }
         }
     }
@@ -3974,7 +4033,7 @@ fn post_edit_diagnostics_note(repo_root: &Path, rel: &str) -> Option<String> {
     format_post_edit_diagnostics(rel, &report.diagnostics)
 }
 
-const MAX_BG_PROCS: usize = 16;
+const MAX_BG_PROCS: usize = 64;
 const MAX_BG_LOG_BYTES: usize = 512 * 1024;
 const BG_PROC_MAX_TTL: Duration = Duration::from_secs(4 * 3600);
 
@@ -4080,6 +4139,12 @@ fn is_parallel_read_only_tool(name: &str) -> bool {
             | "git_status_diff"
             | "lsp_diagnostics"
             | "memory_recall"
+            | "memory_note_read"
+            | "todo_read"
+            | "load_skill"
+            | "read_image"
+            | "web_search"
+            | "web_fetch"
             | "bg_logs"
     )
 }
@@ -4290,7 +4355,7 @@ pub(crate) fn execute_tool_with_runtime(
                     "edit_file requires a string 'replacement' argument (use \"\" to delete)"
                         .to_string()
                 })?;
-            let replace_all = match call.args.get("replaceAll") {
+            let replace_all = match call.args.get("replaceAll").or_else(|| call.args.get("replace_all")) {
                 None => false,
                 Some(Value::Bool(flag)) => *flag,
                 Some(_) => return Err("edit_file 'replaceAll' must be a boolean".into()),
@@ -4454,7 +4519,7 @@ pub(crate) fn execute_tool_with_runtime(
                         .get("replacement")
                         .and_then(Value::as_str)
                         .ok_or_else(|| format!("apply_patch {rel} hunk #{idx} requires string 'replacement'"))?;
-                    let replace_all = match h.get("replaceAll") {
+                    let replace_all = match h.get("replaceAll").or_else(|| h.get("replace_all")) {
                         None => false,
                         Some(Value::Bool(flag)) => *flag,
                         Some(_) => return Err(format!("apply_patch {rel} hunk #{idx} 'replaceAll' must be boolean")),
@@ -7824,14 +7889,22 @@ pub(crate) fn find_nearest_line_hint(text: &str, target: &str) -> Option<usize> 
 
 pub(crate) fn normalize_tool_name_alias(name: &str) -> &str {
     match name {
-        "read" | "cat" | "view_file" | "open_file" => "read_file",
-        "write" | "create_file" | "save_file" => "write_file",
-        "edit" | "str_replace" | "replace_in_file" | "patch_file" => "edit_file",
-        "grep" | "ripgrep" | "search" | "search_files" | "find_in_files" => "search_text",
-        "ls" | "list_files" | "dir" => "list_dir",
-        "glob" | "find_files" => "glob_files",
-        "bash" | "shell" | "exec" | "terminal" | "execute_command" => "run_command",
+        "read" | "Read" | "cat" | "view_file" | "open_file" => "read_file",
+        "write" | "Write" | "create_file" | "save_file" => "write_file",
+        "edit" | "Edit" | "str_replace" | "replace_in_file" | "patch_file" => "edit_file",
+        "multiedit" | "MultiEdit" => "multi_edit",
+        "grep" | "Grep" | "ripgrep" | "search" | "search_files" | "find_in_files" => "search_text",
+        "ls" | "LS" | "list_files" | "dir" => "list_dir",
+        "glob" | "Glob" | "find_files" => "glob_files",
+        "bash" | "Bash" | "shell" | "exec" | "terminal" | "execute_command" => "run_command",
         "git_diff" | "git_status" => "git_status_diff",
+        "agent" | "Agent" | "task" | "Task" | "subagent" => "spawn_subagent",
+        "todowrite" | "TodoWrite" => "todo_write",
+        "todoread" | "TodoRead" => "todo_read",
+        "webfetch" | "WebFetch" => "web_fetch",
+        "websearch" | "WebSearch" => "web_search",
+        "skill" | "Skill" => "load_skill",
+        "AskUserQuestion" => "ask_user",
         other => other,
     }
 }
@@ -9995,6 +10068,7 @@ pub(crate) fn start_engine_run_inner(
             "For ordinary conversation or simple questions, answer directly and naturally without making a plan. For coding or multi-step tasks, perform the entire task end-to-end without stopping mid-way or asking whether to continue unless genuinely blocked.".to_string(),
         ]
     };
+    let prompt = expand_custom_slash_command(&trusted_repo, &prompt).unwrap_or(prompt);
     if let Some(at_ctx) = extract_at_file_context(&trusted_repo, &prompt) {
         system_parts.push(at_ctx);
     }

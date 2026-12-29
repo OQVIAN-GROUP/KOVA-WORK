@@ -1665,6 +1665,8 @@ const CONTEXT_CANDIDATES: &[&str] = &[
     "AGENT.md",
     "agent.md",
     "CLAUDE.md",
+    "CLAUDE.local.md",
+    ".claude/CLAUDE.md",
     "GEMINI.md",
     ".hermes.md",
     ".cursorrules",

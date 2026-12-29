@@ -223,7 +223,7 @@ export default function KovaStatusPanel({
     setStatusErr(failures > 0 ? `${failures} status check${failures === 1 ? '' : 's'} unavailable` : '');
     setLoading(false);
     return failures < 7;
-  }, [available]);
+  }, [available, workspace]);
 
   const loadSessionStats = useCallback(async () => {
     const seq = ++sessionStatsSeqRef.current;

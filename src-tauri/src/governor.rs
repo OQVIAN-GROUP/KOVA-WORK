@@ -749,7 +749,7 @@ fn parse_budget_values(
 ) -> Result<(i64, f64, f64), String> {
     let object = require_json_object(val, path)?;
     let max_turns = match object.get("maxTurns") {
-        None => 40,
+        None => 500,
         Some(v) => v.as_i64().ok_or_else(|| {
             format!(
                 "corrupt budgets.json: \"maxTurns\" must be a number (in {})",
@@ -758,7 +758,7 @@ fn parse_budget_values(
         })?,
     };
     let max_minutes = match object.get("maxMinutes") {
-        None => 30.0,
+        None => 1440.0,
         Some(v) => v.as_f64().ok_or_else(|| {
             format!(
                 "corrupt budgets.json: \"maxMinutes\" must be a number (in {})",
@@ -767,7 +767,7 @@ fn parse_budget_values(
         })?,
     };
     let max_cost_usd = match object.get("maxCostUsd") {
-        None => 5.0,
+        None => 1000.0,
         Some(v) => v.as_f64().ok_or_else(|| {
             format!(
                 "corrupt budgets.json: \"maxCostUsd\" must be a number (in {})",

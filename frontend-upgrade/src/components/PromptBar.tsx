@@ -457,7 +457,13 @@ const PromptBar: React.FC<PromptBarProps> = ({
   }, [open, query, sources]);
   const slashGrouped = useMemo<{ rows: Row[]; groups: AutocompleteGroup<Row>[] }>(() => {
     if (open !== 'slash') return { rows: [], groups: [] };
-    const filtered = commands.filter(c => c.name.replace(/^\//, '').toLowerCase().startsWith(query));
+    const filtered = commands
+      .filter(c => c.name.replace(/^\//, '').toLowerCase().includes(query))
+      .sort((a, b) => {
+        const ap = a.name.replace(/^\//, '').toLowerCase().startsWith(query) ? 0 : 1;
+        const bp = b.name.replace(/^\//, '').toLowerCase().startsWith(query) ? 0 : 1;
+        return ap - bp;
+      });
     return groupAutocompleteRows<Row>(filtered);
   }, [open, query, commands]);
   const list = useMemo<Row[]>(() => {
