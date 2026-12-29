@@ -12955,8 +12955,8 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 35);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 36);
+        assert_eq!(base_tools.as_array().unwrap().len(), 36);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 37);
         for required in [
             "edit_file",
             "create_dir",
@@ -12966,6 +12966,7 @@ mod tests {
             "web_search",
             "web_fetch",
             "load_skill",
+            "install_skill",
         ] {
             assert!(
                 base_tools

@@ -2067,8 +2067,8 @@ pub(crate) struct DiscoveredSkill {
     pub source: &'static str,
 }
 
-const MAX_DISCOVERED_SKILLS: usize = 48;
-const MAX_SKILL_CATALOG_BYTES: usize = 16 * 1024;
+const MAX_DISCOVERED_SKILLS: usize = 500;
+const MAX_SKILL_CATALOG_BYTES: usize = 32 * 1024;
 const MAX_LOADED_SKILLS: usize = 8;
 
 fn contains_skill_word(haystack: &str, needle: &str) -> bool {
@@ -2313,6 +2313,42 @@ pub(crate) fn load_skill_by_id(
     let wanted = raw_id.trim().to_ascii_lowercase();
     if wanted.is_empty() || wanted.len() > 80 {
         return Err("Skill ID must be 1..80 characters".into());
+    }
+    let slug = slug_from_text(&wanted);
+    let mut roots = vec![
+        repo_root.join(".claude").join("skills"),
+        repo_root.join(".kova").join("skills"),
+        repo_root.join("skills"),
+    ];
+    if let Some(home) = dirs::home_dir() {
+        roots.push(home.join(".kova").join("skills"));
+        roots.push(home.join(".claude").join("skills"));
+        roots.push(home.join(".agents").join("skills"));
+        roots.push(home.join(".gemini").join("skills"));
+    }
+    for root in roots {
+        for cand in [raw_id.trim(), wanted.as_str(), slug.as_str()] {
+            if cand.is_empty() || cand.contains('/') || cand.contains('\\') || cand.contains("..") {
+                continue;
+            }
+            let skill_md = root.join(cand).join("SKILL.md");
+            if skill_md.is_file() {
+                if let Ok(canon) = fs::canonicalize(&skill_md) {
+                    if let Ok(body) = read_bounded_file(&canon) {
+                        let mut cut = body.len().min(max_bytes);
+                        while cut > 0 && !body.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        let truncated = if cut < body.len() { "\n[...truncated]" } else { "" };
+                        return Ok((
+                            slug.clone(),
+                            canon.to_string_lossy().to_string(),
+                            format!("{}{}", &body[..cut], truncated),
+                        ));
+                    }
+                }
+            }
+        }
     }
     let skills = discover_available_skills(repo_root);
     let skill = skills
