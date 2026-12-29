@@ -177,6 +177,91 @@ pub struct MemoryEntry {
     pub updated_at_ms: i64,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionSearchExcerpt {
+    pub session_id: String,
+    pub title: String,
+    pub updated_at: i64,
+    pub event_type: String,
+    pub snippet: String,
+}
+
+fn build_match_snippet(text: &str, needle_lower: &str, max_chars: usize) -> String {
+    let lower = text.to_lowercase();
+    let Some(byte_pos) = lower.find(needle_lower) else {
+        return text.chars().take(max_chars).collect();
+    };
+    let char_pos = text[..byte_pos].chars().count();
+    let total_chars = text.chars().count();
+    let half = max_chars / 2;
+    let start = char_pos.saturating_sub(half);
+    let end = (start + max_chars).min(total_chars);
+    let mut snippet: String = text.chars().skip(start).take(end - start).collect();
+    if start > 0 {
+        snippet = format!("…{}", snippet.chars().skip(1).collect::<String>());
+    }
+    if end < total_chars && !snippet.is_empty() {
+        let keep = snippet.chars().count().saturating_sub(1);
+        snippet = format!("{}…", snippet.chars().take(keep).collect::<String>());
+    }
+    snippet.chars().take(max_chars).collect()
+}
+
+pub fn search_session_excerpts(
+    conn: &Connection,
+    workspace_id: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<SessionSearchExcerpt>, String> {
+    let ws = validate_ws(workspace_id)?;
+    let q = query.trim();
+    if q.is_empty() || limit == 0 {
+        return Ok(Vec::new());
+    }
+    let needle_lower = q.to_lowercase();
+    let pattern = format!("%{}%", needle_lower);
+    let cap = limit.min(200) as i64;
+    let mut stmt = conn
+        .prepare(
+            "SELECT s.id, s.title, s.updated_at_ms, e.event_type, e.payload_json
+             FROM agent_events e
+             JOIN agent_sessions s ON s.id = e.session_id
+             WHERE s.workspace_id = ?1
+               AND (LOWER(e.payload_json) LIKE ?2 OR LOWER(s.title) LIKE ?2)
+             ORDER BY s.updated_at_ms DESC, e.seq DESC
+             LIMIT ?3",
+        )
+        .map_err(|e| format!("Prepare excerpt search failed: {e}"))?;
+    let rows = stmt
+        .query_map(params![ws, pattern, cap], |r| {
+            let session_id: String = r.get(0)?;
+            let title: String = r.get(1)?;
+            let updated_at: i64 = r.get(2)?;
+            let event_type: String = r.get(3)?;
+            let payload_json: String = r.get(4)?;
+            let source = if payload_json.to_lowercase().contains(&needle_lower) {
+                payload_json
+            } else {
+                title.clone()
+            };
+            let snippet = build_match_snippet(&source, &needle_lower, 280);
+            Ok(SessionSearchExcerpt {
+                session_id,
+                title,
+                updated_at,
+                event_type,
+                snippet,
+            })
+        })
+        .map_err(|e| format!("Query excerpt search failed: {e}"))?;
+    let mut out = Vec::new();
+    for item in rows {
+        out.push(item.map_err(|e| format!("Row decode failed: {e}"))?);
+    }
+    Ok(out)
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct DeleteResult {
     pub removed: bool,
@@ -1364,5 +1449,44 @@ mod tests {
         let cleared = clear_memories(&conn, "company").unwrap();
         assert_eq!(cleared, 2);
         assert!(list_memories(&conn, "company", 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn search_session_excerpts_returns_snippets_across_multiple_sessions() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let conn = store.0.lock().unwrap();
+
+        let s1 = create_session(&conn, "company", "Auth refactor", "/repo", "openai", "gpt-4.1").unwrap();
+        append_event(
+            &conn,
+            &s1.id,
+            "user_prompt",
+            r#"{"text":"Please fix the JWT token refresh bug in auth middleware"}"#,
+        )
+        .unwrap();
+
+        let s2 = create_session(&conn, "company", "API hardening", "/repo", "openai", "gpt-4.1").unwrap();
+        append_event(
+            &conn,
+            &s2.id,
+            "assistant_message",
+            r#"{"text":"Updated JWT validation to check issuer before expiry"}"#,
+        )
+        .unwrap();
+
+        let s3 = create_session(&conn, "personal", "Private notes", "/home", "openai", "gpt-4.1").unwrap();
+        append_event(
+            &conn,
+            &s3.id,
+            "user_prompt",
+            r#"{"text":"Personal JWT experiment"}"#,
+        )
+        .unwrap();
+
+        let hits = search_session_excerpts(&conn, "company", "JWT", 10).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(hits.iter().all(|h| h.snippet.len() <= 280));
+        assert!(hits.iter().all(|h| h.snippet.contains("JWT")));
+        assert!(!hits.iter().any(|h| h.session_id == s3.id));
     }
 }

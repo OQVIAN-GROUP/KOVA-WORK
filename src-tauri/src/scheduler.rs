@@ -41,6 +41,10 @@ pub struct ScheduledMission {
     pub paused: bool,
     pub next_run_ms: u64,
     pub updated_at: u64,
+    #[serde(default)]
+    pub last_status: Option<String>,
+    #[serde(default)]
+    pub last_run_summary: Option<String>,
 }
 
 fn parse_hhmm(raw: &str) -> Result<(u8, u8), String> {
@@ -336,6 +340,8 @@ pub fn scheduler_upsert(
             .unwrap_or_else(|| "notification".to_string()),
         paused: false,
         updated_at: now,
+        last_status: None,
+        last_run_summary: None,
     };
 
     let _g = lock.0.lock().map_err(|_| "scheduler lock poisoned")?;
@@ -431,9 +437,10 @@ pub fn scheduler_due_missions(
 }
 
 /// Checks `schedules.json` for due unpaused missions, advances their next run,
-/// and dispatches a `scheduler:mission-due` event to the frontend/listeners.
+/// optionally enqueues jobs into `jobs.db`, and dispatches a
+/// `scheduler:mission-due` event to the frontend/listeners.
 pub fn dispatch_due_missions(app: &tauri::AppHandle) {
-    use tauri::Emitter;
+    use tauri::{Emitter, Manager};
     let now = now_epoch_ms();
     let mut list = match read_schedules() {
         Ok(items) => items,
@@ -443,11 +450,44 @@ pub fn dispatch_due_missions(app: &tauri::AppHandle) {
     if due.is_empty() {
         return;
     }
+    let jq_state = app.try_state::<crate::job_queue::JobQueueState>();
+    let mut results = Vec::with_capacity(due.len());
+    for mission in due {
+        let mut status = "dispatched".to_string();
+        let mut summary: Option<String> = None;
+        let mut job_id: Option<i64> = None;
+        if let Some(ref jq) = jq_state {
+            match crate::job_queue::job_enqueue(
+                jq.clone(),
+                "default".to_string(),
+                mission.name.clone(),
+                mission.prompt.clone(),
+                Some(50),
+                Some(2),
+            ) {
+                Ok(job) => {
+                    status = "queued".to_string();
+                    summary = Some(format!("Enqueued job #{}", job.id));
+                    job_id = Some(job.id);
+                }
+                Err(e) => {
+                    status = "error".to_string();
+                    summary = Some(format!("Enqueue failed: {e}"));
+                }
+            }
+        }
+        if let Some(item) = list.iter_mut().find(|m| m.id == mission.id) {
+            item.last_status = Some(status.clone());
+            item.last_run_summary = summary.clone();
+            item.updated_at = now;
+        }
+        results.push((mission, status, summary, job_id));
+    }
     if let Err(e) = write_schedules(&list) {
         eprintln!("scheduler dispatch: failed saving schedules.json: {e}");
         return;
     }
-    for mission in due {
+    for (mission, status, summary, job_id) in results {
         let _ = app.emit(
             "scheduler:mission-due",
             json!({
@@ -457,9 +497,70 @@ pub fn dispatch_due_missions(app: &tauri::AppHandle) {
                 "target": mission.target,
                 "nextRunMs": mission.next_run_ms,
                 "dispatchedAt": now,
+                "status": status,
+                "summary": summary,
+                "jobId": job_id,
             }),
         );
     }
+}
+
+/// Immediately enqueues and triggers a scheduled mission on demand.
+#[tauri::command]
+pub fn scheduler_run_now(app: tauri::AppHandle, id: String) -> Result<Value, String> {
+    use tauri::{Emitter, Manager};
+    if !valid_id(&id) {
+        return Err("invalid schedule id".to_string());
+    }
+    let now = now_epoch_ms();
+    let mut list = read_schedules()?;
+    let mission = list
+        .iter()
+        .find(|m| m.id == id)
+        .cloned()
+        .ok_or_else(|| format!("schedule '{id}' not found"))?;
+    let mut status = "dispatched".to_string();
+    let mut summary: Option<String> = Some("Triggered manually".to_string());
+    let mut job_id: Option<i64> = None;
+    if let Some(jq) = app.try_state::<crate::job_queue::JobQueueState>() {
+        match crate::job_queue::job_enqueue(
+            jq.clone(),
+            "default".to_string(),
+            mission.name.clone(),
+            mission.prompt.clone(),
+            Some(50),
+            Some(2),
+        ) {
+            Ok(job) => {
+                status = "queued".to_string();
+                summary = Some(format!("Enqueued job #{}", job.id));
+                job_id = Some(job.id);
+            }
+            Err(e) => {
+                status = "error".to_string();
+                summary = Some(format!("Enqueue failed: {e}"));
+            }
+        }
+    }
+    if let Some(item) = list.iter_mut().find(|m| m.id == id) {
+        item.last_status = Some(status.clone());
+        item.last_run_summary = summary.clone();
+        item.updated_at = now;
+    }
+    write_schedules(&list)?;
+    let payload = json!({
+        "id": mission.id,
+        "name": mission.name,
+        "prompt": mission.prompt,
+        "target": mission.target,
+        "nextRunMs": mission.next_run_ms,
+        "dispatchedAt": now,
+        "status": status,
+        "summary": summary,
+        "jobId": job_id,
+    });
+    let _ = app.emit("scheduler:mission-due", payload.clone());
+    Ok(payload)
 }
 
 #[cfg(test)]
@@ -566,6 +667,8 @@ mod tests {
                 paused: false,
                 next_run_ms: 1_000,
                 updated_at: 0,
+                last_status: None,
+                last_run_summary: None,
             },
             ScheduledMission {
                 id: "m2".to_string(),
@@ -576,6 +679,8 @@ mod tests {
                 paused: true,
                 next_run_ms: 500,
                 updated_at: 0,
+                last_status: None,
+                last_run_summary: None,
             },
             ScheduledMission {
                 id: "m3".to_string(),
@@ -586,6 +691,8 @@ mod tests {
                 paused: false,
                 next_run_ms: 99_999,
                 updated_at: 0,
+                last_status: None,
+                last_run_summary: None,
             },
         ];
         let due = collect_due_missions(&mut items, 2_000, true);
@@ -610,6 +717,8 @@ mod tests {
             paused: false,
             next_run_ms: 1_000,
             updated_at: 0,
+            last_status: None,
+            last_run_summary: None,
         };
         let mut items = vec![mission("keep-1"), mission("drop-me"), mission("keep-2")];
 

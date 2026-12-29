@@ -679,6 +679,38 @@ fn escape_curl_value(raw: &str) -> Result<String, String> {
     Ok(raw.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+const CLI_STDIN_PROMPT_THRESHOLD_BYTES: usize = 32 * 1024;
+
+fn should_pipe_prompt_via_stdin(prompt: &str) -> bool {
+    prompt.len() > CLI_STDIN_PROMPT_THRESHOLD_BYTES
+}
+
+fn normalized_effort(effort: Option<&str>) -> Option<&'static str> {
+    match effort?.trim().to_ascii_lowercase().as_str() {
+        "low" => Some("low"),
+        "medium" | "med" => Some("medium"),
+        "high" | "max" | "xhigh" => Some("high"),
+        _ => None,
+    }
+}
+
+fn is_openai_reasoning_model(model: &str) -> bool {
+    let m = model.to_ascii_lowercase();
+    m.starts_with("o1")
+        || m.starts_with("o3")
+        || m.starts_with("o4")
+        || m.contains("/o1")
+        || m.contains("/o3")
+        || m.contains("/o4")
+        || m.contains("gpt-5")
+        || m.contains("codex")
+}
+
+fn is_gemini_thinking_model(model: &str) -> bool {
+    let m = model.to_ascii_lowercase();
+    m.contains("2.5") || m.contains("gemini-3")
+}
+
 pub fn build_http_request(
     route: &RouteEntry,
     prompt: &str,
@@ -717,16 +749,23 @@ pub fn build_http_request(
             let key = secret.filter(|s| !s.is_empty()).ok_or("Missing Vault API key for Anthropic route. Save it in Settings → Providers or Vault.")?;
             headers.push(("x-api-key".into(), key.to_string()));
             headers.push(("anthropic-version".into(), "2023-06-01".into()));
-            (
-                format!("{base}/messages"),
-                json!({
-                    "model": route.model,
-                    "max_tokens": max_tokens,
-                    "stream": true,
-                    "messages": [{ "role": "user", "content": clean_prompt }]
-                })
-                .to_string(),
-            )
+            let mut payload = json!({
+                "model": route.model,
+                "max_tokens": max_tokens,
+                "stream": true,
+                "system": [{
+                    "type": "text",
+                    "text": "You are KOVA, an autonomous coding agent.",
+                    "cache_control": { "type": "ephemeral" }
+                }],
+                "messages": [{ "role": "user", "content": clean_prompt }]
+            });
+            if let Some(eff) = normalized_effort(effort) {
+                if matches!(eff, "medium" | "high") {
+                    payload["output_config"] = json!({ "effort": eff });
+                }
+            }
+            (format!("{base}/messages"), payload.to_string())
         }
         ApiProtocol::Gemini => {
             let key = secret.filter(|s| !s.is_empty()).ok_or(
@@ -741,15 +780,27 @@ pub fn build_http_request(
             }
             // Key goes in header, NEVER in URL query string.
             headers.push(("x-goog-api-key".into(), key.to_string()));
+            let mut payload = json!({
+                "contents": [{ "role": "user", "parts": [{ "text": clean_prompt }] }]
+            });
+            if is_gemini_thinking_model(&route.model) {
+                if let Some(eff) = normalized_effort(effort) {
+                    let budget = match eff {
+                        "low" => 1024,
+                        "medium" => 8192,
+                        _ => 24576,
+                    };
+                    payload["generationConfig"] = json!({
+                        "thinkingConfig": { "thinkingBudget": budget }
+                    });
+                }
+            }
             (
                 format!(
                     "{base}/models/{}:streamGenerateContent?alt=sse",
                     route.model
                 ),
-                json!({
-                    "contents": [{ "role": "user", "parts": [{ "text": clean_prompt }] }]
-                })
-                .to_string(),
+                payload.to_string(),
             )
         }
         ApiProtocol::OpenAiCompat => {
@@ -768,6 +819,11 @@ pub fn build_http_request(
             });
             if !is_loopback_http {
                 payload["stream_options"] = json!({ "include_usage": true });
+            }
+            if is_openai_reasoning_model(&route.model) {
+                if let Some(eff) = normalized_effort(effort) {
+                    payload["reasoning_effort"] = json!(eff);
+                }
             }
             (format!("{base}/chat/completions"), payload.to_string())
         }
@@ -1453,16 +1509,37 @@ fn start_cli_run(
         resolve_trusted_repo_with_list(Some(repo_cwd.clone()), &trusted)?
     };
 
+    let use_stdin = should_pipe_prompt_via_stdin(&bound_prompt);
+    if use_stdin {
+        if let Some(pos) = args.iter().position(|a| a == &bound_prompt) {
+            args.remove(pos);
+        }
+    }
+
     let mut child = no_window(Command::new(bin))
         .args(&args)
         .current_dir(&trusted_repo)
-        .stdin(Stdio::null())
+        .stdin(if use_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| {
             format!("Failed starting '{bin}': {e}. Verify it is installed and signed in.")
         })?;
+
+    if use_stdin {
+        if let Some(mut stdin) = child.stdin.take() {
+            let payload = bound_prompt.into_bytes();
+            thread::spawn(move || {
+                use std::io::Write;
+                let _ = stdin.write_all(&payload);
+            });
+        }
+    }
 
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
@@ -2712,5 +2789,53 @@ mod tests {
             Some("[Active KOVA extensions]\n- ctx")
         };
         assert_eq!(bind_prompt_with_extensions("hi", ext, 100), "hi");
+    }
+
+    #[test]
+    fn build_http_request_forwards_effort_and_anthropic_prompt_cache() {
+        let anth = build_http_request(
+            &sample_route("anthropic", "claude-sonnet-4-5"),
+            "hello",
+            Some("high"),
+            Some("sk-ant-test"),
+        )
+        .unwrap();
+        let anth_body: Value = serde_json::from_str(&anth.body).unwrap();
+        assert_eq!(anth_body["output_config"]["effort"], "high");
+        assert_eq!(
+            anth_body["system"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+
+        let oai = build_http_request(
+            &sample_route("openai", "o3-mini"),
+            "hello",
+            Some("medium"),
+            Some("sk-test"),
+        )
+        .unwrap();
+        let oai_body: Value = serde_json::from_str(&oai.body).unwrap();
+        assert_eq!(oai_body["reasoning_effort"], "medium");
+
+        let gem = build_http_request(
+            &sample_route("google", "gemini-2.5-pro"),
+            "hello",
+            Some("high"),
+            Some("gk-test"),
+        )
+        .unwrap();
+        let gem_body: Value = serde_json::from_str(&gem.body).unwrap();
+        assert_eq!(
+            gem_body["generationConfig"]["thinkingConfig"]["thinkingBudget"],
+            24576
+        );
+    }
+
+    #[test]
+    fn large_cli_prompt_uses_stdin_threshold() {
+        let short = "a".repeat(CLI_STDIN_PROMPT_THRESHOLD_BYTES);
+        let large = "a".repeat(CLI_STDIN_PROMPT_THRESHOLD_BYTES + 1);
+        assert!(!should_pipe_prompt_via_stdin(&short));
+        assert!(should_pipe_prompt_via_stdin(&large));
     }
 }

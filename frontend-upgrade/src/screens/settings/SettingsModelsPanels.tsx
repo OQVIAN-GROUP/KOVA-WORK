@@ -258,6 +258,175 @@ function cloneRouterConfig(cfg: RouterConfig): RouterConfig {
   };
 }
 
+interface ModelPromptEntry {
+  family: string;
+  content: string;
+  defaultContent?: string;
+  isOverride?: boolean;
+}
+
+function ModelPromptOverridesSection() {
+  const available = isTauri();
+  const [prompts, setPrompts] = useState<ModelPromptEntry[]>([]);
+  const [selectedFamily, setSelectedFamily] = useState<string>('');
+  const [draftContent, setDraftContent] = useState('');
+  const [loading, setLoading] = useState(available);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const loadPrompts = useCallback(async () => {
+    if (!available) {
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const raw = await invoke<unknown>('kova_model_prompts_list');
+      const list: ModelPromptEntry[] = Array.isArray(raw)
+        ? raw.filter((item): item is ModelPromptEntry => isRecord(item) && typeof item.family === 'string').map((item) => ({
+            family: item.family,
+            content: typeof item.content === 'string' ? item.content : '',
+            defaultContent: typeof item.defaultContent === 'string' ? item.defaultContent : undefined,
+            isOverride: item.isOverride === true,
+          }))
+        : [];
+      setPrompts(list);
+      const nextFamily = list.some((p) => p.family === selectedFamily) ? selectedFamily : (list[0]?.family ?? '');
+      setSelectedFamily(nextFamily);
+      const found = list.find((p) => p.family === nextFamily);
+      setDraftContent(found?.content ?? '');
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [available, selectedFamily]);
+
+  useEffect(() => {
+    void loadPrompts();
+  }, [loadPrompts]);
+
+  const activeEntry = prompts.find((p) => p.family === selectedFamily) ?? null;
+
+  const handleSelectFamily = (family: string) => {
+    setSelectedFamily(family);
+    const entry = prompts.find((p) => p.family === family);
+    setDraftContent(entry?.content ?? '');
+    setNotice(null);
+    setError(null);
+  };
+
+  const handleSave = async (contentToSave: string) => {
+    if (!available || !selectedFamily || saving) return;
+    setSaving(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await invoke('kova_model_prompt_save', { family: selectedFamily, content: contentToSave });
+      setNotice(`Saved override for ${selectedFamily}.md`);
+      await loadPrompts();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <section className="sp-sheet" aria-labelledby="sp-heading-model-prompts">
+      <div className="sp-sheet-head">
+        <div>
+          <h2 id="sp-heading-model-prompts">Per-Model Prompt Overrides</h2>
+          <p>Live overrides stored in <span className="sp-mono">~/.kova/prompts/&lt;family&gt;.md</span></p>
+        </div>
+        {available && (
+          <div className="sp-control-inline">
+            <button type="button" className="sp-btn" disabled={loading || saving} onClick={() => void loadPrompts()}>
+              Refresh
+            </button>
+            <button
+              type="button"
+              className="sp-btn"
+              disabled={loading || saving || !selectedFamily}
+              onClick={() => void handleSave(activeEntry?.defaultContent ?? '')}
+            >
+              Reset to Default
+            </button>
+            <button
+              type="button"
+              className="sp-btn sp-btn--primary"
+              disabled={loading || saving || !selectedFamily}
+              onClick={() => void handleSave(draftContent)}
+            >
+              {saving ? 'Saving…' : 'Save override'}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {!available ? (
+        <div className="sp-empty-inline" role="status">
+          <strong>Desktop app required</strong>
+          <p>Per-model prompt overrides live in <span className="sp-mono">~/.kova/prompts/</span> on your local machine</p>
+        </div>
+      ) : loading ? (
+        <div className="sp-inline-pad">
+          <LoadingSkeleton label="Loading model prompt overrides" count={2} variant="row" />
+        </div>
+      ) : (
+        <div className="sp-inline-pad" style={{ display: 'grid', gap: 10 }}>
+          {error && (
+            <div className="sp-banner sp-banner--error" role="alert" style={{ marginTop: 0 }}>
+              <span>{error}</span>
+            </div>
+          )}
+          {notice && (
+            <div className="sp-banner sp-banner--success" role="status" style={{ marginTop: 0 }}>
+              <span>{notice}</span>
+            </div>
+          )}
+          {prompts.length === 0 ? (
+            <div className="sp-empty-inline" role="status">
+              <strong>No model prompt families found</strong>
+              <p>Refresh after initializing the desktop runtime</p>
+            </div>
+          ) : (
+            <>
+              <div className="sp-control-inline">
+                <label htmlFor="sp-model-prompt-family" className="sp-row-title">Model family</label>
+                <select
+                  id="sp-model-prompt-family"
+                  className="sp-select"
+                  value={selectedFamily}
+                  disabled={saving}
+                  onChange={(e) => handleSelectFamily(e.target.value)}
+                >
+                  {prompts.map((entry) => (
+                    <option key={entry.family} value={entry.family}>
+                      {entry.family}{entry.isOverride ? ' (override)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <textarea
+                aria-label={`Prompt override for ${selectedFamily}`}
+                className="sp-input sp-mono"
+                rows={8}
+                spellCheck={false}
+                value={draftContent}
+                onChange={(e) => setDraftContent(e.target.value)}
+                style={{ width: '100%', resize: 'vertical', lineHeight: 1.5 }}
+              />
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function ModelRouterPanel({ onNavigate }: SettingsPanelProps) {
   const available = isTauri();
   const requestIdRef = useRef(0);
@@ -1110,6 +1279,7 @@ export function ModelRouterPanel({ onNavigate }: SettingsPanelProps) {
           </div>
         )}
       </section>
+      <ModelPromptOverridesSection />
     </div>
   );
 }

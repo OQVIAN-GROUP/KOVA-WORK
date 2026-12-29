@@ -33,7 +33,9 @@ import {
   validateAppSettings,
   type AppSettings,
   type NotificationSeverity,
+  type ReasoningEffort,
   type ResettableSectionId,
+  type SearchProvider,
   type SettingsMeta,
   type SettingsSectionId,
   type ThemeMode,
@@ -1164,15 +1166,93 @@ export default function Settings({
                       </div>,
                     }))} />
                   <section className="sp-sheet" aria-label="General settings">
-                    <div className="sp-sheet-head"><h2>Assistant and identity</h2></div>
+                    <div className="sp-sheet-head"><h2>Agent &amp; identity</h2></div>
                     <ul className="sp-rows">
                     <li className="sp-row">
                       <div className="sp-row-label">
-                        <label className="sp-row-title" htmlFor="sp-agent">Floating assistant</label>
+                        <label className="sp-row-title" htmlFor="sp-agent">Floating agent</label>
                         <p className="sp-row-desc">Keep the KOVA shortcut available across the app.</p>
                       </div>
-                      <SwitchControl id="sp-agent" checked={draft.showFloatingAgent} label="Floating assistant"
+                      <SwitchControl id="sp-agent" checked={draft.showFloatingAgent} label="Floating agent"
                         disabled={saving} onChange={showFloatingAgent => updateDraft(prev => ({ ...prev, showFloatingAgent }))} />
+                    </li>
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-auto-compact">Auto-compact threshold</label>
+                        <p className="sp-row-desc">Trigger structured context compaction when occupancy reaches this percent (50–95%)</p>
+                      </div>
+                      <div className="sp-row-control">
+                        <div className="sp-control-inline">
+                          <input
+                            id="sp-auto-compact"
+                            className="sp-input sp-input--num"
+                            type="number"
+                            min={50}
+                            max={95}
+                            value={draft.autoCompactThresholdPct}
+                            disabled={saving}
+                            aria-invalid={Boolean(errors.autoCompactThresholdPct)}
+                            aria-describedby={errors.autoCompactThresholdPct ? 'sp-err-compact' : undefined}
+                            onChange={(event) => {
+                              const parsed = Number(event.target.value);
+                              if (Number.isFinite(parsed)) {
+                                updateDraft((prev) => ({ ...prev, autoCompactThresholdPct: Math.round(parsed) }));
+                              }
+                            }}
+                          />
+                          <span className="sp-unit">%</span>
+                        </div>
+                        {errors.autoCompactThresholdPct && (
+                          <p id="sp-err-compact" className="sp-field-error" role="alert">{errors.autoCompactThresholdPct}</p>
+                        )}
+                      </div>
+                    </li>
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-reasoning-effort">Default reasoning effort</label>
+                        <p className="sp-row-desc">Preferred thinking depth for models that support adjustable reasoning</p>
+                      </div>
+                      <div className="sp-row-control">
+                        <select
+                          id="sp-reasoning-effort"
+                          className="sp-select"
+                          value={draft.defaultReasoningEffort}
+                          disabled={saving}
+                          onChange={(event) => updateDraft((prev) => ({
+                            ...prev,
+                            defaultReasoningEffort: event.target.value as ReasoningEffort,
+                          }))}
+                        >
+                          <option value="auto">Auto</option>
+                          <option value="low">Low</option>
+                          <option value="medium">Medium</option>
+                          <option value="high">High</option>
+                        </select>
+                      </div>
+                    </li>
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-search-provider">Preferred web search provider</label>
+                        <p className="sp-row-desc">Fallback order starts with Vault keys unless a specific provider is selected</p>
+                      </div>
+                      <div className="sp-row-control">
+                        <select
+                          id="sp-search-provider"
+                          className="sp-select"
+                          value={draft.preferredSearchProvider}
+                          disabled={saving}
+                          onChange={(event) => updateDraft((prev) => ({
+                            ...prev,
+                            preferredSearchProvider: event.target.value as SearchProvider,
+                          }))}
+                        >
+                          <option value="auto">Auto (Vault → Exa MCP → DDG)</option>
+                          <option value="exa-mcp">Exa Public MCP (zero-key)</option>
+                          <option value="brave">Brave Search</option>
+                          <option value="tavily">Tavily</option>
+                          <option value="exa">Exa API</option>
+                        </select>
+                      </div>
                     </li>
                     <li className="sp-row">
                       <div className="sp-row-label">

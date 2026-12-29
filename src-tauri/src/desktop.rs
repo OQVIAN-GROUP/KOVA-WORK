@@ -353,6 +353,7 @@ mod tests {
                     server_id: server.to_string(),
                     tool_name: name.to_string(),
                     description: String::new(),
+                    input_schema: None,
                 })
                 .collect::<Vec<_>>()
         };

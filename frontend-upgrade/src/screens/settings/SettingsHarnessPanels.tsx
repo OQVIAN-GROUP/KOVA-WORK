@@ -40,6 +40,8 @@ interface ScheduledMission {
   paused: boolean;
   nextRunMs: number;
   updatedAt: number;
+  lastStatus?: string | null;
+  lastRunSummary?: string | null;
 }
 
 type ScheduleTarget = 'notification' | 'job_queue' | 'relay:general';
@@ -122,6 +124,8 @@ function parseScheduledMissions(raw: unknown): ScheduledMission[] {
       paused: item.paused === true,
       nextRunMs: typeof item.nextRunMs === 'number' && Number.isFinite(item.nextRunMs) ? item.nextRunMs : 0,
       updatedAt: typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt) ? item.updatedAt : 0,
+      lastStatus: typeof item.lastStatus === 'string' ? item.lastStatus : null,
+      lastRunSummary: typeof item.lastRunSummary === 'string' ? item.lastRunSummary : null,
     });
   }
   return missions;
@@ -708,6 +712,23 @@ export function SchedulesPanel(_props: SettingsPanelProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [confirmDeleteId, closeConfirm]);
 
+  const handleRunNow = async (mission: ScheduledMission) => {
+    if (!available || busy) return;
+    setBusy(true);
+    setActionError(null);
+    setNotice(null);
+
+    try {
+      await invoke<unknown>('scheduler_run_now', { id: mission.id });
+      setNotice(`Triggered ${mission.name}`);
+      await loadMissions();
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleToggle = async (mission: ScheduledMission) => {
     if (!available || busy) return;
     setBusy(true);
@@ -911,10 +932,28 @@ export function SchedulesPanel(_props: SettingsPanelProps) {
                         <span className={`sp-status-tag ${mission.paused ? 'sp-status-tag--warn' : 'sp-status-tag--ok'}`}>
                           {mission.paused ? 'Paused' : 'Active'}
                         </span>
+                        {mission.lastStatus && (
+                          <div className="sp-mono" style={{ fontSize: 11, marginTop: 2 }}>
+                            {mission.lastStatus}
+                          </div>
+                        )}
+                        {mission.lastRunSummary && (
+                          <div className="sp-row-desc" style={{ marginTop: 2 }} title={mission.lastRunSummary}>
+                            {mission.lastRunSummary}
+                          </div>
+                        )}
                       </td>
                       <td>{mission.paused ? 'Paused' : formatTimestamp(mission.nextRunMs)}</td>
                       <td>
                         <div className="sp-control-inline">
+                          <button
+                            type="button"
+                            className="sp-btn"
+                            disabled={busy}
+                            onClick={() => void handleRunNow(mission)}
+                          >
+                            Run now
+                          </button>
                           <button
                             type="button"
                             className="sp-btn"

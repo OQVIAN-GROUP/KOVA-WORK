@@ -151,6 +151,18 @@ impl Default for PrivacySettings {
     }
 }
 
+fn default_auto_compact_threshold_pct() -> u8 {
+    85
+}
+
+fn default_reasoning_effort_val() -> String {
+    "auto".to_string()
+}
+
+fn default_preferred_search_provider_val() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -160,6 +172,12 @@ pub struct AppSettings {
     pub show_floating_agent: bool,
     pub default_relay_sender: String,
     pub default_workspace_id: Option<String>,
+    #[serde(default = "default_auto_compact_threshold_pct")]
+    pub auto_compact_threshold_pct: u8,
+    #[serde(default = "default_reasoning_effort_val")]
+    pub default_reasoning_effort: String,
+    #[serde(default = "default_preferred_search_provider_val")]
+    pub preferred_search_provider: String,
     pub harness: HarnessSettings,
     pub notifications: NotificationSettings,
     pub privacy: PrivacySettings,
@@ -174,6 +192,9 @@ impl Default for AppSettings {
             show_floating_agent: false,
             default_relay_sender: String::new(),
             default_workspace_id: None,
+            auto_compact_threshold_pct: default_auto_compact_threshold_pct(),
+            default_reasoning_effort: default_reasoning_effort_val(),
+            preferred_search_provider: default_preferred_search_provider_val(),
             harness: HarnessSettings::default(),
             notifications: NotificationSettings::default(),
             privacy: PrivacySettings::default(),
@@ -536,6 +557,22 @@ fn validate_settings(settings: &mut AppSettings) -> Result<(), String> {
     }
     let rounded_cost = (settings.harness.max_cost_usd * 100.0).round() / 100.0;
     settings.harness.max_cost_usd = if rounded_cost == 0.0 { 0.0 } else { rounded_cost };
+
+    settings.auto_compact_threshold_pct = settings.auto_compact_threshold_pct.clamp(50, 95);
+    match settings.default_reasoning_effort.trim().to_ascii_lowercase().as_str() {
+        "auto" | "low" | "medium" | "high" => {
+            settings.default_reasoning_effort =
+                settings.default_reasoning_effort.trim().to_ascii_lowercase();
+        }
+        _ => settings.default_reasoning_effort = "auto".to_string(),
+    }
+    match settings.preferred_search_provider.trim().to_ascii_lowercase().as_str() {
+        "auto" | "exa-mcp" | "brave" | "tavily" | "exa" => {
+            settings.preferred_search_provider =
+                settings.preferred_search_provider.trim().to_ascii_lowercase();
+        }
+        _ => settings.preferred_search_provider = "auto".to_string(),
+    }
     Ok(())
 }
 
@@ -593,6 +630,30 @@ fn apply_settings_patch(current: &mut AppSettings, patch: &Value) -> Result<(), 
                 }
                 _ => return Err("defaultWorkspaceId must be a string or null".to_string()),
             },
+            "autoCompactThresholdPct" => {
+                let raw = expect_u32_range("autoCompactThresholdPct", value, 50, 95)?;
+                current.auto_compact_threshold_pct = raw as u8;
+            }
+            "defaultReasoningEffort" => {
+                let s = value
+                    .as_str()
+                    .ok_or_else(|| "defaultReasoningEffort must be 'auto', 'low', 'medium', or 'high'".to_string())?;
+                let lc = s.trim().to_ascii_lowercase();
+                current.default_reasoning_effort = match lc.as_str() {
+                    "auto" | "low" | "medium" | "high" => lc,
+                    _ => return Err("defaultReasoningEffort must be 'auto', 'low', 'medium', or 'high'".to_string()),
+                };
+            }
+            "preferredSearchProvider" => {
+                let s = value
+                    .as_str()
+                    .ok_or_else(|| "preferredSearchProvider must be 'auto', 'exa-mcp', 'brave', 'tavily', or 'exa'".to_string())?;
+                let lc = s.trim().to_ascii_lowercase();
+                current.preferred_search_provider = match lc.as_str() {
+                    "auto" | "exa-mcp" | "brave" | "tavily" | "exa" => lc,
+                    _ => return Err("preferredSearchProvider must be 'auto', 'exa-mcp', 'brave', 'tavily', or 'exa'".to_string()),
+                };
+            }
             "harness" => {
                 let sub = expect_object("harness", value)?;
                 for (hk, hv) in sub {

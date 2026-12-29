@@ -16,6 +16,18 @@ function isSafeHttpUrl(url: string): boolean {
   }
 }
 
+function isSafeImageSrc(url: string): boolean {
+  if (/^data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,[a-zA-Z0-9+/=]+$/i.test(url)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
 function openSafeLink(url: string) {
   if (!isSafeHttpUrl(url)) return;
   if (isTauri()) {
@@ -27,7 +39,7 @@ function openSafeLink(url: string) {
 
 function renderInline(text: string, keyPrefix: string): ReactNode[] {
   const nodes: ReactNode[] = [];
-  const tokenRe = /(`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\n]+\*|\[[^\]\n]+\]\([^)\s]+\))/g;
+  const tokenRe = /(!\[[^\]\n]*\]\([^)\s]+\)|`[^`\n]+`|\*\*[^*\n]+\*\*|__[^_\n]+__|\*[^*\n]+\*|\[[^\]\n]+\]\([^)\s]+\))/g;
   let last = 0;
   let match: RegExpExecArray | null;
   let idx = 0;
@@ -38,7 +50,23 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
     }
     const tok = match[0];
     const key = `${keyPrefix}-${idx++}`;
-    if (tok.startsWith('`') && tok.endsWith('`')) {
+    if (tok.startsWith('![')) {
+      const imgMatch = tok.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+      if (imgMatch && isSafeImageSrc(imgMatch[2])) {
+        nodes.push(
+          <img
+            key={key}
+            className="kova-md-img"
+            src={imgMatch[2]}
+            alt={imgMatch[1]}
+            loading="lazy"
+            style={{ maxWidth: '100%', borderRadius: 8, display: 'block', marginBlock: 6 }}
+          />,
+        );
+      } else {
+        nodes.push(tok);
+      }
+    } else if (tok.startsWith('`') && tok.endsWith('`')) {
       nodes.push(<code key={key} className="kova-md-inline-code">{tok.slice(1, -1)}</code>);
     } else if (
       (tok.startsWith('**') && tok.endsWith('**')) ||
