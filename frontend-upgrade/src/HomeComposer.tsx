@@ -366,6 +366,7 @@ export default function HomeComposer({
   const [cancelling, setCancelling] = useState(false);
   const [dynamicSources, setDynamicSources] = useState<PromptBarSource[]>([]);
   const [workspaceFileSources, setWorkspaceFileSources] = useState<PromptBarSource[]>([]);
+  const [customCommandRows, setCustomCommandRows] = useState<PromptBarCommand[]>([]);
   const [liveModels, setLiveModels] = useState<PromptBarModel[]>([]);
   const savedModelRef = useRef(savedModel);
   savedModelRef.current = savedModel;
@@ -636,9 +637,45 @@ export default function HomeComposer({
     };
   }, [available, activeFolder, folderTrusted, externalBusy]);
 
+  const customCommandsActive = draft.startsWith('/');
+  useEffect(() => {
+    if (!available || !customCommandsActive) return;
+    let alive = true;
+    const clean = activeFolder.trim();
+    void invoke<unknown[]>('custom_commands_list', { repoRoot: clean || null })
+      .then(items => {
+        if (!alive || !Array.isArray(items)) return;
+        const rows: PromptBarCommand[] = [];
+        for (const item of items) {
+          if (!item || typeof item !== 'object') continue;
+          const raw = item as Record<string, unknown>;
+          if (typeof raw.name !== 'string' || !raw.name.trim()) continue;
+          const description = typeof raw.description === 'string' && raw.description.trim()
+            ? raw.description.trim()
+            : typeof raw.argumentHint === 'string' && raw.argumentHint.trim()
+              ? raw.argumentHint.trim()
+              : 'Custom command';
+          rows.push({
+            key: `custom:${raw.name}`,
+            name: `/${raw.name.replace(/^\/+/, '')}`,
+            description,
+            category: 'Custom commands',
+          });
+        }
+        setCustomCommandRows(rows);
+      })
+      .catch(() => {
+        if (alive) setCustomCommandRows([]);
+      });
+    return () => { alive = false; };
+  }, [available, activeFolder, customCommandsActive]);
+
   const visibleCommands = useMemo(
-    () => promptCommands.filter(c => !(capabilities && !capabilities.kits && c.name === '/kits')),
-    [capabilities],
+    () => [
+      ...promptCommands.filter(c => !(capabilities && !capabilities.kits && c.name === '/kits')),
+      ...customCommandRows,
+    ],
+    [capabilities, customCommandRows],
   );
 
   useEffect(() => {
