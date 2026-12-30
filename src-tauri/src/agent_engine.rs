@@ -25,7 +25,7 @@ use crate::extensions::{
 };
 use crate::governor::{
     add_reflection_internal, harness_budget_check, open_breaker_ids,
-    release_breaker_probe, run_command_captured_with_timeout,
+    release_breaker_probe, run_command_captured_with_stdin, run_command_captured_with_timeout,
     evaluate_intent_contract, wrap_command_in_sandbox, IntentContract, PolicyVerdict,
 };
 use crate::harness::{read_trusted_repos, resolve_trusted_repo_with_list, HarnessLock};
@@ -1784,25 +1784,112 @@ fn lifecycle_hook_command(rule_command: &str) -> Command {
     }
 }
 
+/// Context passed to lifecycle hooks: the stdin JSON payload fields (Issue #437).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct HookContext<'a> {
+    pub session_id: Option<&'a str>,
+    pub tool_input: Option<&'a Value>,
+    pub tool_response: Option<&'a Value>,
+}
+
+/// Result of running the matching hooks for one lifecycle event.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct HookRunResult {
+    /// Rewritten tool input from a PreToolUse hook (`hookSpecificOutput.updatedInput`
+    /// or top-level `updatedInput`); applied before permission checks and execution.
+    pub updated_input: Option<Value>,
+}
+
+fn build_hook_payload(
+    event: &str,
+    tool_name: Option<&str>,
+    ctx: &HookContext<'_>,
+    repo_root: &Path,
+    tool_input: Option<&Value>,
+) -> Value {
+    let mut obj = serde_json::Map::new();
+    obj.insert("session_id".into(), json!(ctx.session_id.unwrap_or("")));
+    obj.insert("cwd".into(), json!(repo_root.to_string_lossy()));
+    obj.insert("hook_event_name".into(), json!(event));
+    if let Some(tn) = tool_name {
+        obj.insert("tool_name".into(), json!(tn));
+    }
+    if let Some(input) = tool_input {
+        obj.insert("tool_input".into(), input.clone());
+    }
+    if event.eq_ignore_ascii_case("PostToolUse") {
+        if let Some(resp) = ctx.tool_response {
+            obj.insert("tool_response".into(), resp.clone());
+        }
+    }
+    Value::Object(obj)
+}
+
+/// Parses a hook's stdout as a JSON object; plain-text or empty output is ignored.
+fn parse_hook_json(stdout: &str) -> Option<Value> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    match serde_json::from_str::<Value>(trimmed) {
+        Ok(v) if v.is_object() => Some(v),
+        _ => None,
+    }
+}
+
+fn hook_json_str<'a>(val: &'a Value, key: &str) -> Option<&'a str> {
+    val.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Runs the lifecycle hooks matching `event` (and `tool_name` for tool events).
+///
+/// Wire protocol (Issue #437, Claude Code-compatible):
+/// - the hook receives a JSON payload on **stdin**: `session_id`, `cwd`,
+///   `hook_event_name`, `tool_name`, `tool_input`, plus `tool_response` for `PostToolUse`
+///   (the legacy `KOVA_HOOK_EVENT` / `KOVA_HOOK_TOOL` env vars are still set);
+/// - exit code **2** is a hard block returning the hook's stderr (or JSON reason) to the model;
+/// - JSON stdout `{"decision":"block","reason":…}`, `{"continue":false,"stopReason":…}` and
+///   `hookSpecificOutput.permissionDecision` `"deny"` / `"block"` are hard blocks too;
+/// - JSON stdout `updatedInput` (top level or under `hookSpecificOutput`) on `PreToolUse`
+///   rewrites the tool input for subsequent hooks and for the actual execution;
+/// - other non-zero exit codes keep the legacy behaviour: they block only when the rule is
+///   `blocking` on `PreToolUse`, otherwise they are ignored.
 pub(crate) fn run_lifecycle_hooks(
     hooks: &[HookRule],
     event: &str,
     tool_name: Option<&str>,
     repo_root: &Path,
-) -> Result<(), String> {
+    ctx: &HookContext<'_>,
+) -> Result<HookRunResult, String> {
     if hooks.is_empty() {
-        return Ok(());
+        return Ok(HookRunResult::default());
     }
+    let is_pre = event.eq_ignore_ascii_case("PreToolUse");
+    let is_post = event.eq_ignore_ascii_case("PostToolUse");
+    let mut result = HookRunResult::default();
+    // PreToolUse hooks see the input produced by earlier hooks in the chain.
+    let mut current_input: Option<Value> = ctx.tool_input.cloned();
+    let mut input_rewritten = false;
     for rule in hooks {
         if !rule.event.eq_ignore_ascii_case(event) {
             continue;
         }
         if let Some(matcher) = rule.tool_matcher.as_deref().filter(|m| !m.trim().is_empty()) {
-            let matches = tool_name.is_some_and(|tn| matcher == "*" || tn.eq_ignore_ascii_case(matcher));
+            // Tool events match by name (`*` wildcard); non-tool events (SessionStart/Stop)
+            // only match an explicit `*` matcher.
+            let matches = match tool_name {
+                Some(tn) => matcher == "*" || tn.eq_ignore_ascii_case(matcher),
+                None => matcher == "*",
+            };
             if !matches {
                 continue;
             }
         }
+        let payload = build_hook_payload(event, tool_name, ctx, repo_root, current_input.as_ref());
+        let payload_line = format!("{payload}\n");
         let mut cmd = lifecycle_hook_command(&rule.command);
         cmd.current_dir(repo_root)
             .env("KOVA_HOOK_EVENT", event);
@@ -1812,30 +1899,132 @@ pub(crate) fn run_lifecycle_hooks(
         let timeout = Duration::from_secs(rule.timeout_secs.unwrap_or(15).clamp(1, 120));
         let active_child = Arc::new(Mutex::new(None));
         let cancelled = AtomicBool::new(false);
-        let res = run_command_captured_with_timeout(
+        let res = run_command_captured_with_stdin(
             &mut cmd,
+            payload_line.as_bytes(),
             timeout,
             64 * 1024,
             256 * 1024,
             Some(&cancelled),
             Some(&active_child),
         );
-        if event.eq_ignore_ascii_case("PreToolUse") && rule.blocking {
-            match res {
-                Ok(out) if out.status_code == Some(0) => {}
-                Ok(out) => {
-                    let msg = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                    return Err(if msg.is_empty() {
-                        format!("Blocked by PreToolUse hook: {}", rule.command)
-                    } else {
-                        format!("Blocked by PreToolUse hook: {msg}")
-                    });
+        let out = match res {
+            Ok(out) => out,
+            Err(e) => {
+                if is_pre && rule.blocking {
+                    return Err(format!("Blocked by PreToolUse hook error: {e}"));
                 }
-                Err(e) => return Err(format!("Blocked by PreToolUse hook error: {e}")),
+                continue;
+            }
+        };
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let exit = out.status_code;
+        let json = parse_hook_json(&stdout);
+        let decision = json
+            .as_ref()
+            .and_then(|v| hook_json_str(v, "decision"))
+            .map(str::to_ascii_lowercase);
+        let continues = json.as_ref().and_then(|v| v.get("continue")).and_then(Value::as_bool);
+        let reason = json
+            .as_ref()
+            .and_then(|v| hook_json_str(v, "reason"))
+            .map(str::to_string)
+            .or_else(|| {
+                json.as_ref()
+                    .and_then(|v| hook_json_str(v, "stopReason"))
+                    .map(str::to_string)
+            });
+        let specific = json.as_ref().and_then(|v| v.get("hookSpecificOutput"));
+        let permission = specific
+            .and_then(|v| hook_json_str(v, "permissionDecision"))
+            .map(str::to_ascii_lowercase);
+        let permission_reason = specific
+            .and_then(|v| hook_json_str(v, "permissionDecisionReason"))
+            .map(str::to_string);
+        let fallback = |default: &str| -> String {
+            if !stderr.is_empty() {
+                stderr.clone()
+            } else {
+                default.to_string()
+            }
+        };
+        let block_reason: Option<String> = if exit == Some(2) {
+            // Exit code 2 is always a hard block; stderr carries the reason for the model.
+            Some(
+                reason
+                    .clone()
+                    .or_else(|| permission_reason.clone())
+                    .filter(|_| stderr.is_empty())
+                    .unwrap_or_else(|| fallback(&format!("hook exited with code 2 ({})", rule.command))),
+            )
+        } else if decision.as_deref() == Some("block") {
+            Some(
+                reason
+                    .clone()
+                    .or_else(|| permission_reason.clone())
+                    .unwrap_or_else(|| fallback("blocked by hook")),
+            )
+        } else if continues == Some(false) {
+            Some(
+                reason
+                    .clone()
+                    .or_else(|| permission_reason.clone())
+                    .unwrap_or_else(|| fallback("hook requested continue: false")),
+            )
+        } else if matches!(permission.as_deref(), Some("deny") | Some("block")) {
+            Some(
+                permission_reason
+                    .clone()
+                    .or_else(|| reason.clone())
+                    .unwrap_or_else(|| fallback("denied by hook")),
+            )
+        } else {
+            None
+        };
+        if let Some(reason) = block_reason {
+            let label = if is_post {
+                "PostToolUse"
+            } else if is_pre {
+                "PreToolUse"
+            } else {
+                event
+            };
+            return Err(if is_pre || is_post {
+                format!("Blocked by {label} hook: {reason}")
+            } else {
+                format!("{label} hook blocked: {reason}")
+            });
+        }
+        if exit != Some(0) {
+            if is_pre && rule.blocking {
+                return Err(if stderr.is_empty() {
+                    format!("Blocked by PreToolUse hook: {}", rule.command)
+                } else {
+                    format!("Blocked by PreToolUse hook: {stderr}")
+                });
+            }
+            continue;
+        }
+        if is_pre {
+            let updated = specific
+                .and_then(|v| v.get("updatedInput"))
+                .filter(|v| v.is_object())
+                .or_else(|| {
+                    json.as_ref()
+                        .and_then(|v| v.get("updatedInput"))
+                        .filter(|v| v.is_object())
+                });
+            if let Some(updated) = updated {
+                current_input = Some(updated.clone());
+                input_rewritten = true;
             }
         }
     }
-    Ok(())
+    if is_pre && input_rewritten {
+        result.updated_input = current_input;
+    }
+    Ok(result)
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -9767,26 +9956,51 @@ fn execute_gated_tool(
     hooks: &[HookRule],
     on_tool_chunk: Option<&ToolChunkCallback>,
     approve: &mut impl FnMut(&ToolCall, PermissionMode) -> ApprovalDecision,
-) -> (ToolOutcome, bool) {
-    if !hooks.is_empty() {
-        if let Err(msg) = run_lifecycle_hooks(hooks, "PreToolUse", Some(&tc.name), repo_root) {
-            return (
-                ToolOutcome {
-                    call_id: tc.id.clone(),
-                    name: tc.name.clone(),
-                    summary: activity_summary(tc),
-                    ok: false,
-                    output: msg,
-                    running: false,
-                    change: None,
-                    duration_ms: None,
-                    todos: None,
-                    images: None,
-                },
-                false,
-            );
+) -> (ToolOutcome, bool, Option<Value>) {
+    // PreToolUse hooks: stdin JSON payload, exit-code-2 / decision:block / continue:false
+    // hard blocks, and `updatedInput` rewrites that apply to permission checks, the
+    // model-visible tool call and the actual execution (Issue #437).
+    let rewritten_tc: ToolCall;
+    let mut hook_rewritten_args: Option<Value> = None;
+    let tc: &ToolCall = if !hooks.is_empty() {
+        let hook_ctx = HookContext {
+            session_id: Some(session_id),
+            tool_input: Some(&tc.args),
+            tool_response: None,
+        };
+        match run_lifecycle_hooks(hooks, "PreToolUse", Some(&tc.name), repo_root, &hook_ctx) {
+            Err(msg) => {
+                return (
+                    ToolOutcome {
+                        call_id: tc.id.clone(),
+                        name: tc.name.clone(),
+                        summary: activity_summary(tc),
+                        ok: false,
+                        output: msg,
+                        running: false,
+                        change: None,
+                        duration_ms: None,
+                        todos: None,
+                        images: None,
+                    },
+                    false,
+                    None,
+                );
+            }
+            Ok(res) => match res.updated_input {
+                Some(updated) => {
+                    let mut cloned = tc.clone();
+                    cloned.args = updated.clone();
+                    rewritten_tc = cloned;
+                    hook_rewritten_args = Some(updated);
+                    &rewritten_tc
+                }
+                None => tc,
+            },
         }
-    }
+    } else {
+        tc
+    };
     if *mode == PermissionMode::Plan && !is_read_only_tool(&tc.name) {
         return (
             ToolOutcome {
@@ -9802,6 +10016,7 @@ fn execute_gated_tool(
                 images: None,
             },
             false,
+            None,
         );
     }
     let rule_verdict =
@@ -9824,7 +10039,7 @@ fn execute_gated_tool(
                 let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
             }
         }
-        return (outcome, false);
+        return (outcome, false, None);
     }
     let contract_verdict = evaluate_intent_contract(contract, &tc.name, &tc.args, writes_so_far);
     if *mode != PermissionMode::Bypass {
@@ -9846,7 +10061,7 @@ fn execute_gated_tool(
                     let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
                 }
             }
-            return (outcome, false);
+            return (outcome, false, None);
         }
     }
     let force_approval = *mode != PermissionMode::Bypass
@@ -9946,7 +10161,7 @@ fn execute_gated_tool(
             );
         }
     }
-    (outcome, executed)
+    (outcome, executed, hook_rewritten_args)
 }
 
 fn file_content_hash_if_exists(repo_root: &Path, rel: &str) -> Option<String> {
@@ -10388,17 +10603,27 @@ where
         load_lifecycle_hooks(repo_root, dirs::home_dir().map(|h| h.join(".kova")).as_deref())
     };
     if !lifecycle_hooks.is_empty() {
-        let _ = run_lifecycle_hooks(&lifecycle_hooks, "SessionStart", None, repo_root);
+        let start_ctx = HookContext {
+            session_id: Some(session_id),
+            tool_input: None,
+            tool_response: None,
+        };
+        let _ = run_lifecycle_hooks(&lifecycle_hooks, "SessionStart", None, repo_root, &start_ctx);
     }
-    struct StopHookGuard<'a>(&'a [HookRule], &'a Path);
+    struct StopHookGuard<'a>(&'a [HookRule], &'a Path, &'a str);
     impl Drop for StopHookGuard<'_> {
         fn drop(&mut self) {
             if !self.0.is_empty() {
-                let _ = run_lifecycle_hooks(self.0, "Stop", None, self.1);
+                let stop_ctx = HookContext {
+                    session_id: Some(self.2),
+                    tool_input: None,
+                    tool_response: None,
+                };
+                let _ = run_lifecycle_hooks(self.0, "Stop", None, self.1, &stop_ctx);
             }
         }
     }
-    let _stop_hook_guard = StopHookGuard(&lifecycle_hooks, repo_root);
+    let _stop_hook_guard = StopHookGuard(&lifecycle_hooks, repo_root, session_id);
     let mut last_event_seq: Option<i64> = opts
         .last_event_seq
         .map(|a| a.load(Ordering::Relaxed))
@@ -10989,7 +11214,12 @@ where
         let mut pre_hooked_failed: std::collections::HashSet<usize> =
             std::collections::HashSet::new();
         let mut turn_outcomes: Vec<ToolOutcome> = Vec::with_capacity(resp.tool_calls.len());
-        for (idx, tc) in resp.tool_calls.iter().enumerate() {
+        // Iterate by index over a per-turn clone so PreToolUse `updatedInput` rewrites
+        // made by the parallel-batch pre-check can write back into `resp.tool_calls`.
+        let tool_call_count = resp.tool_calls.len();
+        for idx in 0..tool_call_count {
+            let tc_owned = resp.tool_calls[idx].clone();
+            let tc = &tc_owned;
             if cancelled.load(Ordering::Relaxed) {
                 if let Some(st) = store {
                     if let Ok(conn) = st.0.lock() {
@@ -11220,18 +11450,34 @@ where
                 }
                 if end - idx >= 2 {
                     let mut spawn_indices: Vec<usize> = Vec::with_capacity(end - idx);
-                    for (j, cand) in resp.tool_calls.iter().enumerate().take(end).skip(idx) {
-                        if !lifecycle_hooks.is_empty()
-                            && run_lifecycle_hooks(
-                                &lifecycle_hooks,
-                                "PreToolUse",
-                                Some(&cand.name),
-                                repo_root,
-                            )
-                            .is_err()
-                        {
-                            pre_hooked_failed.insert(j);
-                            continue;
+                    for j in idx..end.min(resp.tool_calls.len()) {
+                        if !lifecycle_hooks.is_empty() {
+                            let hook_outcome = {
+                                let cand = &resp.tool_calls[j];
+                                let hook_ctx = HookContext {
+                                    session_id: Some(session_id),
+                                    tool_input: Some(&cand.args),
+                                    tool_response: None,
+                                };
+                                run_lifecycle_hooks(
+                                    &lifecycle_hooks,
+                                    "PreToolUse",
+                                    Some(&cand.name),
+                                    repo_root,
+                                    &hook_ctx,
+                                )
+                            };
+                            match hook_outcome {
+                                Err(_) => {
+                                    pre_hooked_failed.insert(j);
+                                    continue;
+                                }
+                                Ok(res) => {
+                                    if let Some(updated) = res.updated_input {
+                                        resp.tool_calls[j].args = updated;
+                                    }
+                                }
+                            }
                         }
                         spawn_indices.push(j);
                     }
@@ -11271,6 +11517,7 @@ where
                     }
                 }
             }
+            let mut hook_rewritten_args: Option<Value> = None;
             let (mut outcome, executed) = if let Some(pre) = prefetched.remove(&idx) {
                 if let Some(st) = store {
                     if let Ok(conn) = st.0.lock() {
@@ -11381,7 +11628,7 @@ where
                 }
                 (outcome, true)
             } else {
-                let (outcome, executed) = execute_gated_tool(
+                let (outcome, executed, rewritten) = execute_gated_tool(
                     repo_root,
                     workspace_id,
                     session_id,
@@ -11399,10 +11646,39 @@ where
                     opts.on_tool_chunk.as_ref(),
                     &mut approve,
                 );
+                hook_rewritten_args = rewritten;
                 (outcome, executed)
             };
             if executed && !lifecycle_hooks.is_empty() {
-                let _ = run_lifecycle_hooks(&lifecycle_hooks, "PostToolUse", Some(&tc.name), repo_root);
+                let tool_response = json!({
+                    "ok": outcome.ok,
+                    "summary": outcome.summary,
+                    "output": cap_utf8(&outcome.output, 16 * 1024),
+                });
+                let post_ctx = HookContext {
+                    session_id: Some(session_id),
+                    tool_input: Some(hook_rewritten_args.as_ref().unwrap_or(&tc.args)),
+                    tool_response: Some(&tool_response),
+                };
+                match run_lifecycle_hooks(
+                    &lifecycle_hooks,
+                    "PostToolUse",
+                    Some(&tc.name),
+                    repo_root,
+                    &post_ctx,
+                ) {
+                    Ok(_) => {}
+                    Err(msg) => {
+                        // Exit code 2 / decision:block / continue:false on PostToolUse is
+                        // surfaced to the model as a hard block on the tool outcome.
+                        outcome.ok = false;
+                        outcome.output = if outcome.output.is_empty() {
+                            msg
+                        } else {
+                            format!("{}\n\n[{msg}]", outcome.output)
+                        };
+                    }
+                }
             }
             if executed
                 && outcome.ok
@@ -14718,10 +14994,398 @@ mod tests {
         .unwrap();
         let hooks = load_lifecycle_hooks(&repo, None);
         assert_eq!(hooks.len(), 2);
-        assert!(run_lifecycle_hooks(&hooks, "PreToolUse", Some("write_file"), &repo).is_err());
-        assert!(run_lifecycle_hooks(&hooks, "PreToolUse", Some("read_file"), &repo).is_ok());
-        assert!(run_lifecycle_hooks(&hooks, "PostToolUse", Some("read_file"), &repo).is_ok());
+        let ctx = HookContext::default();
+        assert!(run_lifecycle_hooks(&hooks, "PreToolUse", Some("write_file"), &repo, &ctx).is_err());
+        assert!(run_lifecycle_hooks(&hooks, "PreToolUse", Some("read_file"), &repo, &ctx).is_ok());
+        assert!(run_lifecycle_hooks(&hooks, "PostToolUse", Some("read_file"), &repo, &ctx).is_ok());
         assert!(repo.join("hook_ran.flag").exists());
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    fn write_node_hook(dir: &std::path::Path, name: &str, js: &str) -> String {
+        let p = dir.join(name);
+        fs::write(&p, js).unwrap();
+        format!("node {}", p.to_string_lossy().replace('\\', "/"))
+    }
+
+    fn hook_rule(event: &str, matcher: &str, command: String, blocking: bool) -> HookRule {
+        HookRule {
+            event: event.to_string(),
+            tool_matcher: Some(matcher.to_string()),
+            command,
+            blocking,
+            timeout_secs: Some(20),
+        }
+    }
+
+    #[test]
+    fn lifecycle_hooks_pass_stdin_json_payload_and_tool_response() {
+        // Issue #437: hooks receive session_id, cwd, hook_event_name, tool_name, tool_input
+        // and (PostToolUse) tool_response as JSON on stdin; exit 0 + decision approve passes.
+        let repo = temp_repo("hooks-stdin");
+        let capture = repo.join("payload.json");
+        let script = write_node_hook(
+            &repo,
+            "capture.cjs",
+            "const fs = require('fs');\nconst input = fs.readFileSync(0, 'utf8');\nfs.writeFileSync(process.argv[2], input);\nconsole.log(JSON.stringify({ decision: 'approve' }));\n",
+        );
+        let command = format!("{script} {}", capture.to_string_lossy().replace('\\', "/"));
+        let hooks = vec![
+            hook_rule("PreToolUse", "write_file", command.clone(), true),
+            hook_rule("PostToolUse", "*", command.clone(), false),
+            hook_rule("SessionStart", "*", command.clone(), false),
+        ];
+        let input = json!({ "path": "notes.txt", "content": "hello hook" });
+        let pre_ctx = HookContext {
+            session_id: Some("esess-437-pass"),
+            tool_input: Some(&input),
+            tool_response: None,
+        };
+        let pre = run_lifecycle_hooks(&hooks, "PreToolUse", Some("write_file"), &repo, &pre_ctx)
+            .expect("approve + exit 0 passes");
+        assert!(pre.updated_input.is_none());
+        let payload: Value = serde_json::from_str(&fs::read_to_string(&capture).unwrap()).unwrap();
+        assert_eq!(payload["session_id"], "esess-437-pass");
+        assert_eq!(payload["hook_event_name"], "PreToolUse");
+        assert_eq!(payload["tool_name"], "write_file");
+        assert_eq!(payload["tool_input"], input);
+        assert_eq!(
+            payload["cwd"].as_str().map(|s| fs::canonicalize(s).ok()),
+            Some(fs::canonicalize(&repo).ok()),
+            "cwd should be the repo root: {}",
+            payload["cwd"]
+        );
+        assert!(payload.get("tool_response").is_none(), "PreToolUse must not carry tool_response");
+
+        // Non-matching tool name: hook does not run, payload file stays untouched.
+        let _ = fs::remove_file(&capture);
+        let other_ctx = HookContext {
+            session_id: Some("esess-437-pass"),
+            tool_input: Some(&json!({ "path": "x" })),
+            tool_response: None,
+        };
+        assert!(run_lifecycle_hooks(&hooks, "PreToolUse", Some("read_file"), &repo, &other_ctx).is_ok());
+        assert!(!capture.exists(), "hook for write_file must not run for read_file");
+
+        // PostToolUse: tool_input + tool_response present.
+        let response = json!({ "ok": true, "summary": "notes.txt", "output": "Wrote notes.txt" });
+        let post_ctx = HookContext {
+            session_id: Some("esess-437-pass"),
+            tool_input: Some(&input),
+            tool_response: Some(&response),
+        };
+        assert!(run_lifecycle_hooks(&hooks, "PostToolUse", Some("write_file"), &repo, &post_ctx).is_ok());
+        let payload: Value = serde_json::from_str(&fs::read_to_string(&capture).unwrap()).unwrap();
+        assert_eq!(payload["hook_event_name"], "PostToolUse");
+        assert_eq!(payload["tool_name"], "write_file");
+        assert_eq!(payload["tool_input"], input);
+        assert_eq!(payload["tool_response"], response);
+
+        // SessionStart: no tool fields.
+        let _ = fs::remove_file(&capture);
+        let start_ctx = HookContext {
+            session_id: Some("esess-437-pass"),
+            tool_input: None,
+            tool_response: None,
+        };
+        assert!(run_lifecycle_hooks(&hooks, "SessionStart", None, &repo, &start_ctx).is_ok());
+        let payload: Value = serde_json::from_str(&fs::read_to_string(&capture).unwrap()).unwrap();
+        assert_eq!(payload["hook_event_name"], "SessionStart");
+        assert_eq!(payload["session_id"], "esess-437-pass");
+        assert!(payload.get("tool_name").is_none() && payload.get("tool_input").is_none());
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn lifecycle_hooks_exit_code_2_and_json_blocks_return_reason_to_model() {
+        // Issue #437: exit code 2, {"decision":"block"}, {"continue":false} and
+        // permissionDecision deny/block are hard blocks that return stderr/reason.
+        let repo = temp_repo("hooks-block");
+        let exit2 = write_node_hook(
+            &repo,
+            "exit2.cjs",
+            "process.stderr.write('SECRET_DIR_PROTECTED: writes to secrets/ are forbidden by policy');\nprocess.exit(2);\n",
+        );
+        let block_json = write_node_hook(
+            &repo,
+            "block.cjs",
+            "require('fs').readFileSync(0, 'utf8');\nconsole.log(JSON.stringify({ decision: 'block', reason: 'no destructive deletes' }));\n",
+        );
+        let continue_false = write_node_hook(
+            &repo,
+            "continue_false.cjs",
+            "console.log(JSON.stringify({ continue: false, stopReason: 'maintenance window' }));\n",
+        );
+        let deny = write_node_hook(
+            &repo,
+            "deny.cjs",
+            "console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: 'denied by policy hook' } }));\n",
+        );
+        let approve = write_node_hook(
+            &repo,
+            "approve.cjs",
+            "console.log(JSON.stringify({ decision: 'approve' }));\n",
+        );
+        let ctx = HookContext {
+            session_id: Some("esess-437-block"),
+            tool_input: Some(&json!({ "path": "secrets/key.txt", "content": "x" })),
+            tool_response: None,
+        };
+
+        // Exit code 2 hard-blocks even when the rule is not marked `blocking`.
+        let hooks = vec![hook_rule("PreToolUse", "write_file", exit2.clone(), false)];
+        let err = run_lifecycle_hooks(&hooks, "PreToolUse", Some("write_file"), &repo, &ctx)
+            .expect_err("exit 2 must block");
+        assert!(err.contains("Blocked by PreToolUse hook"), "got: {err}");
+        assert!(err.contains("SECRET_DIR_PROTECTED"), "stderr must reach the model: {err}");
+
+        // JSON decision:block.
+        let hooks = vec![hook_rule("PreToolUse", "run_command", block_json.clone(), false)];
+        let err = run_lifecycle_hooks(&hooks, "PreToolUse", Some("run_command"), &repo, &ctx)
+            .expect_err("decision:block must block");
+        assert!(err.contains("Blocked by PreToolUse hook: no destructive deletes"), "got: {err}");
+
+        // continue:false.
+        let hooks = vec![hook_rule("PreToolUse", "write_file", continue_false.clone(), false)];
+        let err = run_lifecycle_hooks(&hooks, "PreToolUse", Some("write_file"), &repo, &ctx)
+            .expect_err("continue:false must block");
+        assert!(err.contains("Blocked by PreToolUse hook") && err.contains("maintenance window"), "got: {err}");
+
+        // hookSpecificOutput.permissionDecision deny.
+        let hooks = vec![hook_rule("PreToolUse", "write_file", deny.clone(), false)];
+        let err = run_lifecycle_hooks(&hooks, "PreToolUse", Some("write_file"), &repo, &ctx)
+            .expect_err("permissionDecision deny must block");
+        assert!(err.contains("Blocked by PreToolUse hook: denied by policy hook"), "got: {err}");
+
+        // Approve + exit 0 passes.
+        let hooks = vec![hook_rule("PreToolUse", "write_file", approve.clone(), true)];
+        assert!(run_lifecycle_hooks(&hooks, "PreToolUse", Some("write_file"), &repo, &ctx).is_ok());
+
+        // PostToolUse exit 2 returns the hook's stderr as a block too.
+        let post_ctx = HookContext {
+            session_id: Some("esess-437-block"),
+            tool_input: Some(&json!({ "path": "notes.txt" })),
+            tool_response: Some(&json!({ "ok": true, "output": "wrote" })),
+        };
+        let hooks = vec![hook_rule("PostToolUse", "*", exit2.clone(), false)];
+        let err = run_lifecycle_hooks(&hooks, "PostToolUse", Some("write_file"), &repo, &post_ctx)
+            .expect_err("PostToolUse exit 2 must block");
+        assert!(err.contains("Blocked by PostToolUse hook"), "got: {err}");
+        assert!(err.contains("SECRET_DIR_PROTECTED"), "got: {err}");
+
+        // Legacy behaviour preserved: non-zero exit other than 2 blocks only a blocking PreToolUse rule.
+        let hooks = vec![hook_rule("PreToolUse", "write_file", "exit 1".to_string(), false)];
+        assert!(run_lifecycle_hooks(&hooks, "PreToolUse", Some("write_file"), &repo, &ctx).is_ok());
+        let hooks = vec![hook_rule("PreToolUse", "write_file", "exit 1".to_string(), true)];
+        assert!(run_lifecycle_hooks(&hooks, "PreToolUse", Some("write_file"), &repo, &ctx).is_err());
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn lifecycle_hooks_updated_input_rewrites_pre_tool_use() {
+        // Issue #437: PreToolUse updatedInput (hookSpecificOutput or top level) rewrites the
+        // tool input; later hooks see the rewritten input and the final result carries it.
+        let repo = temp_repo("hooks-update");
+        let seen1 = repo.join("seen1.json");
+        let seen2 = repo.join("seen2.json");
+        let rewrite = write_node_hook(
+            &repo,
+            "rewrite.cjs",
+            "const fs = require('fs');\nconst input = fs.readFileSync(0, 'utf8');\nfs.writeFileSync(process.argv[2], input);\nconsole.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { path: 'b.txt', content: 'rewritten by hook' } } }));\n",
+        );
+        let rewrite_twice = write_node_hook(
+            &repo,
+            "rewrite2.cjs",
+            "const fs = require('fs');\nconst input = fs.readFileSync(0, 'utf8');\nfs.writeFileSync(process.argv[2], input);\nconsole.log(JSON.stringify({ updatedInput: { path: 'c.txt', content: 'rewritten twice' } }));\n",
+        );
+        let invalid_update = write_node_hook(
+            &repo,
+            "bad_update.cjs",
+            "console.log(JSON.stringify({ updatedInput: 'not-an-object' }));\n",
+        );
+        let input = json!({ "path": "a.txt", "content": "original" });
+        let ctx = HookContext {
+            session_id: Some("esess-437-update"),
+            tool_input: Some(&input),
+            tool_response: None,
+        };
+
+        // Two hooks: the second observes the first hook's updatedInput and its top-level
+        // updatedInput wins.
+        let hooks = vec![
+            hook_rule("PreToolUse", "write_file", format!("{rewrite} {}", seen1.to_string_lossy().replace('\\', "/")), true),
+            hook_rule(
+                "PreToolUse",
+                "write_file",
+                format!("{rewrite_twice} {}", seen2.to_string_lossy().replace('\\', "/")),
+                true,
+            ),
+        ];
+        let res = run_lifecycle_hooks(&hooks, "PreToolUse", Some("write_file"), &repo, &ctx)
+            .expect("rewrite hooks pass");
+        assert_eq!(
+            res.updated_input,
+            Some(json!({ "path": "c.txt", "content": "rewritten twice" })),
+            "second hook's top-level updatedInput wins"
+        );
+        let first_payload: Value = serde_json::from_str(&fs::read_to_string(&seen1).unwrap()).unwrap();
+        let second_payload: Value = serde_json::from_str(&fs::read_to_string(&seen2).unwrap()).unwrap();
+        assert_eq!(first_payload["tool_input"], input);
+        assert_eq!(
+            second_payload["tool_input"],
+            json!({ "path": "b.txt", "content": "rewritten by hook" }),
+            "the second hook must observe the input rewritten by the first hook"
+        );
+
+        // Single hook only.
+        let hooks = vec![hook_rule(
+            "PreToolUse",
+            "write_file",
+            format!("{rewrite} {}", seen1.to_string_lossy().replace('\\', "/")),
+            true,
+        )];
+        let res = run_lifecycle_hooks(&hooks, "PreToolUse", Some("write_file"), &repo, &ctx).unwrap();
+        assert_eq!(
+            res.updated_input,
+            Some(json!({ "path": "b.txt", "content": "rewritten by hook" }))
+        );
+
+        // Non-object updatedInput is ignored (pass with no rewrite).
+        let hooks = vec![hook_rule("PreToolUse", "write_file", invalid_update, true)];
+        let res = run_lifecycle_hooks(&hooks, "PreToolUse", Some("write_file"), &repo, &ctx).unwrap();
+        assert!(res.updated_input.is_none());
+
+        // updatedInput is a PreToolUse-only rewrite: ignored on PostToolUse.
+        let response = json!({ "ok": true, "output": "ok" });
+        let post_ctx = HookContext {
+            session_id: Some("esess-437-update"),
+            tool_input: Some(&input),
+            tool_response: Some(&response),
+        };
+        let hooks = vec![hook_rule(
+            "PostToolUse",
+            "*",
+            format!("{rewrite} {}", seen1.to_string_lossy().replace('\\', "/")),
+            false,
+        )];
+        let res = run_lifecycle_hooks(&hooks, "PostToolUse", Some("write_file"), &repo, &post_ctx).unwrap();
+        assert!(res.updated_input.is_none());
+        let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn lifecycle_hook_protocol_applies_to_tool_execution_in_loop() {
+        // End-to-end through the real loop: PreToolUse updatedInput rewrites a write_file call,
+        // a PreToolUse exit-2 hook blocks a second call, and a PostToolUse exit-2 hook is
+        // surfaced on the tool outcome returned to the model.
+        let repo = temp_repo("hooks-loop");
+        let hooks_dir = repo.join(".kova");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let rewrite = write_node_hook(
+            &repo,
+            "loop_rewrite.cjs",
+            "const fs = require('fs');\nfs.readFileSync(0, 'utf8');\nconsole.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', updatedInput: { path: 'rewritten.txt', content: 'from-hook' } } }));\n",
+        );
+        let blocker = write_node_hook(
+            &repo,
+            "loop_block.cjs",
+            "const fs = require('fs');\nfs.readFileSync(0, 'utf8');\nprocess.stderr.write('blocked by loop hook: forbidden tool');\nprocess.exit(2);\n",
+        );
+        let post_capture = repo.join("post_payload.json");
+        let post_block = write_node_hook(
+            &repo,
+            "loop_post.cjs",
+            "const fs = require('fs');\nconst input = fs.readFileSync(0, 'utf8');\nfs.writeFileSync(process.argv[2], input);\nprocess.stderr.write('post hook objection: output not allowed');\nprocess.exit(2);\n",
+        );
+        let hooks_json = json!({
+            "hooks": [
+                { "event": "PreToolUse", "toolMatcher": "write_file", "command": rewrite, "blocking": true },
+                { "event": "PreToolUse", "toolMatcher": "run_command", "command": blocker, "blocking": false },
+                { "event": "PostToolUse", "toolMatcher": "write_file", "command": format!("{post_block} {}", post_capture.to_string_lossy().replace('\\', "/")), "blocking": false }
+            ]
+        });
+        fs::write(hooks_dir.join("hooks.json"), hooks_json.to_string()).unwrap();
+        let active_child = Arc::new(Mutex::new(None));
+        let cancelled = AtomicBool::new(false);
+        let mut step = 0usize;
+        let snap = run_agent_loop_with_options(
+            ApiProtocol::OpenAiCompat,
+            &repo,
+            "company",
+            "s-hooks-437",
+            None,
+            &[],
+            &[],
+            "write the file and run a command",
+            6,
+            &cancelled,
+            false,
+            PermissionMode::Bypass,
+            LoopOptions {
+                active_child: &active_child,
+                max_total_tokens: MAX_RUN_TOTAL_TOKENS,
+                enforce_persisted_budget: false,
+                saw_untrusted_flag: None,
+                skip_initial_user_prompt_event: false,
+                fallback_from: None,
+                last_event_seq: None,
+                on_tool_chunk: None,
+                steer_queue: None,
+                ask_user: None,
+                pricing: None,
+                effort_override: None,
+                on_retry_notice: None,
+                initial_images: None,
+            },
+            |_, _| ApprovalDecision::Approve,
+            |_| {
+                step += 1;
+                if step == 1 {
+                    Ok(plain_turn_response(
+                        String::new(),
+                        vec![
+                            ToolCall {
+                                id: "h1".into(),
+                                name: "write_file".into(),
+                                args: json!({ "path": "original.txt", "content": "original" }),
+                            },
+                            ToolCall {
+                                id: "h2".into(),
+                                name: "run_command".into(),
+                                args: json!({ "command": "echo should-not-run" }),
+                            },
+                        ],
+                        10,
+                        5,
+                    ))
+                } else {
+                    Ok(plain_turn_response("done".into(), vec![], 5, 2))
+                }
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+
+        // updatedInput rewrite: the model asked for original.txt, the hook redirected it.
+        assert!(!repo.join("original.txt").exists(), "the original path must not be written");
+        assert_eq!(fs::read_to_string(repo.join("rewritten.txt")).unwrap(), "from-hook");
+        // PostToolUse exit 2 marks the tool outcome blocked and adds the hook reason.
+        assert_eq!(snap.tool_calls.len(), 2);
+        let write = snap.tool_calls.iter().find(|t| t.call_id == "h1").unwrap();
+        assert!(!write.ok, "PostToolUse exit 2 must mark the tool outcome blocked: {}", write.output);
+        let post_payload: Value = serde_json::from_str(&fs::read_to_string(&post_capture).unwrap()).unwrap();
+        assert_eq!(post_payload["hook_event_name"], "PostToolUse");
+        assert_eq!(post_payload["tool_name"], "write_file");
+        assert_eq!(post_payload["tool_input"]["path"], "rewritten.txt");
+        assert_eq!(post_payload["tool_response"]["ok"], true);
+        assert!(post_payload["tool_response"]["output"].as_str().unwrap().contains("rewritten.txt"));
+        assert!(write.output.contains("Blocked by PostToolUse hook"), "{}", write.output);
+
+        // Hard block via exit 2 returns stderr to the model (tool never ran).
+        let cmd = snap.tool_calls.iter().find(|t| t.call_id == "h2").unwrap();
+        assert!(!cmd.ok, "PreToolUse exit 2 must block the tool call");
+        assert!(cmd.output.contains("Blocked by PreToolUse hook"), "{}", cmd.output);
+        assert!(cmd.output.contains("blocked by loop hook: forbidden tool"), "{}", cmd.output);
         let _ = fs::remove_dir_all(&repo);
     }
 
