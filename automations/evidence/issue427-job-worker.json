@@ -1,0 +1,283 @@
+{
+  "issue": 427,
+  "title": "Add background worker loop to execute queued scheduler & webhook jobs in jobs.db",
+  "date": "2026-12-30",
+  "tester": "@hsaif2208-a11y",
+  "host": {
+    "os": "Windows 11 Home 10.0.26300 x64",
+    "linux": "no Linux host - live smoke is Windows-only; Rust unit tests are cross-platform"
+  },
+  "buildUnderTest": {
+    "baseCommit": "9448e51bf76b8e330c5df33cb90e0afe4ca04e49",
+    "exe": {
+      "path": "X:\\src-tauri\\target\\release\\kova-agent.exe",
+      "size": 18454528,
+      "lastWriteTime": "2026-12-30T06:10:07.0741506+06:00",
+      "sha256": "1D94B8C3C8356A103D30C1DC642AA714E58A9A2FC09F9ABE74FB6B1927A58C61"
+    },
+    "note": "Live smoke exe (18,454,528 bytes, built 2026-12-30 06:10 local) was compiled from the #427 working tree on base 9448e51 (the #433 / #424 branch, because origin/main c295ff3 did not compile agent_engine.rs). The branch was then rebased twice: first onto aa9e7e3 (v0.10.0 + reasoning/effort recovery, PR #433 merged as a539ace), then onto d4b44be (PRs #438/#441/#442/#446/#447/#448/#450/#452/#453). Post-rebase deltas: pass the new 19th start_engine_run_inner argument effort_guidance: None; messaging_gateway::route_message's enqueue_in_conn call passes mission_id None and job_queue::JobQueueState uses main's Arc<Mutex<Connection>> (gateway claims its job synchronously while holding the jobs lock, so the worker cannot claim it first). On the final rebased tree (d4b44be + 852e8fe): cargo test --lib = 522 passed / 0 failed; cargo clippy --lib --tests --no-deps = exit 0 with 0 warnings; cargo check --bins = exit 0. The release exe was not rebuilt after the rebases."
+  },
+  "harness": {
+    "workerConfig": {
+      "enabled": true,
+      "concurrency": 2,
+      "pollIntervalMs": 200,
+      "maxTurns": 6,
+      "runTimeoutSecs": 45,
+      "permissionMode": "bypass",
+      "toolAccess": "full",
+      "repoCwd": "scratch-repo (trusted)",
+      "workspaces": null
+    },
+    "routerConfig": "single route qa427-loopback -> provider qa427-mock / model mock-coder (loopback mock on 127.0.0.1:48065)",
+    "jobs": [
+      {
+        "id": 21,
+        "kind": "manual job_enqueue -> agent_engine write_file -> completed",
+        "job": {
+          "id": 21,
+          "workspaceId": "default",
+          "title": "QA427 success job",
+          "prompt": "[[QA427:ok]] Create qa427-ok.txt in the repository root, then summarize.",
+          "status": "completed",
+          "priority": 50,
+          "attempts": 1,
+          "maxRetries": 2,
+          "assignedAgent": "job-worker",
+          "routedModel": "qa427-loopback",
+          "lastError": null,
+          "createdAt": 1798589630412,
+          "updatedAt": 1798589630600,
+          "missionId": null
+        },
+        "elapsedMs": 266,
+        "fileContent": "worker wrote this\n",
+        "events": [
+          "job_enqueued",
+          "job_claimed",
+          "job_completed"
+        ],
+        "audit": [
+          "enqueued",
+          "claimed",
+          "completed"
+        ],
+        "mock": [
+          {
+            "step": 0,
+            "mode": "tool_call",
+            "tool": "write_file",
+            "args": "{\"path\":\"qa427-ok.txt\",\"content\":\"worker wrote this\\n\"}",
+            "stream": true
+          },
+          {
+            "step": 1,
+            "mode": "final",
+            "tool": null,
+            "args": null,
+            "stream": true
+          }
+        ]
+      },
+      {
+        "id": 22,
+        "kind": "manual job_enqueue -> provider HTTP 401 -> failed",
+        "job": {
+          "id": 22,
+          "workspaceId": "default",
+          "title": "QA427 failing job",
+          "prompt": "[[QA427:fail]] This job should fail with a provider error.",
+          "status": "failed",
+          "priority": 60,
+          "attempts": 1,
+          "maxRetries": 0,
+          "assignedAgent": "job-worker",
+          "routedModel": "qa427-loopback",
+          "lastError": "Authentication failed (HTTP 401): QA427 simulated provider failure (invalid api key)\nHint: Check your API key or subscription token in Settings -> Providers.",
+          "createdAt": 1798589630811,
+          "updatedAt": 1798589630911,
+          "missionId": null
+        },
+        "elapsedMs": 266,
+        "events": [
+          "job_enqueued",
+          "job_claimed",
+          "job_failed"
+        ],
+        "audit": [
+          "enqueued",
+          "claimed",
+          "failed"
+        ],
+        "mock": [
+          {
+            "step": 0,
+            "mode": "error",
+            "stream": true
+          }
+        ]
+      },
+      {
+        "id": 23,
+        "kind": "scheduler_run_now -> mission job -> completed -> schedules.json updated",
+        "mission": {
+          "id": "qa427-mission",
+          "lastStatus": "completed",
+          "lastRunSummary": "Job #23: QA427-DONE-mission: mission finished cleanly",
+          "paused": false,
+          "nextRunMs": 1798593231096
+        },
+        "runNow": {
+          "dispatchedAt": 1798589631107,
+          "id": "qa427-mission",
+          "jobId": 23,
+          "name": "QA427 mission",
+          "nextRunMs": 1798593231096,
+          "prompt": "[[QA427:mission]] Run the scheduled mission.",
+          "status": "queued",
+          "summary": "Enqueued job #23",
+          "target": "notification"
+        },
+        "job": {
+          "id": 23,
+          "workspaceId": "default",
+          "title": "QA427 mission",
+          "prompt": "[[QA427:mission]] Run the scheduled mission.",
+          "status": "completed",
+          "priority": 50,
+          "attempts": 1,
+          "maxRetries": 2,
+          "assignedAgent": "job-worker",
+          "routedModel": "qa427-loopback",
+          "lastError": null,
+          "createdAt": 1798589631114,
+          "updatedAt": 1798589631221,
+          "missionId": "qa427-mission"
+        },
+        "elapsedMs": 291,
+        "events": [
+          "job_enqueued",
+          "job_claimed",
+          "job_completed"
+        ],
+        "audit": [
+          "enqueued",
+          "claimed",
+          "completed"
+        ],
+        "mock": [
+          {
+            "step": 0,
+            "mode": "final",
+            "stream": true
+          }
+        ]
+      }
+    ]
+  },
+  "checks": {
+    "successJob": {
+      "enqueued": true,
+      "completedByWorker": true,
+      "missionIdAbsentForManualJob": true,
+      "toolWroteFileInTrustedRepo": true,
+      "modelSawPromptAndToolResult": true,
+      "eventsClaimedAndCompleted": true,
+      "auditClaimedAndCompleted": true
+    },
+    "failureJob": {
+      "enqueued": true,
+      "markedFailedByWorker": true,
+      "providerWasCalled": true,
+      "errorIsActionable": true,
+      "eventsClaimedAndFailed": true,
+      "auditClaimedAndFailed": true
+    },
+    "missionJob": {
+      "missionUpsertedAndRunNowEnqueued": true,
+      "jobLinkedToMission": true,
+      "scheduleLastStatusCompleted": true,
+      "scheduleLastRunSummaryUpdated": true,
+      "modelCalledForMission": true,
+      "eventsIncludeMissionLink": true,
+      "auditIncludeMissionLink": true,
+      "missionCleanedUp": true
+    },
+    "shutdownAndRestore": {
+      "gracefulCloseViaRunEventExit": true,
+      "noLeftoverAppProcesses": true,
+      "restoreOK": true
+    }
+  },
+  "verdict": "PASS",
+  "shutdown": {
+    "method": "WM_CLOSE (CloseMainWindow)",
+    "closeSent": true,
+    "exited": true,
+    "elapsedMs": 185,
+    "exitCode": 0,
+    "leftoverKovaAgentProcs": 0
+  },
+  "dataSafety": {
+    "backup": "real %LOCALAPPDATA%\\com.oqvian.kova-agent, %LOCALAPPDATA%\\kova-agent (incl. jobs.db + audit.jsonl), %APPDATA%\\kova-agent, %USERPROFILE%\\.kova-agent (incl. hive router.json/job-worker.json/trusted-repos.json/schedules.json), %USERPROFILE%\\.kova backed up before the run and restored byte-for-byte after",
+    "restoreOK": true,
+    "restoreDetail": {
+      "local-webview": {
+        "beforeCount": 920,
+        "afterCount": 920,
+        "diffs": []
+      },
+      "local-data": {
+        "beforeCount": 63,
+        "afterCount": 63,
+        "diffs": []
+      },
+      "roaming-data": {
+        "beforeCount": 7,
+        "afterCount": 7,
+        "diffs": []
+      },
+      "user-kova-agent": {
+        "beforeCount": 7,
+        "afterCount": 7,
+        "diffs": []
+      },
+      "home-kova": "not-present-before-removed-ok"
+    }
+  },
+  "unitTests": {
+    "command": "cargo test --lib --manifest-path src-tauri/Cargo.toml",
+    "result": "522 passed; 0 failed; 0 ignored on rebased d4b44be + 852e8fe (Windows); 476 passed on aa9e7e3 + earlier commit; 474 passed on the pre-rebase 9448e51 tree used for the release exe; includes 8 new job_worker tests + 1 new scheduler test",
+    "coverage": [
+      "worker_lifecycle_claims_runs_completes_updates_schedule_and_audits",
+      "worker_retries_failed_job_then_marks_failed_and_updates_schedule",
+      "worker_loop_bounds_concurrency_and_stops_cleanly",
+      "worker_shutdown_requeues_in_flight_job_and_exits",
+      "config_parsing_env_overrides_and_clamps_bounds",
+      "route_resolution_prefers_job_route_then_worker_config_then_router",
+      "repo_resolution_requires_trusted_repository",
+      "worker_respects_workspace_allow_list_and_ignores_cancelled_jobs",
+      "scheduler::tests::job_result_update_sets_last_status_and_summary_only_for_target_mission"
+    ],
+    "finalTree": {
+      "base": "d4b44be",
+      "commit": "852e8fe",
+      "passed": 522,
+      "failed": 0,
+      "clippyExit": 0,
+      "clippyWarnings": 0,
+      "checkBinsExit": 0
+    }
+  },
+  "screenshots": [],
+  "rawArtifacts": [
+    "automations/evidence/issue427-live.json"
+  ],
+  "caveats": [
+    "The live smoke ran against the release exe built from the #427 working tree before the rebases onto aa9e7e3 and d4b44be; see buildUnderTest.note for the exact delta.",
+    "Live model calls used the loopback mock; no cloud provider turn was run.",
+    "Approval-requiring permission modes stall by design: the worker cancels a run that asks for tool approval / ask_user and fails the job with an explanatory error (unit-level behavior; live smoke used the default bypass mode).",
+    "Concurrency is read at worker startup; other job-worker.json fields hot-reload every tick.",
+    "PR #433 (#424) is a prerequisite for this branch because origin/main c295ff3 does not compile agent_engine.rs without it."
+  ]
+}

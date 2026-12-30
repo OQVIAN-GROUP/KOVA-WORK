@@ -27,6 +27,16 @@ fn now_epoch_ms() -> u64 {
 }
 
 fn audit_path() -> Result<PathBuf, String> {
+    // Optional override for tests, portable runs and isolated QA harnesses.
+    if let Some(custom) = std::env::var_os("KOVA_AUDIT_LOG") {
+        let path = PathBuf::from(custom);
+        if !path.as_os_str().is_empty() {
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                let _ = fs::create_dir_all(parent);
+            }
+            return Ok(path);
+        }
+    }
     let base = dirs::data_local_dir()
         .or_else(dirs::home_dir)
         .ok_or_else(|| "Unable to locate data directory".to_string())?;

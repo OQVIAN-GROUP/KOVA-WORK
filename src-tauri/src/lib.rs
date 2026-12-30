@@ -22,6 +22,7 @@ pub mod harness;
 pub mod instruction_files;
 mod hive;
 pub mod job_queue;
+pub mod job_worker;
 pub mod lsp_diag;
 pub mod messaging_gateway;
 mod pty;
@@ -409,12 +410,19 @@ pub fn run() {
             browser::init_app_handle(app.handle().clone());
             post_task::init_app_handle(app.handle().clone());
             harness::spawn_routine_scheduler(app.handle().clone());
+            // Background job worker: claims queued scheduler/webhook/Jobs jobs and
+            // executes them via agent_engine (Issue #427).
+            let worker_state = job_worker::spawn_job_workers(app.handle().clone());
+            app.manage(worker_state);
             Ok(())
         })
         .build(tauri::generate_context!())
         .expect("error while building KOVA AGENT (Tauri)")
         .run(|app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                if let Some(job_workers) = app_handle.try_state::<job_worker::JobWorkerState>() {
+                    job_workers.stop();
+                }
                 if let Some(pty_mgr) = app_handle.try_state::<pty::PtyManager>() {
                     pty_mgr.kill_all();
                 }

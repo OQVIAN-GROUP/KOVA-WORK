@@ -1,0 +1,513 @@
+﻿{
+    "issue":  427,
+    "startedAt":  "2026-12-30T00:13:47.146Z",
+    "scratch":  "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue427\\scratch-repo",
+    "auditPath":  "C:\\Users\\User\\AppData\\Local\\kova-agent\\audit.jsonl",
+    "checks":  {
+                   "launch":  {
+                                  "url":  "http://127.0.0.1:5173/",
+                                  "title":  "KOVA WORK",
+                                  "appInfo":  {
+                                                  "ok":  true,
+                                                  "value":  {
+                                                                "name":  "KOVA AGENT",
+                                                                "version":  "0.9.9",
+                                                                "runtime":  "rust-tauri-v2",
+                                                                "os":  "windows",
+                                                                "arch":  "x86_64"
+                                                            },
+                                                  "ms":  4
+                                              },
+                                  "dialogText":  [
+
+                                                 ]
+                              },
+                   "providerSetup":  {
+                                         "upsert":  {
+                                                        "ok":  true,
+                                                        "error":  null
+                                                    },
+                                         "keySet":  {
+                                                        "ok":  true,
+                                                        "error":  null
+                                                    },
+                                         "trustedRepoAdd":  {
+                                                                "ok":  true,
+                                                                "error":  null,
+                                                                "returned":  [
+                                                                                 "\\\\?\\C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue427\\scratch-repo"
+                                                                             ]
+                                                            },
+                                         "dialogTextAfterReload":  [
+
+                                                                   ],
+                                         "folder":  "scratch-repo"
+                                     },
+                   "successJob":  {
+                                      "enqueue":  {
+                                                      "ok":  true,
+                                                      "error":  null,
+                                                      "ms":  10,
+                                                      "job":  {
+                                                                  "id":  21,
+                                                                  "workspaceId":  "default",
+                                                                  "title":  "QA427 success job",
+                                                                  "prompt":  "[[QA427:ok]] Create qa427-ok.txt in the repository root, then summarize.",
+                                                                  "status":  "queued",
+                                                                  "priority":  50,
+                                                                  "attempts":  0,
+                                                                  "maxRetries":  2,
+                                                                  "assignedAgent":  null,
+                                                                  "routedModel":  "qa427-loopback",
+                                                                  "lastError":  null,
+                                                                  "createdAt":  1798589630412,
+                                                                  "updatedAt":  1798589630412,
+                                                                  "missionId":  null
+                                                              }
+                                                  },
+                                      "jobId":  21,
+                                      "elapsedMs":  266,
+                                      "job":  {
+                                                  "id":  21,
+                                                  "workspaceId":  "default",
+                                                  "title":  "QA427 success job",
+                                                  "prompt":  "[[QA427:ok]] Create qa427-ok.txt in the repository root, then summarize.",
+                                                  "status":  "completed",
+                                                  "priority":  50,
+                                                  "attempts":  1,
+                                                  "maxRetries":  2,
+                                                  "assignedAgent":  "job-worker",
+                                                  "routedModel":  "qa427-loopback",
+                                                  "lastError":  null,
+                                                  "createdAt":  1798589630412,
+                                                  "updatedAt":  1798589630600,
+                                                  "missionId":  null
+                                              },
+                                      "fileContent":  "worker wrote this\n",
+                                      "mock":  [
+                                                   {
+                                                       "step":  0,
+                                                       "mode":  "tool_call",
+                                                       "tool":  "write_file",
+                                                       "args":  "{\"path\":\"qa427-ok.txt\",\"content\":\"worker wrote this\\n\"}",
+                                                       "stream":  true
+                                                   },
+                                                   {
+                                                       "step":  1,
+                                                       "mode":  "final",
+                                                       "tool":  null,
+                                                       "args":  null,
+                                                       "stream":  true
+                                                   }
+                                               ],
+                                      "events":  {
+                                                     "ok":  true,
+                                                     "events":  [
+                                                                    {
+                                                                        "kind":  "job_enqueued",
+                                                                        "actor":  "router",
+                                                                        "payload":  {
+                                                                                        "jobId":  21,
+                                                                                        "missionId":  null,
+                                                                                        "routedModel":  "qa427-loopback",
+                                                                                        "workspaceId":  "default"
+                                                                                    },
+                                                                        "ts":  1798589630412
+                                                                    },
+                                                                    {
+                                                                        "kind":  "job_claimed",
+                                                                        "actor":  "job-worker",
+                                                                        "payload":  {
+                                                                                        "agentId":  "job-worker",
+                                                                                        "attempts":  1,
+                                                                                        "jobId":  21,
+                                                                                        "maxRetries":  2,
+                                                                                        "missionId":  null,
+                                                                                        "workspaceId":  "default"
+                                                                                    },
+                                                                        "ts":  1798589630509
+                                                                    },
+                                                                    {
+                                                                        "kind":  "job_completed",
+                                                                        "actor":  "job-worker",
+                                                                        "payload":  {
+                                                                                        "attempts":  1,
+                                                                                        "error":  null,
+                                                                                        "jobId":  21,
+                                                                                        "missionId":  null,
+                                                                                        "runId":  "erun-1",
+                                                                                        "sessionId":  "esess-1798589630514-1",
+                                                                                        "summary":  "QA427-DONE-ok worker finished the job",
+                                                                                        "turns":  2,
+                                                                                        "workspaceId":  "default"
+                                                                                    },
+                                                                        "ts":  1798589630600
+                                                                    }
+                                                                ]
+                                                 },
+                                      "audit":  [
+                                                    {
+                                                        "action":  "enqueued",
+                                                        "actor":  "router",
+                                                        "detail":  {
+                                                                       "jobId":  21,
+                                                                       "maxRetries":  2,
+                                                                       "missionId":  null,
+                                                                       "priority":  50,
+                                                                       "title":  "QA427 success job",
+                                                                       "workspaceId":  "default"
+                                                                   }
+                                                    },
+                                                    {
+                                                        "action":  "claimed",
+                                                        "actor":  "job-worker",
+                                                        "detail":  {
+                                                                       "agentId":  "job-worker",
+                                                                       "attempts":  1,
+                                                                       "jobId":  21,
+                                                                       "missionId":  null,
+                                                                       "workspaceId":  "default"
+                                                                   }
+                                                    },
+                                                    {
+                                                        "action":  "completed",
+                                                        "actor":  "job-worker",
+                                                        "detail":  {
+                                                                       "attempts":  1,
+                                                                       "error":  null,
+                                                                       "jobId":  21,
+                                                                       "missionId":  null,
+                                                                       "runId":  "erun-1",
+                                                                       "sessionId":  "esess-1798589630514-1",
+                                                                       "summary":  "QA427-DONE-ok worker finished the job",
+                                                                       "turns":  2,
+                                                                       "workspaceId":  "default"
+                                                                   }
+                                                    }
+                                                ],
+                                      "shot":  {
+                                                   "saved":  "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue427\\shots\\issue427-jobs-completed.png",
+                                                   "bytes":  19899
+                                               }
+                                  },
+                   "failureJob":  {
+                                      "enqueue":  {
+                                                      "ok":  true,
+                                                      "error":  null,
+                                                      "job":  {
+                                                                  "id":  22,
+                                                                  "workspaceId":  "default",
+                                                                  "title":  "QA427 failing job",
+                                                                  "prompt":  "[[QA427:fail]] This job should fail with a provider error.",
+                                                                  "status":  "queued",
+                                                                  "priority":  60,
+                                                                  "attempts":  0,
+                                                                  "maxRetries":  0,
+                                                                  "assignedAgent":  null,
+                                                                  "routedModel":  "qa427-loopback",
+                                                                  "lastError":  null,
+                                                                  "createdAt":  1798589630811,
+                                                                  "updatedAt":  1798589630811,
+                                                                  "missionId":  null
+                                                              }
+                                                  },
+                                      "jobId":  22,
+                                      "elapsedMs":  266,
+                                      "job":  {
+                                                  "id":  22,
+                                                  "workspaceId":  "default",
+                                                  "title":  "QA427 failing job",
+                                                  "prompt":  "[[QA427:fail]] This job should fail with a provider error.",
+                                                  "status":  "failed",
+                                                  "priority":  60,
+                                                  "attempts":  1,
+                                                  "maxRetries":  0,
+                                                  "assignedAgent":  "job-worker",
+                                                  "routedModel":  "qa427-loopback",
+                                                  "lastError":  "Authentication failed (HTTP 401): QA427 simulated provider failure (invalid api key)\nHint: Check your API key or subscription token in Settings -\u003e Providers.",
+                                                  "createdAt":  1798589630811,
+                                                  "updatedAt":  1798589630911,
+                                                  "missionId":  null
+                                              },
+                                      "mock":  [
+                                                   {
+                                                       "step":  0,
+                                                       "mode":  "error",
+                                                       "stream":  true
+                                                   }
+                                               ],
+                                      "events":  {
+                                                     "ok":  true,
+                                                     "events":  [
+                                                                    {
+                                                                        "kind":  "job_enqueued",
+                                                                        "actor":  "router",
+                                                                        "payload":  {
+                                                                                        "jobId":  22,
+                                                                                        "missionId":  null,
+                                                                                        "routedModel":  "qa427-loopback",
+                                                                                        "workspaceId":  "default"
+                                                                                    },
+                                                                        "ts":  1798589630811
+                                                                    },
+                                                                    {
+                                                                        "kind":  "job_claimed",
+                                                                        "actor":  "job-worker",
+                                                                        "payload":  {
+                                                                                        "agentId":  "job-worker",
+                                                                                        "attempts":  1,
+                                                                                        "jobId":  22,
+                                                                                        "maxRetries":  0,
+                                                                                        "missionId":  null,
+                                                                                        "workspaceId":  "default"
+                                                                                    },
+                                                                        "ts":  1798589630812
+                                                                    },
+                                                                    {
+                                                                        "kind":  "job_failed",
+                                                                        "actor":  "job-worker",
+                                                                        "payload":  {
+                                                                                        "attempts":  1,
+                                                                                        "error":  "Authentication failed (HTTP 401): QA427 simulated provider failure (invalid api key)\nHint: Check your API key or subscription token in Settings -\u003e Providers.",
+                                                                                        "jobId":  22,
+                                                                                        "maxRetries":  0,
+                                                                                        "missionId":  null,
+                                                                                        "runId":  null,
+                                                                                        "sessionId":  null,
+                                                                                        "status":  "failed",
+                                                                                        "turns":  0,
+                                                                                        "workspaceId":  "default"
+                                                                                    },
+                                                                        "ts":  1798589630911
+                                                                    }
+                                                                ]
+                                                 },
+                                      "audit":  [
+                                                    {
+                                                        "action":  "enqueued",
+                                                        "actor":  "router",
+                                                        "detail":  {
+                                                                       "jobId":  22,
+                                                                       "maxRetries":  0,
+                                                                       "missionId":  null,
+                                                                       "priority":  60,
+                                                                       "title":  "QA427 failing job",
+                                                                       "workspaceId":  "default"
+                                                                   }
+                                                    },
+                                                    {
+                                                        "action":  "claimed",
+                                                        "actor":  "job-worker",
+                                                        "detail":  {
+                                                                       "agentId":  "job-worker",
+                                                                       "attempts":  1,
+                                                                       "jobId":  22,
+                                                                       "missionId":  null,
+                                                                       "workspaceId":  "default"
+                                                                   }
+                                                    },
+                                                    {
+                                                        "action":  "failed",
+                                                        "actor":  "job-worker",
+                                                        "detail":  {
+                                                                       "attempts":  1,
+                                                                       "error":  "Authentication failed (HTTP 401): QA427 simulated provider failure (invalid api key)\nHint: Check your API key or subscription token in Settings -\u003e Providers.",
+                                                                       "jobId":  22,
+                                                                       "maxRetries":  0,
+                                                                       "missionId":  null,
+                                                                       "runId":  null,
+                                                                       "sessionId":  null,
+                                                                       "status":  "failed",
+                                                                       "turns":  0,
+                                                                       "workspaceId":  "default"
+                                                                   }
+                                                    }
+                                                ]
+                                  },
+                   "missionJob":  {
+                                      "upsert":  {
+                                                     "ok":  true,
+                                                     "error":  null,
+                                                     "value":  {
+                                                                   "id":  "qa427-mission",
+                                                                   "paused":  false,
+                                                                   "lastStatus":  null,
+                                                                   "lastRunSummary":  null
+                                                               }
+                                                 },
+                                      "runNow":  {
+                                                     "ok":  true,
+                                                     "error":  null,
+                                                     "value":  {
+                                                                   "dispatchedAt":  1798589631107,
+                                                                   "id":  "qa427-mission",
+                                                                   "jobId":  23,
+                                                                   "name":  "QA427 mission",
+                                                                   "nextRunMs":  1798593231096,
+                                                                   "prompt":  "[[QA427:mission]] Run the scheduled mission.",
+                                                                   "status":  "queued",
+                                                                   "summary":  "Enqueued job #23",
+                                                                   "target":  "notification"
+                                                               }
+                                                 },
+                                      "jobId":  23,
+                                      "elapsedMs":  291,
+                                      "mission":  {
+                                                      "id":  "qa427-mission",
+                                                      "lastStatus":  "completed",
+                                                      "lastRunSummary":  "Job #23: QA427-DONE-mission: mission finished cleanly",
+                                                      "paused":  false,
+                                                      "nextRunMs":  1798593231096
+                                                  },
+                                      "job":  {
+                                                  "id":  23,
+                                                  "workspaceId":  "default",
+                                                  "title":  "QA427 mission",
+                                                  "prompt":  "[[QA427:mission]] Run the scheduled mission.",
+                                                  "status":  "completed",
+                                                  "priority":  50,
+                                                  "attempts":  1,
+                                                  "maxRetries":  2,
+                                                  "assignedAgent":  "job-worker",
+                                                  "routedModel":  "qa427-loopback",
+                                                  "lastError":  null,
+                                                  "createdAt":  1798589631114,
+                                                  "updatedAt":  1798589631221,
+                                                  "missionId":  "qa427-mission"
+                                              },
+                                      "mock":  [
+                                                   {
+                                                       "step":  0,
+                                                       "mode":  "final",
+                                                       "stream":  true
+                                                   }
+                                               ],
+                                      "events":  {
+                                                     "ok":  true,
+                                                     "events":  [
+                                                                    {
+                                                                        "kind":  "job_enqueued",
+                                                                        "actor":  "scheduler",
+                                                                        "payload":  {
+                                                                                        "jobId":  23,
+                                                                                        "missionId":  "qa427-mission",
+                                                                                        "routedModel":  "qa427-loopback",
+                                                                                        "workspaceId":  "default"
+                                                                                    },
+                                                                        "ts":  1798589631114
+                                                                    },
+                                                                    {
+                                                                        "kind":  "job_claimed",
+                                                                        "actor":  "job-worker",
+                                                                        "payload":  {
+                                                                                        "agentId":  "job-worker",
+                                                                                        "attempts":  1,
+                                                                                        "jobId":  23,
+                                                                                        "maxRetries":  2,
+                                                                                        "missionId":  "qa427-mission",
+                                                                                        "workspaceId":  "default"
+                                                                                    },
+                                                                        "ts":  1798589631115
+                                                                    },
+                                                                    {
+                                                                        "kind":  "job_completed",
+                                                                        "actor":  "job-worker",
+                                                                        "payload":  {
+                                                                                        "attempts":  1,
+                                                                                        "error":  null,
+                                                                                        "jobId":  23,
+                                                                                        "missionId":  "qa427-mission",
+                                                                                        "runId":  "erun-3",
+                                                                                        "sessionId":  "esess-1798589631134-4",
+                                                                                        "summary":  "QA427-DONE-mission: mission finished cleanly",
+                                                                                        "turns":  1,
+                                                                                        "workspaceId":  "default"
+                                                                                    },
+                                                                        "ts":  1798589631221
+                                                                    }
+                                                                ]
+                                                 },
+                                      "audit":  [
+                                                    {
+                                                        "action":  "enqueued",
+                                                        "actor":  "scheduler",
+                                                        "detail":  {
+                                                                       "jobId":  23,
+                                                                       "maxRetries":  2,
+                                                                       "missionId":  "qa427-mission",
+                                                                       "priority":  50,
+                                                                       "title":  "QA427 mission",
+                                                                       "workspaceId":  "default"
+                                                                   }
+                                                    },
+                                                    {
+                                                        "action":  "claimed",
+                                                        "actor":  "job-worker",
+                                                        "detail":  {
+                                                                       "agentId":  "job-worker",
+                                                                       "attempts":  1,
+                                                                       "jobId":  23,
+                                                                       "missionId":  "qa427-mission",
+                                                                       "workspaceId":  "default"
+                                                                   }
+                                                    },
+                                                    {
+                                                        "action":  "completed",
+                                                        "actor":  "job-worker",
+                                                        "detail":  {
+                                                                       "attempts":  1,
+                                                                       "error":  null,
+                                                                       "jobId":  23,
+                                                                       "missionId":  "qa427-mission",
+                                                                       "runId":  "erun-3",
+                                                                       "sessionId":  "esess-1798589631134-4",
+                                                                       "summary":  "QA427-DONE-mission: mission finished cleanly",
+                                                                       "turns":  1,
+                                                                       "workspaceId":  "default"
+                                                                   }
+                                                    }
+                                                ],
+                                      "cleanupDelete":  {
+                                                            "ok":  true,
+                                                            "error":  null
+                                                        }
+                                  },
+                   "cleanup":  {
+                                   "cancelAll":  {
+                                                     "ok":  true,
+                                                     "value":  {
+                                                                   "ok":  true
+                                                               },
+                                                     "ms":  6
+                                                 },
+                                   "removeCustom":  {
+                                                        "ok":  true,
+                                                        "value":  true,
+                                                        "ms":  8
+                                                    },
+                                   "deleteSecret":  {
+                                                        "ok":  true,
+                                                        "value":  false,
+                                                        "ms":  5
+                                                    },
+                                   "removeTrustedRepo":  {
+                                                             "ok":  true,
+                                                             "value":  [
+
+                                                                       ],
+                                                             "ms":  9
+                                                         }
+                               }
+               },
+    "errors":  [
+
+               ],
+    "finishedAt":  "2026-12-30T00:13:51.469Z",
+    "baseCommit":  "9448e51bf76b8e330c5df33cb90e0afe4ca04e49",
+    "exeInfo":  {
+                    "path":  "X:\\src-tauri\\target\\release\\kova-agent.exe",
+                    "size":  18454528,
+                    "lastWriteTime":  "2026-12-30T06:10:07.0741506+06:00",
+                    "sha256":  "1D94B8C3C8356A103D30C1DC642AA714E58A9A2FC09F9ABE74FB6B1927A58C61"
+                }
+}
