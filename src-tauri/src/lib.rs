@@ -34,6 +34,7 @@ mod relay;
 pub mod router;
 mod runner;
 pub mod scheduler;
+pub mod subagent_exec;
 mod secrets;
 pub mod skills_auto;
 mod usage;

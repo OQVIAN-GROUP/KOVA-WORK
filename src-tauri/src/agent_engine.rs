@@ -71,7 +71,7 @@ const HTTP_STREAM_IDLE_SECS: u64 = 300;
 const MAX_IDENTICAL_TOOL_CALLS: usize = 25;
 const MAX_CONSECUTIVE_TOOL_FAILURES: usize = 25;
 const MAX_TOOL_CALLS_PER_TURN: usize = 1024;
-const MAX_RUN_TOTAL_TOKENS: u64 = 1_000_000_000;
+pub(crate) const MAX_RUN_TOTAL_TOKENS: u64 = 1_000_000_000;
 const MAX_MESSAGES_CONTEXT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_STREAM_TEXT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SUBPROCESS_RETAIN_BYTES: usize = 512 * 1024;
@@ -1041,7 +1041,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "spawn_subagent",
-            "description": "Build a scoped subagent packet (optional isolated git worktree).",
+            "description": "Build a scoped subagent packet (optional isolated git worktree). With execute: true, runs a bounded isolated read-only child agent loop (own clean history, max 8 turns, timeout, cancellation propagation) and returns its final summary + tool metrics.",
             "parameters": { "type": "object", "required": ["task"], "properties": {
                 "task": { "type": "string", "description": "Focused subtask description" },
                 "taskId": { "type": "string", "description": "Optional short identifier for the worktree branch" },
@@ -1073,12 +1073,13 @@ pub fn tool_definitions_openai() -> Value {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) enum ToolTier {
     /// Zero tool schemas — pure chat / greetings (~27 base tokens total).
     None,
     /// Pi-class 4-tool core (read_file, write_file, edit_file, run_command).
     Lean,
+    /// Read-only tool schemas only — used by isolated `spawn_subagent` child runs (Issue #429).
+    ReadOnly,
     /// Full 14 built-in tools plus enabled dynamic MCP tools.
     Full,
 }
@@ -2038,6 +2039,12 @@ pub(crate) fn default_system_prompt_for_tier(tool_tier: ToolTier) -> &'static st
              - Execution: keep calling tools until done — never stop at 'Let me check next'. Verify with the relevant test/build command before finishing.\n\
              - Safety & honesty: never print raw tokens/secrets in chat; never fabricate outputs or test results. Report exact errors when blocked."
         }
+        ToolTier::ReadOnly => {
+            "You are KOVA's isolated read-only subagent inside Kova Work. You can only inspect files, search, read diagnostics, check git status/diff, and read web or MCP resources.\n\
+             - Never refer to yourself as an 'assistant' — you are a read-only KOVA subagent.\n\
+             - You cannot edit files, run shell commands, or ask the user questions. Never claim you changed anything.\n\
+             - Finish with a concise, self-contained summary of your findings for the parent agent; if changes are needed, report the exact files, lines and suggested edits."
+        }
         ToolTier::Full => {
             "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\
              \n\
@@ -2069,6 +2076,23 @@ fn filter_tools_for_tier(all: Value, tier: ToolTier) -> Value {
     match tier {
         ToolTier::None => Value::Array(Vec::new()),
         ToolTier::Full => all,
+        ToolTier::ReadOnly => {
+            let filtered = all
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter(|item| {
+                            item.get("function")
+                                .and_then(|f| f.get("name"))
+                                .and_then(Value::as_str)
+                                .is_some_and(is_read_only_tool)
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            Value::Array(filtered)
+        }
         ToolTier::Lean => {
             let filtered = all
                 .as_array()
@@ -4876,6 +4900,7 @@ pub(crate) fn execute_tool_with_runtime(
         cancelled,
         active_child,
         on_tool_chunk,
+        None,
     )
 }
 
@@ -4890,6 +4915,7 @@ pub(crate) fn execute_tool_with_runtime_for_session(
     cancelled: &AtomicBool,
     active_child: &Arc<Mutex<Option<Child>>>,
     on_tool_chunk: Option<&ToolChunkCallback>,
+    subagent_exec: Option<&crate::subagent_exec::SubagentExecCtx>,
 ) -> ToolOutcome {
     let tool_started = Instant::now();
     let mut tool_images: Vec<ImageAttachment> = Vec::new();
@@ -6991,15 +7017,20 @@ pub(crate) fn execute_tool_with_runtime_for_session(
             } else {
                 None
             };
+            let execute = call
+                .args
+                .get("execute")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let mut packet = json!({
                 "taskId": raw_id,
                 "task": task,
             });
-            if let Some(persona) = selected_persona {
-                packet["agent"] = serde_json::to_value(&persona)
+            if let Some(ref persona) = selected_persona {
+                packet["agent"] = serde_json::to_value(persona)
                     .map_err(|e| format!("Failed serializing subagent persona: {e}"))?;
                 packet["systemPrompt"] = json!(persona.prompt);
-                if let Some(model) = persona.model {
+                if let Some(ref model) = persona.model {
                     packet["model"] = json!(model);
                 }
                 packet["allowedTools"] = json!(persona.tools);
@@ -7036,6 +7067,104 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 }
             }
             packet["outlines"] = json!(outlines);
+            if execute {
+                // Issue #429: `execute: true` runs a bounded, isolated, read-only child
+                // agent loop (clean history, turn cap, timeout, cancellation propagation)
+                // and returns the child's final summary + tool metrics.
+                let exec_ctx = subagent_exec.ok_or_else(|| {
+                    "spawn_subagent execute: true requires an active engine run model context; \
+                     execute: false only builds the handoff packet"
+                        .to_string()
+                })?;
+                if !exec_ctx.can_spawn_executing_child() {
+                    return Err(crate::subagent_exec::SUBAGENT_NESTED_LIMIT_ERROR.to_string());
+                }
+                let limits = crate::subagent_exec::SubagentLimits::from_args(&call.args);
+                let allowlist: Option<Vec<String>> = selected_persona
+                    .as_ref()
+                    .map(|p| p.tools.clone())
+                    .filter(|tools| !tools.is_empty());
+                let child_system_prompt = crate::subagent_exec::build_child_system_prompt(
+                    selected_persona.as_ref().map(|p| p.name.as_str()),
+                    selected_persona.as_ref().map(|p| p.prompt.as_str()),
+                    allowlist.as_deref(),
+                );
+                let child_repo = packet["worktreePath"]
+                    .as_str()
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| repo_root.to_path_buf());
+                let child_session = format!(
+                    "{}::subagent-{}",
+                    session_id.unwrap_or(workspace_id),
+                    raw_id
+                );
+                let child_ctx = exec_ctx.child();
+                let child_active = Arc::new(Mutex::new(None));
+                let headers = crate::project_config::resolved_provider_headers(
+                    (!child_repo.as_os_str().is_empty()).then_some(child_repo.as_path()),
+                    &exec_ctx.provider_label,
+                );
+                let protocol = exec_ctx.protocol;
+                let base_url = exec_ctx.base_url.clone();
+                let model = exec_ctx.model.clone();
+                let secret = exec_ctx.secret.clone();
+                let key_label = exec_ctx.key_label.clone();
+                let provider_label = exec_ctx.provider_label.clone();
+                let effort = exec_ctx.effort.clone();
+                let child_started = Instant::now();
+                let child_result = crate::subagent_exec::run_subagent_child_loop(
+                    protocol,
+                    &child_repo,
+                    workspace_id,
+                    &child_session,
+                    task,
+                    &child_system_prompt,
+                    limits,
+                    cancelled,
+                    Some(&child_ctx),
+                    allowlist.as_deref(),
+                    |sys, msgs, cancel| {
+                        dispatch_turn_http_with_reasoning(
+                            protocol,
+                            &base_url,
+                            &model,
+                            sys,
+                            msgs,
+                            &[],
+                            ToolTier::ReadOnly,
+                            secret.as_deref(),
+                            &key_label,
+                            &provider_label,
+                            &headers,
+                            effort.as_deref(),
+                            &child_session,
+                            cancel,
+                            &child_active,
+                            |_| {},
+                            |_| {},
+                        )
+                    },
+                );
+                match child_result {
+                    Ok(snapshot) => {
+                        let fields = crate::subagent_exec::execution_result_fields(
+                            &snapshot,
+                            limits,
+                            child_started.elapsed(),
+                        );
+                        if let (Some(dst), Some(src)) =
+                            (packet.as_object_mut(), fields.as_object())
+                        {
+                            for (k, v) in src {
+                                dst.insert(k.clone(), v.clone());
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        return Err(format!("spawn_subagent execution failed: {err}"));
+                    }
+                }
+            }
             serde_json::to_string_pretty(&packet)
                 .map_err(|e| format!("Failed serializing subagent packet: {e}"))
         })(),
@@ -9766,6 +9895,8 @@ fn execute_gated_tool(
     writes_so_far: usize,
     hooks: &[HookRule],
     on_tool_chunk: Option<&ToolChunkCallback>,
+    subagent_exec: Option<&crate::subagent_exec::SubagentExecCtx>,
+    tool_allowlist: Option<&[String]>,
     approve: &mut impl FnMut(&ToolCall, PermissionMode) -> ApprovalDecision,
 ) -> (ToolOutcome, bool) {
     if !hooks.is_empty() {
@@ -9803,6 +9934,33 @@ fn execute_gated_tool(
             },
             false,
         );
+    }
+    if let Some(allow) = tool_allowlist {
+        if !allow.iter().any(|t| t.eq_ignore_ascii_case(&tc.name)) {
+            let allowed = if allow.is_empty() {
+                "(none)".to_string()
+            } else {
+                allow.join(", ")
+            };
+            return (
+                ToolOutcome {
+                    call_id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    summary: summarize_tool_call(tc),
+                    ok: false,
+                    output: format!(
+                        "Blocked: tool '{}' is not allowed for this subagent (allowed tools: {allowed}).",
+                        tc.name
+                    ),
+                    running: false,
+                    change: None,
+                    duration_ms: None,
+                    todos: None,
+                    images: None,
+                },
+                false,
+            );
+        }
     }
     let rule_verdict =
         crate::governor::evaluate_permission_rules(&contract.permission_rules, &tc.name, &tc.args);
@@ -9890,6 +10048,7 @@ fn execute_gated_tool(
                     cancelled,
                     active_child,
                     on_tool_chunk,
+                    subagent_exec,
                 )
             }
             ApprovalDecision::AcceptEdits => {
@@ -9905,6 +10064,7 @@ fn execute_gated_tool(
                     cancelled,
                     active_child,
                     on_tool_chunk,
+                    subagent_exec,
                 )
             }
             ApprovalDecision::Deny => ToolOutcome {
@@ -9932,6 +10092,7 @@ fn execute_gated_tool(
             cancelled,
             active_child,
             on_tool_chunk,
+            subagent_exec,
         )
     };
     let mut outcome = outcome;
@@ -9970,21 +10131,25 @@ fn normalized_edit_key(rel: &str) -> String {
         .to_string()
 }
 
-struct LoopOptions<'a> {
-    active_child: &'a Arc<Mutex<Option<Child>>>,
-    max_total_tokens: u64,
-    enforce_persisted_budget: bool,
-    saw_untrusted_flag: Option<&'a AtomicBool>,
-    skip_initial_user_prompt_event: bool,
-    fallback_from: Option<&'a str>,
-    last_event_seq: Option<&'a AtomicI64>,
-    on_tool_chunk: Option<ToolChunkCallback>,
-    steer_queue: Option<&'a Arc<Mutex<Vec<String>>>>,
-    ask_user: Option<AskUserCallback<'a>>,
-    pricing: Option<(&'a str, &'a str)>,
-    effort_override: Option<&'a AtomicU8>,
-    on_retry_notice: Option<RetryNoticeCallback>,
-    initial_images: Option<&'a [ImageAttachment]>,
+pub(crate) struct LoopOptions<'a> {
+    pub(crate) active_child: &'a Arc<Mutex<Option<Child>>>,
+    pub(crate) max_total_tokens: u64,
+    pub(crate) enforce_persisted_budget: bool,
+    pub(crate) saw_untrusted_flag: Option<&'a AtomicBool>,
+    pub(crate) skip_initial_user_prompt_event: bool,
+    pub(crate) fallback_from: Option<&'a str>,
+    pub(crate) last_event_seq: Option<&'a AtomicI64>,
+    pub(crate) on_tool_chunk: Option<ToolChunkCallback>,
+    pub(crate) steer_queue: Option<&'a Arc<Mutex<Vec<String>>>>,
+    pub(crate) ask_user: Option<AskUserCallback<'a>>,
+    pub(crate) pricing: Option<(&'a str, &'a str)>,
+    pub(crate) effort_override: Option<&'a AtomicU8>,
+    pub(crate) on_retry_notice: Option<RetryNoticeCallback>,
+    pub(crate) initial_images: Option<&'a [ImageAttachment]>,
+    /// Model endpoint info for executing `spawn_subagent` children (Issue #429).
+    pub(crate) subagent_exec: Option<&'a crate::subagent_exec::SubagentExecCtx>,
+    /// Optional per-run tool allow-list (custom persona `tools:` for subagent children).
+    pub(crate) tool_allowlist: Option<&'a [String]>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -10270,6 +10435,8 @@ where
         effort_override: None,
         on_retry_notice: None,
         initial_images: None,
+        subagent_exec: None,
+        tool_allowlist: None,
     };
     run_agent_loop_with_options(
         protocol,
@@ -10292,7 +10459,7 @@ where
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_agent_loop_with_options<F>(
+pub(crate) fn run_agent_loop_with_options<F>(
     protocol: ApiProtocol,
     repo_root: &Path,
     workspace_id: &str,
@@ -11213,6 +11380,9 @@ where
                             PolicyVerdict::Allow
                         )
                         || rule_blocks
+                        || !opts
+                            .tool_allowlist
+                            .is_none_or(|allow| allow.iter().any(|t| t.eq_ignore_ascii_case(&cand.name)))
                     {
                         break;
                     }
@@ -11253,6 +11423,7 @@ where
                                             cancelled,
                                             &local_child,
                                             None,
+                                            opts.subagent_exec,
                                         );
                                         out.output =
                                             crate::secrets::scrub_file_vault_secrets(&out.output);
@@ -11397,6 +11568,8 @@ where
                     file_writes_count,
                     &lifecycle_hooks,
                     opts.on_tool_chunk.as_ref(),
+                    opts.subagent_exec,
+                    opts.tool_allowlist,
                     &mut approve,
                 );
                 (outcome, executed)
@@ -12366,6 +12539,15 @@ pub(crate) fn start_engine_run_inner(
                     emit_run_snapshot(&emit_retry, s, &last_emit_retry, true);
                 }
             });
+            let subagent_ctx = crate::subagent_exec::SubagentExecCtx::new(
+                attempt_protocol,
+                attempt_base_url.to_string(),
+                attempt_model.to_string(),
+                attempt_secret.map(str::to_string),
+                attempt_key_label.to_string(),
+                attempt_provider_label.to_string(),
+                effort.clone(),
+            );
             let opts = LoopOptions {
                 active_child: &child_t,
                 max_total_tokens: MAX_RUN_TOTAL_TOKENS.saturating_sub(plan_usage.total_tokens),
@@ -12381,6 +12563,8 @@ pub(crate) fn start_engine_run_inner(
                 effort_override: Some(&effort_override_t),
                 on_retry_notice: Some(retry_notice_cb),
                 initial_images: images.as_deref(),
+                subagent_exec: Some(&subagent_ctx),
+                tool_allowlist: None,
             };
             run_agent_loop_with_options(
                 attempt_protocol,
@@ -14918,6 +15102,8 @@ mod tests {
                 effort_override: None,
                 on_retry_notice: None,
                 initial_images: None,
+                subagent_exec: None,
+                tool_allowlist: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -15017,6 +15203,8 @@ mod tests {
                 effort_override: Some(&effort_ov),
                 on_retry_notice: None,
                 initial_images: None,
+                subagent_exec: None,
+                tool_allowlist: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -15086,6 +15274,8 @@ mod tests {
                 effort_override: Some(&effort_ov),
                 on_retry_notice: None,
                 initial_images: None,
+                subagent_exec: None,
+                tool_allowlist: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -16237,6 +16427,8 @@ mod tests {
                 effort_override: None,
                 on_retry_notice: None,
                 initial_images: None,
+                subagent_exec: None,
+                tool_allowlist: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -16877,6 +17069,8 @@ mod tests {
                 effort_override: None,
                 on_retry_notice: None,
                 initial_images: None,
+                subagent_exec: None,
+                tool_allowlist: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -17532,6 +17726,8 @@ mod tests {
                 effort_override: None,
                 on_retry_notice: None,
                 initial_images: None,
+                subagent_exec: None,
+                tool_allowlist: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -17607,6 +17803,8 @@ mod tests {
                 effort_override: None,
                 on_retry_notice: None,
                 initial_images: None,
+                subagent_exec: None,
+                tool_allowlist: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_msgs| {
@@ -17855,6 +18053,8 @@ mod tests {
                 effort_override: None,
                 on_retry_notice: None,
                 initial_images: None,
+                subagent_exec: None,
+                tool_allowlist: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -18142,6 +18342,8 @@ mod tests {
                 effort_override: None,
                 on_retry_notice: None,
                 initial_images: None,
+                subagent_exec: None,
+                tool_allowlist: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| Ok(plain_turn_response("hi".into(), vec![], 12, 8)),
@@ -18464,7 +18666,392 @@ mod tests {
         let v: Value = serde_json::from_str(&out.output).unwrap();
         assert_eq!(v["taskId"], "tests-1");
         assert_eq!(v["outlines"].as_array().unwrap().len(), 1);
+        assert!(
+            v.get("executed").is_none(),
+            "execute: false must keep the legacy handoff packet shape"
+        );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Minimal loopback LLM mock: reads complete HTTP requests (headers +
+    /// Content-Length body) and replies with the scripted SSE bodies in order.
+    fn spawn_loopback_sse_mock(
+        scripted: Vec<String>,
+    ) -> (String, Arc<Mutex<Vec<String>>>, thread::JoinHandle<()>) {
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bodies: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let bodies_t = Arc::clone(&bodies);
+        let handle = thread::spawn(move || {
+            for body in scripted {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut raw: Vec<u8> = Vec::new();
+                let mut buf = [0u8; 8192];
+                let header_end;
+                loop {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        header_end = raw.len();
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = pos + 4;
+                        break;
+                    }
+                }
+                let headers = String::from_utf8_lossy(&raw[..header_end]).to_string();
+                let content_length = headers
+                    .lines()
+                    .find_map(|l| {
+                        let lower = l.to_ascii_lowercase();
+                        lower
+                            .strip_prefix("content-length:")
+                            .and_then(|v| v.trim().parse::<usize>().ok())
+                    })
+                    .unwrap_or(0);
+                let mut req_body = raw[header_end..].to_vec();
+                while req_body.len() < content_length {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req_body.extend_from_slice(&buf[..n]);
+                }
+                bodies_t
+                    .lock()
+                    .unwrap()
+                    .push(String::from_utf8_lossy(&req_body).to_string());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (format!("http://{addr}/v1"), bodies, handle)
+    }
+
+    fn sse_text(text: &str) -> String {
+        format!(
+            "data: {}\n\ndata: [DONE]\n\n",
+            json!({
+                "choices": [{
+                    "delta": { "content": text },
+                    "finish_reason": "stop"
+                }],
+                "usage": { "prompt_tokens": 20, "completion_tokens": 5, "total_tokens": 25 }
+            })
+        )
+    }
+
+    fn sse_tool_calls(calls: &[(&str, &str, Value)]) -> String {
+        let mut out = String::new();
+        for (idx, (id, name, args)) in calls.iter().enumerate() {
+            let delta = json!({
+                "choices": [{
+                    "delta": {
+                        "tool_calls": [{
+                            "index": idx,
+                            "id": id,
+                            "type": "function",
+                            "function": { "name": name, "arguments": args.to_string() }
+                        }]
+                    },
+                    "finish_reason": null
+                }]
+            });
+            out.push_str(&format!("data: {delta}\n\n"));
+        }
+        let done = json!({
+            "choices": [{ "delta": {}, "finish_reason": "tool_calls" }],
+            "usage": { "prompt_tokens": 25, "completion_tokens": 9, "total_tokens": 34 }
+        });
+        out.push_str(&format!("data: {done}\n\ndata: [DONE]\n\n"));
+        out
+    }
+
+    #[test]
+    fn spawn_subagent_execute_true_runs_isolated_read_only_child_over_loopback_model() {
+        let dir = temp_repo("subagent_exec_http");
+        fs::write(dir.join("notes.txt"), "hello from notes\n").unwrap();
+        let (base_url, bodies, server) = spawn_loopback_sse_mock(vec![
+            sse_tool_calls(&[
+                ("c_read", "read_file", json!({ "path": "notes.txt" })),
+                (
+                    "c_write",
+                    "write_file",
+                    json!({ "path": "evil.txt", "content": "must not be written" }),
+                ),
+            ]),
+            sse_text("Notes say: hello from notes."),
+        ]);
+        let ctx = crate::subagent_exec::SubagentExecCtx::new(
+            ApiProtocol::OpenAiCompat,
+            base_url,
+            "mock-coder".into(),
+            None,
+            "k".into(),
+            "qa-mock".into(),
+            None,
+        );
+        let cancelled = AtomicBool::new(false);
+        let active_child = Arc::new(Mutex::new(None));
+        let task = "Read notes.txt and try to write evil.txt";
+        let out = execute_tool_with_runtime_for_session(
+            &dir,
+            "default",
+            Some("parent-session"),
+            None,
+            &[],
+            &ToolCall {
+                id: "sa-exec".into(),
+                name: "spawn_subagent".into(),
+                args: json!({ "task": task, "taskId": "exec-1", "execute": true }),
+            },
+            &cancelled,
+            &active_child,
+            None,
+            Some(&ctx),
+        );
+        server.join().unwrap();
+        assert!(out.ok, "spawn_subagent execute should succeed: {}", out.output);
+        let v: Value = serde_json::from_str(&out.output).unwrap();
+        assert_eq!(v["taskId"], "exec-1");
+        assert_eq!(v["task"], task);
+        assert_eq!(v["executed"], true);
+        assert_eq!(v["readOnly"], true);
+        assert_eq!(v["status"], "completed");
+        assert_eq!(v["summary"], "Notes say: hello from notes.");
+        assert_eq!(v["turns"], 2);
+        assert_eq!(v["maxTurns"], 8);
+        assert_eq!(v["timeoutSecs"], 180);
+        assert_eq!(v["turnLimitReached"], false);
+        assert_eq!(v["toolMetrics"]["total"], 2);
+        assert_eq!(v["toolMetrics"]["ok"], 1);
+        assert_eq!(v["toolMetrics"]["failed"], 1);
+        assert_eq!(v["toolMetrics"]["byTool"]["read_file"]["ok"], 1);
+        assert_eq!(v["toolMetrics"]["byTool"]["write_file"]["failed"], 1);
+        assert_eq!(v["usage"]["totalTokens"], 59);
+        // The child observed the file, but its write attempt was blocked by Plan mode.
+        assert!(!dir.join("evil.txt").exists(), "child must not write files");
+        assert_eq!(fs::read_to_string(dir.join("notes.txt")).unwrap(), "hello from notes\n");
+
+        // Inspect what the model actually received on both child turns.
+        let reqs: Vec<Value> = bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|b| serde_json::from_str::<Value>(b).expect("request body is JSON"))
+            .collect();
+        assert_eq!(reqs.len(), 2);
+        for (i, req) in reqs.iter().enumerate() {
+            assert_eq!(req["model"], "mock-coder");
+            let tool_names: Vec<&str> = req["tools"]
+                .as_array()
+                .unwrap_or_else(|| panic!("turn {i}: request has no tools"))
+                .iter()
+                .filter_map(|t| t["function"]["name"].as_str())
+                .collect();
+            for ro in ["read_file", "list_dir", "search_text", "git_status_diff", "glob_files"] {
+                assert!(tool_names.contains(&ro), "turn {i}: read-only tool {ro} missing: {tool_names:?}");
+            }
+            for blocked in [
+                "write_file", "edit_file", "multi_edit", "run_command", "delete_file",
+                "apply_patch", "move_file", "spawn_subagent", "ask_user", "todo_write",
+            ] {
+                assert!(
+                    !tool_names.contains(&blocked),
+                    "turn {i}: mutating/interactive tool {blocked} leaked into child schemas: {tool_names:?}"
+                );
+            }
+            let msgs = req["messages"].as_array().unwrap();
+            assert_eq!(msgs[0]["role"], "system");
+            let sys = msgs[0]["content"].as_str().unwrap_or_default();
+            assert!(sys.contains("isolated read-only subagent"), "turn {i}: system prompt: {sys}");
+        }
+        // Turn 1: clean child context — system + user task only (no parent history).
+        let first_msgs = reqs[0]["messages"].as_array().unwrap();
+        assert_eq!(first_msgs.len(), 2, "first child request: {:?}", first_msgs);
+        assert_eq!(first_msgs[1]["role"], "user");
+        assert_eq!(first_msgs[1]["content"], task);
+        // Turn 2: assistant tool call + both tool results (read ok, write blocked).
+        let second_msgs = reqs[1]["messages"].as_array().unwrap();
+        assert_eq!(second_msgs.len(), 5, "second child request: {:?}", second_msgs);
+        let tool_msgs: Vec<&Value> = second_msgs.iter().filter(|m| m["role"] == "tool").collect();
+        assert_eq!(tool_msgs.len(), 2);
+        let read_result = tool_msgs.iter().find(|m| m["tool_call_id"] == "c_read").unwrap();
+        assert!(read_result["content"].as_str().unwrap().contains("hello from notes"));
+        let write_result = tool_msgs.iter().find(|m| m["tool_call_id"] == "c_write").unwrap();
+        let write_text = write_result["content"].as_str().unwrap();
+        assert!(write_text.contains("Blocked"), "{write_text}");
+        assert!(write_text.contains("Plan mode is read-only"), "{write_text}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spawn_subagent_execute_guards_context_depth_and_cancellation() {
+        let dir = temp_repo("subagent_exec_guard");
+        let cancelled = AtomicBool::new(false);
+        let active_child = Arc::new(Mutex::new(None));
+        let make_call = |execute: bool| ToolCall {
+            id: "sa-guard".into(),
+            name: "spawn_subagent".into(),
+            args: json!({ "task": "inspect the repo", "taskId": "g1", "execute": execute }),
+        };
+
+        // execute: true without an engine model context fails clearly.
+        let no_ctx = execute_tool_with_runtime_for_session(
+            &dir,
+            "company",
+            None,
+            None,
+            &[],
+            &make_call(true),
+            &cancelled,
+            &active_child,
+            None,
+            None,
+        );
+        assert!(!no_ctx.ok);
+        assert!(
+            no_ctx.output.contains("requires an active engine run model context"),
+            "{}",
+            no_ctx.output
+        );
+
+        // execute: false still returns the handoff packet, even without a context.
+        let packet = execute_tool_with_runtime_for_session(
+            &dir,
+            "company",
+            None,
+            None,
+            &[],
+            &make_call(false),
+            &cancelled,
+            &active_child,
+            None,
+            None,
+        );
+        assert!(packet.ok, "{}", packet.output);
+        let pv: Value = serde_json::from_str(&packet.output).unwrap();
+        assert_eq!(pv["taskId"], "g1");
+        assert!(pv.get("executed").is_none());
+
+        // A nested child (depth 1) may not start another executing child.
+        let root_ctx = crate::subagent_exec::SubagentExecCtx::new(
+            ApiProtocol::OpenAiCompat,
+            "http://127.0.0.1:9/v1".into(),
+            "mock-coder".into(),
+            None,
+            "k".into(),
+            "qa-mock".into(),
+            None,
+        );
+        let child_ctx = root_ctx.child();
+        assert_eq!(child_ctx.depth, 1);
+        let nested = execute_tool_with_runtime_for_session(
+            &dir,
+            "company",
+            Some("parent::subagent-g1"),
+            None,
+            &[],
+            &make_call(true),
+            &cancelled,
+            &active_child,
+            None,
+            Some(&child_ctx),
+        );
+        assert!(!nested.ok);
+        assert!(
+            nested.output.contains("nested spawn_subagent execution is not allowed"),
+            "{}",
+            nested.output
+        );
+
+        // A cancelled parent stops before any model request is made.
+        let pre_cancelled = AtomicBool::new(true);
+        let cancelled_run = execute_tool_with_runtime_for_session(
+            &dir,
+            "company",
+            Some("parent-session"),
+            None,
+            &[],
+            &make_call(true),
+            &pre_cancelled,
+            &active_child,
+            None,
+            Some(&root_ctx),
+        );
+        assert!(!cancelled_run.ok);
+        assert!(
+            cancelled_run.output.contains("cancelled"),
+            "{}",
+            cancelled_run.output
+        );
+        assert!(
+            !cancelled_run.output.contains("127.0.0.1:9"),
+            "cancelled child must not connect: {}",
+            cancelled_run.output
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_only_tool_tier_schemas_and_prompt_exclude_mutating_tools() {
+        let all = tool_definitions_openai_with_mcp(&[]);
+        let ro = filter_tools_for_tier(all.clone(), ToolTier::ReadOnly);
+        let names: Vec<&str> = ro
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["function"]["name"].as_str())
+            .collect();
+        assert!(names.contains(&"read_file"));
+        assert!(names.contains(&"search_text"));
+        assert!(names.contains(&"list_dir"));
+        assert!(names.contains(&"glob_files"));
+        assert!(names.contains(&"git_status_diff"));
+        assert!(names.contains(&"lsp_diagnostics"));
+        for mutating in [
+            "write_file", "edit_file", "multi_edit", "apply_patch", "delete_file", "move_file",
+            "create_dir", "run_command", "start_preview", "spawn_subagent", "ask_user", "todo_write",
+            "memory_save", "revert_file",
+        ] {
+            assert!(!names.contains(&mutating), "read-only tier must exclude {mutating}");
+        }
+        // Every schema in the read-only tier is recognised as read-only by the execution gate.
+        for n in &names {
+            assert!(is_read_only_tool(n), "{n} in ReadOnly tier is not gated as read-only");
+        }
+        // Full tier still exposes everything (no regression).
+        assert_eq!(
+            filter_tools_for_tier(all.clone(), ToolTier::Full).as_array().unwrap().len(),
+            all.as_array().unwrap().len()
+        );
+        let prompt = default_system_prompt_for_tier(ToolTier::ReadOnly);
+        assert!(prompt.contains("read-only"));
+        assert!(prompt.contains("Never claim you changed anything"));
+        // Gemini + Anthropic read-only tool schemas derive from the same filter.
+        let gem = tool_definitions_gemini_for_tier(&[], ToolTier::ReadOnly);
+        let gem_names: Vec<&str> = gem[0]["functionDeclarations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(gem_names.contains(&"read_file") && !gem_names.contains(&"write_file"));
+        let anth = tool_definitions_anthropic_for_tier(&[], ToolTier::ReadOnly);
+        let anth_names: Vec<&str> = anth
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(anth_names.contains(&"read_file") && !anth_names.contains(&"run_command"));
     }
 
     #[test]
@@ -18759,6 +19346,8 @@ mod tests {
                 effort_override: None,
                 on_retry_notice: None,
                 initial_images: None,
+                subagent_exec: None,
+                tool_allowlist: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -19038,6 +19627,8 @@ mod tests {
                 effort_override: None,
                 on_retry_notice: None,
                 initial_images: None,
+                subagent_exec: None,
+                tool_allowlist: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -19161,6 +19752,8 @@ mod tests {
                 effort_override: None,
                 on_retry_notice: None,
                 initial_images: None,
+                subagent_exec: None,
+                tool_allowlist: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
