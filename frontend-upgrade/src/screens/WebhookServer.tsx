@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { createRequestGate } from '../governorEvals';
+import { createRequestGate, parseWorkerJob } from '../governorEvals';
 import {
   WEBHOOK_DEFAULT_PORT,
   WEBHOOK_MAX_SECRET_BYTES,
@@ -16,6 +16,7 @@ import {
   parseWebhookServerStatus,
   webhookDateTime,
   webhookHookIdFromSecret,
+  webhookIssueJob,
   webhookPayloadPreview,
   webhookSecretNameForHook,
   webhookSecretValidationError,
@@ -29,6 +30,33 @@ import './ops-v1.css';
 import './webhook.css';
 
 type Workspace = 'company' | 'personal';
+
+function WebhookJob({ payload, workspaceId }: { payload: unknown; workspaceId: string }) {
+  const [state, setState] = useState<'ready' | 'busy' | 'queued'>('ready');
+  const [message, setMessage] = useState('');
+  const job = webhookIssueJob(payload);
+  if (!job) return null;
+  return <details className="wh-payload">
+    <summary>Review job for issue #{job.issueNumber}</summary>
+    <p>Check this external request before queuing it for a worker in <strong>{workspaceId}</strong>.</p>
+    <pre>{job.title}{'\n'}{job.body}</pre>
+    <button type="button" className="ops-btn ops-btn--sm" disabled={state !== 'ready'} onClick={async () => {
+      setState('busy');
+      setMessage('');
+      try {
+        const result = await invoke('job_enqueue_from_webhook', { workspaceId, ...job });
+        if (result === null) throw new Error('This issue does not have an allowed label.');
+        const queued = parseWorkerJob(result);
+        setMessage(`Job #${queued.id} queued.`);
+        setState('queued');
+      } catch (reason) {
+        setState('ready');
+        setMessage(String(reason));
+      }
+    }}>{state === 'queued' ? 'Queued' : state === 'busy' ? 'Queuing…' : 'Create job'}</button>
+    {message && <p role="status">{message}</p>}
+  </details>;
+}
 
 /** Dedicated Webhook server screen for the local ingress listener and inbound event buffer. */
 export default function WebhookServer({
@@ -478,6 +506,7 @@ export default function WebhookServer({
                     <span>Event ID: <code>{event.id}</code></span>
                     <span className="wh-payload-preview">{webhookPayloadPreview(event.payload)}</span>
                   </p>
+                  {workspaceId && <WebhookJob key={workspaceId} workspaceId={workspaceId} payload={event.payload} />}
                   <details className="wh-payload">
                     <summary>View payload</summary>
                     <pre>{formatWebhookPayload(event.payload)}</pre>

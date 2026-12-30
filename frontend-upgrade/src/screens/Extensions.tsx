@@ -3,6 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import {
   extensionKindLabel,
   formatManifestForDisplay,
+  mcpPreviewText,
   parseMcpArgLine,
   parseMcpPrompts,
   parseMcpResources,
@@ -82,10 +83,77 @@ function serverTransportSummary(server: McpServer): string {
   return server.url ?? '';
 }
 
+type McpSelection = { server: McpServer; item: McpResourceMeta | McpPromptMeta };
+
+function McpPreview({ server, item, close, insert }: McpSelection & {
+  close: () => void;
+  insert?: (text: string) => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [text, setText] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const args = 'arguments' in item ? item.arguments : [];
+
+  async function load(values: Record<string, string>) {
+    setBusy(true);
+    setError('');
+    setText('');
+    try {
+      const raw = 'uri' in item
+        ? await invoke('mcp_server_resource_read', { id: server.id, uri: item.uri })
+        : await invoke('mcp_server_prompt_get', { id: server.id, name: item.name, arguments: values });
+      setText(mcpPreviewText(raw, 'arguments' in item));
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    const el = dialog.current;
+    if (!el || el.open) return;
+    el.showModal();
+    if (!args.length) void load({});
+  }, []);
+
+  return <dialog className="mcp-preview" ref={dialog} aria-labelledby="mcp-preview-name" onCancel={close}>
+    <div className="kova-ops-head">
+      <h2 id="mcp-preview-name">{item.name}</h2>
+      <button type="button" className="ops-btn" onClick={close}>Close</button>
+    </div>
+    <p className="kova-ops-meta">Review content from {server.name} before adding it to your draft.</p>
+    {'arguments' in item && args.length > 0 && (
+      <form onChange={() => setText('')} onSubmit={event => {
+        event.preventDefault();
+        const data = new FormData(event.currentTarget);
+        const values = args.map((name, i) => [name, String(data.get(String(i)) ?? '')]);
+        void load(Object.fromEntries(values.filter(([, value]) => value !== '')));
+      }}>
+        {args.map((name, i) => <label key={name}>
+          {name}{item.required?.includes(name) ? ' *' : ''}
+          <input name={String(i)} maxLength={4096} autoComplete="off" required={item.required?.includes(name)} disabled={busy} />
+        </label>)}
+        <button className="ops-btn" disabled={busy}>Preview prompt</button>
+      </form>
+    )}
+    {busy && <p role="status">Loading preview…</p>}
+    {error && <p role="alert">{error}</p>}
+    {text && <pre tabIndex={0}>{text}</pre>}
+    {text && insert && <button type="button" className="ops-btn" onClick={() => {
+      close();
+      insert(text);
+    }}>Add to chat draft</button>}
+  </dialog>;
+}
+
 export default function Extensions({
+  onInsertDraft,
   onOpenVault,
   mode = 'all',
 }: {
+  onInsertDraft?: (text: string) => void;
   onOpenVault?: () => void;
   mode?: ExtensionsMode;
 } = {}) {
@@ -104,6 +172,7 @@ export default function Extensions({
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [preview, setPreview] = useState<McpSelection | null>(null);
   const [pendingRemoval, setPendingRemoval] = useState<PendingRemoval>(null);
 
   const [servers, setServers] = useState<McpServer[] | null>(null);
@@ -568,6 +637,7 @@ export default function Extensions({
 
   return (
     <main className="kova-diagnostics kova-ops ops-v1 extensions-screen">
+      {preview && <McpPreview {...preview} close={() => setPreview(null)} insert={onInsertDraft} />}
       <header>
         <div>
           <span className="ops-eyebrow">{pageMeta.eyebrow}</span>
@@ -960,6 +1030,9 @@ export default function Extensions({
                                       {' '}
                                       <span className="kova-ops-meta">({res.uri}{res.mimeType ? ` · ${res.mimeType}` : ''})</span>
                                       {res.description ? <span> — {res.description}</span> : null}
+                                      <button type="button" className="ops-btn ops-btn--sm" disabled={!server.enabled}
+                                        aria-label={`Preview ${res.name}`}
+                                        onClick={() => setPreview({ server, item: res })}>Preview</button>
                                     </li>
                                   ))}
                                 </ul>
@@ -980,6 +1053,9 @@ export default function Extensions({
                                         <span className="kova-ops-meta"> ({prompt.arguments.join(', ')})</span>
                                       ) : null}
                                       {prompt.description ? <span> — {prompt.description}</span> : null}
+                                      <button type="button" className="ops-btn ops-btn--sm" disabled={!server.enabled}
+                                        aria-label={`Preview ${prompt.name}`}
+                                        onClick={() => setPreview({ server, item: prompt })}>Preview</button>
                                     </li>
                                   ))}
                                 </ul>

@@ -298,6 +298,26 @@ function MessageActions({
   );
 }
 
+function ToolOutput({ output, running }: { output: string; running?: boolean }) {
+  const [full, setFull] = useState(false);
+  const [summary, setSummary] = useState('');
+  const large = output.length > 8000;
+  useEffect(() => {
+    if (!large || running || full || !isTauri() || output.length > 256000) return;
+    let live = true;
+    void invoke<{ output: string }>('ox_trim_output', { raw: output, maxLines: 60 })
+      .then(result => { if (live) setSummary(result.output.slice(0, 8000)); })
+      .catch(() => {}); // Local preview remains available.
+    return () => { live = false; };
+  }, [output, large, running, full]);
+  return <>
+    <pre tabIndex={0}>{!large || full ? output : running ? output.slice(-8000) : summary || output.slice(0, 8000)}</pre>
+    {large && <button type="button" aria-expanded={full} onClick={() => setFull(!full)}>
+      {full ? 'Show preview' : 'Show full output'}
+    </button>}
+  </>;
+}
+
 function RetryStatusBanner({ retry, fallbackNotice }: { retry?: EngineRetryState; fallbackNotice?: string }) {
   const [now, setNow] = useState(() => Date.now());
   const nextAtMs = retry?.nextAtMs ?? 0;
@@ -1282,6 +1302,8 @@ function KovaWorkRun({
     let unlisten: (() => void) | null = null;
     let lastSnapshot = '';
     let unchangedPolls = 0;
+    let lastEventAt = -Infinity;
+    let revision = 0;
     const { runId, turnId, mode } = activeRun;
 
     const isCurrent = () => (
@@ -1380,6 +1402,10 @@ function KovaWorkRun({
     if (mode === 'engine') {
       void listen<EnginePoll>('engine-run-update', ev => {
         queueEngineSnapshot(ev.payload);
+        if (ev.payload.runId === runId) {
+          lastEventAt = performance.now();
+          revision++;
+        }
       }).then(fn => {
         if (!alive) fn();
         else unlisten = fn;
@@ -1389,12 +1415,22 @@ function KovaWorkRun({
     const poll = () => {
       if (!isCurrent()) return;
       if (mode === 'engine') {
+        const wait = lastEventAt + 2500 - performance.now();
+        if (wait > 0) {
+          timer = window.setTimeout(poll, wait);
+          return;
+        }
+        const requested = revision;
         invoke<EnginePoll>('engine_run_poll', { runId }).then(res => {
-          queueEngineSnapshot(res);
+          if (requested === revision || res.done) queueEngineSnapshot(res);
           if (!isCurrent() || res.done) return;
           timer = window.setTimeout(poll, Math.max(1500, runPollDelay(unchangedPolls)));
         }, reason => {
           if (!isCurrent()) return;
+          if (requested !== revision) {
+            timer = window.setTimeout(poll, 2500);
+            return;
+          }
           setPendingApproval(null);
           setTurns(prev => prev.map(t => (t.id === turnId ? { ...t, status: 'error', error: String(reason) } : t)));
           activeRunRef.current = null;
@@ -2298,6 +2334,7 @@ function KovaWorkRun({
                                   const { label, icon } = toolActivityLabel({ name: tc.name, running: tc.running, changed: Boolean(tc.change) }, query !== null);
                                   const display = query ?? (tc.change ? tc.change.path.split(/[\\/]/).pop() : tc.summary);
                                   const state = tc.running ? 'Running' : tc.ok ? 'Completed' : 'Failed';
+                                  const expanded = openToolCalls[tc.call_id] ?? (tc.running && Boolean(tc.output?.trim()));
                                   const duration = formatToolDuration(tc.duration_ms);
                                   const lang = detectToolLanguage(tc.name, tc.change?.path ?? tc.summary);
                                   return (
@@ -2305,7 +2342,7 @@ function KovaWorkRun({
                                       className="kova-activity-item"
                                       key={tc.call_id}
                                       data-state={state.toLowerCase()}
-                                      open={openToolCalls[tc.call_id] ?? (tc.running && Boolean(tc.output?.trim()))}
+                                      open={expanded}
                                       onToggle={e => {
                                         const isOpen = (e.currentTarget as HTMLDetailsElement).open;
                                         setOpenToolCalls(prev => (prev[tc.call_id] === isOpen ? prev : { ...prev, [tc.call_id]: isOpen }));
@@ -2322,7 +2359,7 @@ function KovaWorkRun({
                                           <Icon name={tc.running ? 'activity' : tc.ok ? 'check' : 'close'} size={15} />
                                         </span>
                                       </summary>
-                                      {tc.change?.diff ? (
+                                      {!expanded ? null : tc.change?.diff ? (
                                         <div className="kova-diff-more">Diff shown below in Written code changes.</div>
                                       ) : tc.output ? (
                                         <div>
@@ -2342,7 +2379,7 @@ function KovaWorkRun({
                                               <ActionGlyph kind="copy" />
                                             </button>
                                           </div>
-                                          <pre tabIndex={0}>{tc.output}</pre>
+                                          <ToolOutput output={tc.output} running={tc.running} />
                                         </div>
                                       ) : <p className="kova-activity-note">{tc.running ? 'Running…' : 'No output recorded.'}</p>}
                                     </details>

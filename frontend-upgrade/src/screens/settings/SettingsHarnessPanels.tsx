@@ -1,5 +1,7 @@
+import RepositorySettings from './RepositorySettings';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { parseRegistry, toggleRoutine } from '../../routineRegistry';
 import { LoadingSkeleton } from '../../UiStates';
 import { emitTrustedReposChanged, pickFolderOnly } from '../../pickFolder';
 
@@ -398,6 +400,8 @@ export function TrustedReposPanel({ onNavigate }: SettingsPanelProps) {
             </ul>
           )}
 
+          {repos.length > 0 && <RepositorySettings repos={repos} />}
+
           {confirmPath && (
             <div className="sp-confirm" role="region" aria-label="Confirm removing trusted repository">
               <span>Remove {confirmPath} from trusted repositories</span>
@@ -629,6 +633,60 @@ export function CliRuntimePanel(_props: SettingsPanelProps) {
   );
 }
 
+function RoutineRegistry() {
+  const [entries, setEntries] = useState<Record<string, unknown>[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function update(index?: number) {
+    setBusy(true);
+    setError('');
+    try {
+      const current = parseRegistry(await invoke('routines_read'));
+      if (index !== undefined && entries) {
+        const payload = toggleRoutine(current, index, entries[index]);
+        setEntries(parseRegistry(await invoke('routines_write', { payload })).routines);
+      } else {
+        setEntries(current.routines);
+      }
+    } catch (reason) {
+      setError(errorMessage(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="sp-sheet" aria-labelledby="routine-heading">
+      <div className="sp-sheet-head">
+        <div>
+          <h2 id="routine-heading">Routine signals</h2>
+          <p>Enabled routines send a shared signal every minute. A connected host runs their steps.</p>
+        </div>
+        <button type="button" className="sp-btn" disabled={busy} onClick={() => void update()}>
+          {busy ? 'Updating…' : entries ? 'Refresh' : 'Load routines'}
+        </button>
+      </div>
+      {error && <p className="sp-inline-pad sp-field-error" role="alert">{error}</p>}
+      {entries?.length === 0 && <p className="sp-inline-pad">No routines in routines.json. Create a scheduled mission above to run work directly in KOVA.</p>}
+      <ul className="sp-rows">
+        {entries?.map((entry, index) => (
+          <li key={index} className="sp-row">
+            <div className="sp-row-label">
+              <span className="sp-row-title" id={`routine-name-${index}`}>
+                {[entry.name, entry.id].find((v): v is string => typeof v === 'string' && !!v.trim()) ?? `Routine ${index + 1}`}
+              </span>
+              {typeof entry.description === 'string' && <p className="sp-row-desc">{entry.description}</p>}
+            </div>
+            <button type="button" className="sp-switch" role="switch" aria-labelledby={`routine-name-${index}`}
+              aria-checked={entry.enabled === true} disabled={busy} onClick={() => void update(index)} />
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export function SchedulesPanel(_props: SettingsPanelProps) {
   const available = isTauri();
   const requestIdRef = useRef(0);
@@ -844,6 +902,7 @@ export function SchedulesPanel(_props: SettingsPanelProps) {
     : null;
 
   return (
+    <>
     <section className="sp-sheet" aria-labelledby="sp-heading-schedules">
       <div className="sp-sheet-head">
         <div>
@@ -1128,5 +1187,7 @@ export function SchedulesPanel(_props: SettingsPanelProps) {
         </>
       )}
     </section>
+    {available && <RoutineRegistry />}
+    </>
   );
 }

@@ -462,9 +462,18 @@ export type McpPromptMeta = {
   name: string;
   description: string;
   arguments: string[];
+  required?: string[];
 };
 
+// Both stdio and HTTP can return the JSON-RPC envelope intact.
+function mcpResult(raw: unknown): unknown {
+  if (!isRecord(raw)) return raw;
+  if (raw.error != null) throw new Error('MCP server rejected the request.');
+  return 'result' in raw ? raw.result : raw;
+}
+
 export function parseMcpResources(raw: unknown): McpResourceMeta[] {
+  raw = mcpResult(raw);
   const list = Array.isArray(raw)
     ? raw
     : isRecord(raw) && Array.isArray(raw.resources)
@@ -474,7 +483,8 @@ export function parseMcpResources(raw: unknown): McpResourceMeta[] {
   const out: McpResourceMeta[] = [];
   for (const item of list.slice(0, EXTENSION_MAX_TOOLS)) {
     if (!isRecord(item) || typeof item.uri !== 'string' || !item.uri.trim()) continue;
-    const uri = item.uri.trim().slice(0, EXTENSION_MAX_URL_CHARS);
+    const uri = item.uri.trim();
+    if (uri.length > EXTENSION_MAX_URL_CHARS || hasControlChars(uri)) continue;
     const name = typeof item.name === 'string' && item.name.trim()
       ? item.name.trim().slice(0, EXTENSION_MAX_TOOL_NAME_CHARS)
       : uri;
@@ -490,6 +500,7 @@ export function parseMcpResources(raw: unknown): McpResourceMeta[] {
 }
 
 export function parseMcpPrompts(raw: unknown): McpPromptMeta[] {
+  raw = mcpResult(raw);
   const list = Array.isArray(raw)
     ? raw
     : isRecord(raw) && Array.isArray(raw.prompts)
@@ -499,21 +510,43 @@ export function parseMcpPrompts(raw: unknown): McpPromptMeta[] {
   const out: McpPromptMeta[] = [];
   for (const item of list.slice(0, EXTENSION_MAX_TOOLS)) {
     if (!isRecord(item) || typeof item.name !== 'string' || !item.name.trim()) continue;
-    const name = item.name.trim().slice(0, EXTENSION_MAX_TOOL_NAME_CHARS);
+    const name = item.name.trim();
+    if (name.length > EXTENSION_MAX_TOOL_NAME_CHARS || hasControlChars(name)) continue;
     const description = typeof item.description === 'string'
       ? item.description.trim().slice(0, EXTENSION_MAX_TOOL_DESCRIPTION_CHARS)
       : '';
     const args: string[] = [];
+    const required: string[] = [];
     if (Array.isArray(item.arguments)) {
       for (const a of item.arguments.slice(0, 32)) {
         if (typeof a === 'string' && a.trim()) {
           args.push(a.trim());
         } else if (isRecord(a) && typeof a.name === 'string' && a.name.trim()) {
           args.push(a.name.trim());
+          if (a.required === true) required.push(a.name.trim());
         }
       }
     }
-    out.push({ name, description, arguments: args });
+    if (args.some(arg => arg.length > EXTENSION_MAX_TOOL_NAME_CHARS || hasControlChars(arg))) continue;
+    out.push({ name, description, arguments: [...new Set(args)], ...(required.length ? { required } : {}) });
   }
   return out;
+}
+
+// Show external content as bounded plain text, never as executable markup.
+export function mcpPreviewText(raw: unknown, prompt: boolean): string {
+  raw = mcpResult(raw);
+  const rows = isRecord(raw) && (prompt ? raw.messages : raw.contents);
+  if (!Array.isArray(rows) || !rows.length) throw new Error('No content returned.');
+  let text = '';
+  for (const row of rows) {
+    const part = prompt && isRecord(row) ? row.content : row;
+    if (!isRecord(part) || typeof part.text !== 'string' || (prompt && part.type !== 'text')) {
+      throw new Error('Only text content can be previewed.');
+    }
+    text += (text ? '\n\n' : '') + part.text;
+    if (text.length > 65536) throw new Error('Preview exceeds 65,536 characters.');
+  }
+  if (!text.trim()) throw new Error('No content returned.');
+  return text;
 }

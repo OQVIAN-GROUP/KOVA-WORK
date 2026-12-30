@@ -14,6 +14,7 @@ import {
   parseWebhookServerStatus,
   webhookDateTime,
   webhookHookIdFromSecret,
+  webhookIssueJob,
   webhookPayloadPreview,
   webhookSecretNameForHook,
   webhookSecretValidationError,
@@ -146,4 +147,15 @@ test('webhook payload and time formatters stay readable for edge cases', () => {
   assert.equal(webhookPayloadPreview({ a: 1 }), '{"a":1}');
   assert.equal(webhookPayloadPreview({ text: 'a\n b' }), '{"text":"a\\n b"}');
   assert.match(webhookPayloadPreview({ long: 'x'.repeat(200) }, 24), /^.{23}…$/);
+});
+
+test('webhook jobs require a valid issue and the default allowed label', () => {
+  const issue = { number: 42, title: 'Fix output', body: null, labels: [{ name: 'KOVA-AUTO' }, 'bug'] };
+  assert.deepEqual(webhookIssueJob({ issue }), {
+    issueNumber: 42, title: issue.title, body: '', labels: ['kova-auto', 'bug'],
+  });
+  for (const patch of [{ number: -1 }, { title: '' }, { body: {} }, { labels: ['bug'] }, { labels: [null] }]) {
+    assert.equal(webhookIssueJob({ issue: { ...issue, ...patch } }), null);
+  }
+  assert.equal(webhookIssueJob({ truncated: true }), null);
 });

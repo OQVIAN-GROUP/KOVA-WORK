@@ -3,6 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 import { Icon, IconTile } from './work-icons';
 import MagicBento from '../components/MagicBento';
+import PerformanceSettings from '../PerformanceSettings';
 import WorkspaceBundle from './WorkspaceBundle';
 import { ModelRouterPanel } from './settings/SettingsModelsPanels';
 import { TrustedReposPanel, CliRuntimePanel, SchedulesPanel } from './settings/SettingsHarnessPanels';
@@ -803,7 +804,7 @@ export default function Settings({
   const errors = useMemo(() => validateAppSettings(draft), [draft]);
   const hasValidationError = Object.keys(errors).length > 0 || Boolean(envParseError);
   const { patch, count: configCount } = useMemo(() => diffSettingsPatch(saved, draft), [saved, draft]);
-  const dirtyCount = configCount + Number(reading.size !== savedReading.size) + Number(reading.spacing !== savedReading.spacing);
+  const dirtyCount = configCount + Number(reading.size !== savedReading.size) + Number(reading.spacing !== savedReading.spacing) + Number(reading.density !== savedReading.density);
   const isDirty = dirtyCount > 0;
 
   const filteredSections = useMemo(() => filterSettingsSections(searchQuery), [searchQuery]);
@@ -1081,6 +1082,7 @@ export default function Settings({
             </section>
           ) : (
             <>
+              {activeSection === 'performance' && <PerformanceSettings />}
               {activeSection === 'appearance' && (
                 <section className="sp-sheet" aria-label="Appearance settings">
                   <div className="sp-sheet-head"><h2>Color theme</h2></div>
@@ -1118,6 +1120,12 @@ export default function Settings({
                     <p>The build is ready for review.<br />Open the preview to check your changes.</p>
                   </div>
                   <ul className="sp-rows">
+                    <li className="sp-row">
+                      <span className="sp-row-title">Settings density</span>
+                      <SegmentedControl groupLabel="Settings density" value={reading.density} disabled={saving}
+                        options={[{value:'compact', label:'Compact'}, {value:'default', label:'Default'}, {value:'roomy', label:'Roomy'}]}
+                        onChange={density => setReading({ ...reading, density })} />
+                    </li>
                     <li className="sp-row">
                       <span className="sp-row-title">Chat text size</span>
                       <SegmentedControl groupLabel="Chat text size" value={reading.size} disabled={saving}
@@ -1758,14 +1766,14 @@ export default function Settings({
                         )}
                       </div>
                     </li>
-                    <li className="sp-row">
+                    <li className="sp-row sp-custom-providers">
                       <div className="sp-row-label">
                         <span className="sp-row-title">Custom providers</span>
                         <p className="sp-row-desc">Override or add OpenAI, Anthropic, or Gemini compatible endpoints using Vault key references.</p>
                       </div>
                       <div className="sp-row-control">
                         {draft.customProviders.map((cp) => (
-                          <div key={cp.id} className="sp-control-inline" style={{ marginBottom: 6 }}>
+                          <div key={cp.id} className="sp-control-inline">
                             <span><code>{cp.id}</code> · {cp.baseUrl}</span>
                             <button
                               type="button"
@@ -1780,7 +1788,7 @@ export default function Settings({
                             </button>
                           </div>
                         ))}
-                        <div className="sp-control-inline" style={{ flexWrap: 'wrap', gap: 6 }}>
+                        <div className="sp-provider-form">
                           <input
                             className="sp-input"
                             type="text"
