@@ -124,6 +124,8 @@ pub struct ProviderConfig {
     pub login_command: Option<String>,
     #[serde(default)]
     pub model_hint: Option<String>,
+    #[serde(default)]
+    pub protocol: Option<String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
@@ -210,6 +212,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("ANTHROPIC_API_KEY".into()),
             login_command: Some("claude auth login".into()),
             model_hint: Some("claude-sonnet-4".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -223,6 +226,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("OPENAI_API_KEY".into()),
             login_command: Some("codex login".into()),
             model_hint: Some("gpt-5".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -236,6 +240,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("GEMINI_API_KEY".into()),
             login_command: Some("gemini".into()),
             model_hint: Some("gemini-2.5-pro".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -249,6 +254,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: None,
             login_command: Some("opencode auth login".into()),
             model_hint: Some("opencode-go/kimi-k3".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -262,6 +268,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("ANTHROPIC_API_KEY".into()),
             login_command: None,
             model_hint: Some("claude-sonnet-4".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -275,6 +282,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("OPENAI_API_KEY".into()),
             login_command: None,
             model_hint: Some("gpt-4.1".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -288,6 +296,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("GEMINI_API_KEY".into()),
             login_command: None,
             model_hint: Some("gemini-3.5-flash-lite".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -301,6 +310,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("OPENROUTER_API_KEY".into()),
             login_command: None,
             model_hint: Some("anthropic/claude-sonnet-4".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -314,6 +324,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("CHUTES_API_KEY".into()),
             login_command: None,
             model_hint: Some("deepseek-ai/DeepSeek-V3".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -327,6 +338,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("OPENCODE_API_KEY".into()),
             login_command: None,
             model_hint: None,
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -340,6 +352,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("OPENCODE_API_KEY".into()),
             login_command: None,
             model_hint: None,
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -353,6 +366,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("GROQ_API_KEY".into()),
             login_command: None,
             model_hint: Some("llama-3.3-70b-versatile".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -366,6 +380,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("DEEPSEEK_API_KEY".into()),
             login_command: None,
             model_hint: Some("deepseek-chat".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -379,6 +394,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("MISTRAL_API_KEY".into()),
             login_command: None,
             model_hint: Some("mistral-large-latest".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -392,6 +408,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("XAI_API_KEY".into()),
             login_command: None,
             model_hint: Some("grok-3".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -405,6 +422,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("TOGETHER_API_KEY".into()),
             login_command: None,
             model_hint: Some("meta-llama/Llama-3.3-70B-Instruct-Turbo".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -418,6 +436,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("FIREWORKS_API_KEY".into()),
             login_command: None,
             model_hint: Some("accounts/fireworks/models/deepseek-v3".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -431,6 +450,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("PERPLEXITY_API_KEY".into()),
             login_command: None,
             model_hint: Some("sonar-pro".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -444,6 +464,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("CEREBRAS_API_KEY".into()),
             login_command: None,
             model_hint: Some("llama-3.3-70b".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -457,6 +478,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("NVIDIA_API_KEY".into()),
             login_command: None,
             model_hint: Some("meta/llama-3.3-70b-instruct".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -470,6 +492,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("GITHUB_TOKEN".into()),
             login_command: None,
             model_hint: Some("openai/gpt-4.1".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -483,6 +506,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("DASHSCOPE_API_KEY".into()),
             login_command: None,
             model_hint: Some("qwen-plus".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -496,6 +520,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("MOONSHOT_API_KEY".into()),
             login_command: None,
             model_hint: Some("kimi-k2-0711-preview".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -509,6 +534,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("TOKEN_HARBOR_API_KEY".into()),
             login_command: None,
             model_hint: Some("gpt-4.1".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -522,6 +548,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: Some("KILO_API_KEY".into()),
             login_command: None,
             model_hint: Some("anthropic/claude-sonnet-4".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -535,6 +562,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: None,
             login_command: Some("ollama serve".into()),
             model_hint: Some("llama3.1".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -548,6 +576,7 @@ pub fn default_providers() -> Vec<ProviderConfig> {
             env_var: None,
             login_command: None,
             model_hint: Some("local-model".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         },
@@ -769,10 +798,59 @@ fn save_store(store: &ProvidersStore) -> Result<(), String> {
     write_json_atomic(&path, &value, MAX_PROVIDERS_JSON_BYTES)
 }
 
+fn merge_config_custom_providers(
+    list: &mut Vec<ProviderConfig>,
+    extras: Vec<crate::config::CustomProviderConfig>,
+) {
+    let mut seen: HashSet<String> = list.iter().map(|p| p.id.clone()).collect();
+    for cp in extras {
+        let Ok(id) = validate_provider_id(&cp.id) else {
+            continue;
+        };
+        if seen.contains(&id) {
+            continue;
+        }
+        let Ok(base_url) = validate_base_url(&cp.base_url) else {
+            continue;
+        };
+        let label = if cp.label.trim().is_empty() {
+            id.clone()
+        } else {
+            cp.label.trim().to_string()
+        };
+        let secret_name = cp
+            .vault_key_ref
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|s| validate_secret_ref(s).ok());
+        seen.insert(id.clone());
+        list.push(ProviderConfig {
+            id,
+            label,
+            auth_method: AuthMethod::ApiKey,
+            base_url: Some(base_url),
+            cli_bin: None,
+            secret_name,
+            env_var: None,
+            login_command: None,
+            model_hint: cp.default_model.clone().or_else(|| cp.models.first().cloned()),
+            protocol: cp.protocol.clone(),
+            enabled: true,
+            custom: true,
+        });
+    }
+}
+
 fn merged_configs(store: &ProvidersStore) -> Vec<ProviderConfig> {
     let mut list = default_providers();
     for custom in &store.custom_providers {
-        list.push(custom.clone());
+        if !list.iter().any(|p| p.id == custom.id) {
+            list.push(custom.clone());
+        }
+    }
+    if let Ok(settings) = crate::config::settings_get() {
+        merge_config_custom_providers(&mut list, settings.custom_providers);
     }
     for item in &mut list {
         if let Some(flag) = store.overrides.get(&item.id) {
@@ -782,13 +860,22 @@ fn merged_configs(store: &ProvidersStore) -> Vec<ProviderConfig> {
     list
 }
 
+fn lookup_provider_in_list(list: &[ProviderConfig], provider: &str) -> Option<ProviderConfig> {
+    let key = provider.trim().to_ascii_lowercase();
+    if let Some(exact) = list.iter().find(|p| p.enabled && p.id == key) {
+        return Some(exact.clone());
+    }
+    let prefix = format!("{key}-");
+    list.iter()
+        .find(|p| p.enabled && p.id.starts_with(&prefix))
+        .cloned()
+}
+
 /// Rust-only lookup for built-in and custom OpenAI-compatible provider configs.
 pub(crate) fn lookup_provider_config(provider: &str) -> Option<ProviderConfig> {
-    let key = provider.trim().to_ascii_lowercase();
     let store = load_store();
-    merged_configs(&store)
-        .into_iter()
-        .find(|p| p.enabled && (p.id == key || p.id.starts_with(&format!("{key}-"))))
+    let list = merged_configs(&store);
+    lookup_provider_in_list(&list, provider)
 }
 
 /// Rust-only lookup for built-in and custom OpenAI-compatible provider base URLs.
@@ -978,6 +1065,7 @@ fn normalize_custom_input(input: CustomProviderInput) -> Result<ProviderConfig, 
         env_var,
         login_command,
         model_hint,
+        protocol: None,
         enabled: true,
         custom: true,
     })
@@ -1059,7 +1147,7 @@ pub fn providers_upsert_custom(
         store.custom_providers[pos] = cfg.clone();
     } else {
         if store.custom_providers.len() >= MAX_CUSTOM_PROVIDERS {
-            return Err("Custom provider limit reached (32)".into());
+            return Err(format!("Custom provider limit reached ({MAX_CUSTOM_PROVIDERS})"));
         }
         store.custom_providers.push(cfg.clone());
     }
@@ -1578,7 +1666,8 @@ pub(crate) fn summarize_provider_capabilities(p: &ProviderConfig) -> ProviderCap
 
 #[tauri::command]
 pub fn providers_capabilities() -> Result<Vec<(String, ProviderCapabilities)>, String> {
-    Ok(default_providers()
+    let store = load_store();
+    Ok(merged_configs(&store)
         .iter()
         .map(|p| (p.id.clone(), summarize_provider_capabilities(p)))
         .collect())
@@ -2715,6 +2804,7 @@ mod tests {
             env_var: None,
             login_command: None,
             model_hint: None,
+            protocol: None,
             enabled: true,
             custom: false,
         };
@@ -2829,6 +2919,7 @@ mod tests {
             env_var: None,
             login_command: None,
             model_hint: Some("gpt-4.1".into()),
+            protocol: None,
             enabled: true,
             custom: false,
         };
@@ -2905,5 +2996,59 @@ mod tests {
 
         assert!(parse_ollama_tags_json("not json").is_empty());
         assert!(parse_lmstudio_models_json("{}").is_empty());
+    }
+
+    #[test]
+    fn lookup_provider_prefers_exact_match_over_prefix() {
+        let mut list = default_providers();
+        list.push(ProviderConfig {
+            id: "opencode".into(),
+            label: "Exact OpenCode".into(),
+            auth_method: AuthMethod::ApiKey,
+            base_url: Some("https://exact.example.com/v1".into()),
+            cli_bin: None,
+            secret_name: None,
+            env_var: None,
+            login_command: None,
+            model_hint: None,
+            protocol: Some("openai".into()),
+            enabled: true,
+            custom: true,
+        });
+        let found = lookup_provider_in_list(&list, "opencode").unwrap();
+        assert_eq!(found.id, "opencode");
+        assert_eq!(found.label, "Exact OpenCode");
+    }
+
+    #[test]
+    fn config_custom_providers_merge_and_dedupe() {
+        let mut list = default_providers();
+        let before = list.len();
+        merge_config_custom_providers(
+            &mut list,
+            vec![
+                crate::config::CustomProviderConfig {
+                    id: "openai-api".into(), // collides with built-in
+                    label: "Shadow".into(),
+                    base_url: "https://shadow.example.com/v1".into(),
+                    ..Default::default()
+                },
+                crate::config::CustomProviderConfig {
+                    id: "my-local-gateway".into(),
+                    label: "My Gateway".into(),
+                    base_url: "https://gw.example.com/v1".into(),
+                    protocol: Some("openai".into()),
+                    vault_key_ref: Some("my_gw_key".into()),
+                    default_model: Some("gw-model-1".into()),
+                    models: vec!["gw-model-1".into()],
+                    headers: BTreeMap::new(),
+                },
+            ],
+        );
+        assert_eq!(list.len(), before + 1);
+        let gw = list.iter().find(|p| p.id == "my-local-gateway").unwrap();
+        assert_eq!(gw.protocol.as_deref(), Some("openai"));
+        assert_eq!(gw.secret_name.as_deref(), Some("my_gw_key"));
+        assert_eq!(gw.model_hint.as_deref(), Some("gw-model-1"));
     }
 }

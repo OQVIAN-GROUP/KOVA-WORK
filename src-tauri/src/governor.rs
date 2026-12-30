@@ -1032,6 +1032,22 @@ pub enum PolicyVerdict {
     Deny(String),
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PermissionRules {
+    pub allow: Vec<String>,
+    pub ask: Vec<String>,
+    pub deny: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "verdict", content = "reason", rename_all = "snake_case")]
+pub enum RuleVerdict {
+    AutoAllow,
+    Ask(String),
+    Deny(String),
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct IntentContract {
@@ -1042,6 +1058,8 @@ pub struct IntentContract {
     pub denied_command_patterns: Vec<String>,
     pub allow_network: bool,
     pub max_file_writes: Option<usize>,
+    #[serde(default)]
+    pub permission_rules: PermissionRules,
 }
 
 impl Default for IntentContract {
@@ -1061,6 +1079,7 @@ impl Default for IntentContract {
             ]),
             allow_network: true,
             max_file_writes: None,
+            permission_rules: PermissionRules::default(),
         }
     }
 }
@@ -1073,6 +1092,8 @@ pub struct IntentPolicyConfig {
     pub max_file_writes: Option<usize>,
     pub denied_paths: Vec<String>,
     pub denied_command_patterns: Vec<String>,
+    #[serde(default)]
+    pub permission_rules: PermissionRules,
 }
 
 impl Default for IntentPolicyConfig {
@@ -1084,6 +1105,7 @@ impl Default for IntentPolicyConfig {
             max_file_writes: None,
             denied_paths: c.denied_paths,
             denied_command_patterns: c.denied_command_patterns,
+            permission_rules: c.permission_rules,
         }
     }
 }
@@ -1096,6 +1118,7 @@ impl IntentPolicyConfig {
             max_file_writes: self.max_file_writes,
             denied_paths: self.denied_paths.clone(),
             denied_command_patterns: self.denied_command_patterns.clone(),
+            permission_rules: self.permission_rules.clone(),
             ..IntentContract::default()
         }
     }
@@ -1138,13 +1161,27 @@ pub fn governor_policy_set(
     Ok(policy)
 }
 
-fn path_matches_pattern(raw_path: &str, pattern: &str) -> bool {
-    let mut norm = raw_path.replace('\\', "/");
-    while let Some(rest) = norm.strip_prefix("./") {
-        norm = rest.to_string();
+fn normalize_rel_path(raw_path: &str) -> String {
+    let replaced = raw_path.replace('\\', "/");
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in replaced.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
     }
-    let norm = norm.trim_start_matches('/').to_string();
+    parts.join("/")
+}
+
+fn path_matches_pattern(raw_path: &str, pattern: &str) -> bool {
+    let norm = normalize_rel_path(raw_path);
     let basename = norm.rsplit('/').next().unwrap_or(&norm).to_string();
+    if pattern.contains("**") {
+        return glob_match_path(&norm, pattern);
+    }
     if let Some(ext) = pattern.strip_prefix('*') {
         return basename.ends_with(ext);
     }
@@ -1155,6 +1192,202 @@ fn path_matches_pattern(raw_path: &str, pattern: &str) -> bool {
         return norm.starts_with(pattern) || norm.contains(&format!("/{pattern}"));
     }
     norm == pattern || basename == pattern || norm.starts_with(&format!("{pattern}/"))
+}
+
+fn glob_match_path(path: &str, pattern: &str) -> bool {
+    let p_bytes = path.as_bytes();
+    let pat_bytes = pattern.as_bytes();
+    fn inner(p: &[u8], pat: &[u8]) -> bool {
+        if pat.is_empty() {
+            return p.is_empty();
+        }
+        if pat.starts_with(b"**/") {
+            let rest = &pat[3..];
+            if inner(p, rest) {
+                return true;
+            }
+            for i in 0..p.len() {
+                if p[i] == b'/' && inner(&p[i + 1..], rest) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if pat.starts_with(b"**") {
+            let rest = &pat[2..];
+            return (0..=p.len()).any(|i| inner(&p[i..], rest));
+        }
+        if pat[0] == b'*' {
+            let rest = &pat[1..];
+            let mut i = 0;
+            loop {
+                if inner(&p[i..], rest) {
+                    return true;
+                }
+                if i == p.len() || p[i] == b'/' {
+                    return false;
+                }
+                i += 1;
+            }
+        }
+        if p.is_empty() {
+            return false;
+        }
+        if pat[0] == b'?' || pat[0] == p[0] {
+            return inner(&p[1..], &pat[1..]);
+        }
+        false
+    }
+    inner(p_bytes, pat_bytes)
+}
+
+fn canonical_rule_tool(raw: &str) -> String {
+    match raw.trim() {
+        "Bash" => "run_command".to_string(),
+        "Read" => "read_file".to_string(),
+        "Edit" => "edit_file".to_string(),
+        "Write" => "write_file".to_string(),
+        "Delete" => "delete_file".to_string(),
+        "Move" => "move_file".to_string(),
+        "Glob" => "glob_files".to_string(),
+        "Grep" => "search_text".to_string(),
+        "WebFetch" => "web_fetch".to_string(),
+        "WebSearch" => "web_search".to_string(),
+        other => other.to_string(),
+    }
+}
+
+fn parse_rule_expr(expr: &str) -> Option<(String, Option<String>)> {
+    let trimmed = expr.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(open) = trimmed.find('(') {
+        let close = trimmed.rfind(')')?;
+        if close < open {
+            return None;
+        }
+        let tool = canonical_rule_tool(&trimmed[..open]);
+        let spec = trimmed[open + 1..close].trim().to_string();
+        Some((tool, if spec.is_empty() { None } else { Some(spec) }))
+    } else {
+        Some((canonical_rule_tool(trimmed), None))
+    }
+}
+
+fn rule_tool_matches(rule_tool: &str, tool_name: &str) -> bool {
+    if rule_tool == tool_name {
+        return true;
+    }
+    if let Some(prefix) = rule_tool.strip_suffix('*') {
+        return tool_name.starts_with(prefix);
+    }
+    false
+}
+
+fn command_line_from_args(args: &Value) -> String {
+    let bin = ["bin", "command", "cmd"]
+        .iter()
+        .find_map(|k| args.get(*k).and_then(Value::as_str))
+        .unwrap_or("");
+    let rest = args
+        .get("args")
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(" "))
+        .unwrap_or_default();
+    format!("{bin} {rest}")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn extract_url_host(url: &str) -> Option<String> {
+    let rest = url
+        .trim()
+        .strip_prefix("https://")
+        .or_else(|| url.trim().strip_prefix("http://"))?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = if let Some(b) = authority.strip_prefix('[') {
+        b.split(']').next()?
+    } else {
+        authority.split(':').next()?
+    };
+    Some(host.to_ascii_lowercase())
+}
+
+fn single_rule_matches(rule: &str, tool_name: &str, args: &Value) -> bool {
+    let Some((rule_tool, spec)) = parse_rule_expr(rule) else {
+        return false;
+    };
+    if !rule_tool_matches(&rule_tool, tool_name) {
+        return false;
+    }
+    let Some(spec) = spec else {
+        return true;
+    };
+    match tool_name {
+        "run_command" => {
+            let cmd = command_line_from_args(args).to_ascii_lowercase();
+            let spec_lc = spec.to_ascii_lowercase();
+            if let Some(prefix) = spec_lc.strip_suffix(":*") {
+                cmd == prefix || cmd.starts_with(&format!("{prefix} "))
+            } else if let Some(prefix) = spec_lc.strip_suffix('*') {
+                cmd.starts_with(prefix)
+            } else {
+                cmd == spec_lc || cmd.starts_with(&format!("{spec_lc} "))
+            }
+        }
+        "web_fetch" => {
+            if let Some(domain) = spec.strip_prefix("domain:") {
+                let target_domain = domain.trim().to_ascii_lowercase();
+                if let Some(url) = args.get("url").and_then(Value::as_str) {
+                    if let Some(host) = extract_url_host(url) {
+                        return host == target_domain
+                            || host.ends_with(&format!(".{target_domain}"));
+                    }
+                }
+                false
+            } else {
+                args.get("url")
+                    .and_then(Value::as_str)
+                    .is_some_and(|u| u.contains(&spec))
+            }
+        }
+        _ => {
+            let paths = ["path", "from", "to", "dir"]
+                .iter()
+                .filter_map(|k| args.get(*k).and_then(Value::as_str));
+            for p in paths {
+                if path_matches_pattern(p, &spec) {
+                    return true;
+                }
+            }
+            false
+        }
+    }
+}
+
+/// Evaluates Claude Code–style `allow` / `ask` / `deny` permission rules.
+/// Precedence: `deny` > `ask` > `allow`.
+pub fn evaluate_permission_rules(
+    rules: &PermissionRules,
+    tool_name: &str,
+    args: &Value,
+) -> Option<RuleVerdict> {
+    if let Some(rule) = rules.deny.iter().find(|r| single_rule_matches(r, tool_name, args)) {
+        return Some(RuleVerdict::Deny(format!(
+            "Denied by permission rule '{rule}'."
+        )));
+    }
+    if let Some(rule) = rules.ask.iter().find(|r| single_rule_matches(r, tool_name, args)) {
+        return Some(RuleVerdict::Ask(format!(
+            "Approval required by permission rule '{rule}'."
+        )));
+    }
+    if rules.allow.iter().any(|r| single_rule_matches(r, tool_name, args)) {
+        return Some(RuleVerdict::AutoAllow);
+    }
+    None
 }
 
 pub fn evaluate_intent_contract(
@@ -1218,7 +1451,9 @@ pub fn evaluate_intent_contract(
         let full = format!("{bin} {rest}").to_ascii_lowercase();
         let full = full.split_whitespace().collect::<Vec<_>>().join(" ");
         for pat in &contract.denied_command_patterns {
-            if full.contains(pat.trim_end()) && (full.contains(pat.as_str()) || full.ends_with(pat.trim_end())) {
+            let pat_lc = pat.to_ascii_lowercase();
+            let pat_trim = pat_lc.trim_end();
+            if full.contains(pat_trim) && (full.contains(pat_lc.as_str()) || full.ends_with(pat_trim)) {
                 return PolicyVerdict::Deny(format!(
                     "Command matches forbidden pattern '{pat}' in intent contract."
                 ));
@@ -1343,7 +1578,7 @@ pub fn sandbox_status_info() -> Value {
     let mut info = json!({
         "platform": std::env::consts::OS,
         "backend": backend,
-        "available": backend != "none",
+        "available": backend != "none" && !cfg!(target_os = "windows"),
         "policyEnabled": policy.sandbox_enabled,
         "allowNetwork": policy.allow_network,
         "envOverride": env_override,
@@ -2175,5 +2410,76 @@ mod spam_tests {
         assert!(preview.get("backend").is_some());
         assert!(preview.get("program").is_some());
         assert!(preview.get("allowNetwork").is_some());
+    }
+
+    #[test]
+    fn permission_rules_aliases_specifiers_and_precedence() {
+        let rules = PermissionRules {
+            allow: vec![
+                "Bash(git status:*)".into(),
+                "Edit(src/**/*.rs)".into(),
+                "WebFetch(domain:example.com)".into(),
+                "mcp__oqvian__*".into(),
+            ],
+            ask: vec!["Bash(git push:*)".into()],
+            deny: vec!["Read(.env*)".into(), "Bash(git push --force:*)".into()],
+        };
+
+        assert_eq!(
+            evaluate_permission_rules(&rules, "run_command", &json!({"bin": "git", "args": ["status", "-s"]})),
+            Some(RuleVerdict::AutoAllow)
+        );
+        assert!(matches!(
+            evaluate_permission_rules(&rules, "run_command", &json!({"bin": "git", "args": ["push", "origin", "main"]})),
+            Some(RuleVerdict::Ask(_))
+        ));
+        // Deny beats ask.
+        assert!(matches!(
+            evaluate_permission_rules(&rules, "run_command", &json!({"bin": "git", "args": ["push", "--force"]})),
+            Some(RuleVerdict::Deny(_))
+        ));
+        // Path glob with `..` normalization.
+        assert_eq!(
+            evaluate_permission_rules(&rules, "edit_file", &json!({"path": "foo/../src/app/main.rs"})),
+            Some(RuleVerdict::AutoAllow)
+        );
+        assert!(matches!(
+            evaluate_permission_rules(&rules, "read_file", &json!({"path": "dir/../.env.local"})),
+            Some(RuleVerdict::Deny(_))
+        ));
+        // WebFetch domain exact and subdomain match.
+        assert_eq!(
+            evaluate_permission_rules(&rules, "web_fetch", &json!({"url": "https://example.com/a"})),
+            Some(RuleVerdict::AutoAllow)
+        );
+        assert_eq!(
+            evaluate_permission_rules(&rules, "web_fetch", &json!({"url": "https://sub.example.com/a"})),
+            Some(RuleVerdict::AutoAllow)
+        );
+        assert_eq!(
+            evaluate_permission_rules(&rules, "web_fetch", &json!({"url": "https://notexample.com/a"})),
+            None
+        );
+        // MCP wildcard glob.
+        assert_eq!(
+            evaluate_permission_rules(&rules, "mcp__oqvian__kb", &json!({})),
+            Some(RuleVerdict::AutoAllow)
+        );
+    }
+
+    #[test]
+    fn intent_contract_normalizes_dotdot_and_uppercase_patterns() {
+        let c = IntentContract {
+            denied_command_patterns: vec!["GIT PUSH --FORCE".into()],
+            ..IntentContract::default()
+        };
+        assert!(matches!(
+            evaluate_intent_contract(&c, "write_file", &json!({"path": "src/../.env"}), 0),
+            PolicyVerdict::Deny(_)
+        ));
+        assert!(matches!(
+            evaluate_intent_contract(&c, "run_command", &json!({"bin": "git", "args": ["push", "--force"]}), 0),
+            PolicyVerdict::Deny(_)
+        ));
     }
 }

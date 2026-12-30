@@ -13,7 +13,7 @@
 
 use crate::providers::validate_base_url;
 use crate::secrets::read_secret_internal;
-use crate::util::{hive_root, no_window, read_json_capped, write_json_atomic, PrivateTempBody};
+use crate::util::{hive_root, no_window, read_json_capped, write_json_atomic};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -46,6 +46,102 @@ const MAX_TOOL_NAME_CHARS: usize = 96;
 const MAX_TOOL_DESC_CHARS: usize = 500;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+const MAX_HTTP_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+const BLOCKED_MCP_ENV_KEYS: &[&str] = &[
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+    "PATH",
+    "NODE_OPTIONS",
+    "BASH_ENV",
+    "PYTHONSTARTUP",
+    "PYTHONPATH",
+    "NODE_EXTRA_CA_CERTS",
+    "CURL_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+    "SSL_CERT_DIR",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "PATHEXT",
+    "COMSPEC",
+];
+
+fn is_blocked_mcp_env_key(key: &str) -> bool {
+    let trimmed = key.trim();
+    BLOCKED_MCP_ENV_KEYS
+        .iter()
+        .any(|blocked| blocked.eq_ignore_ascii_case(trimmed))
+}
+
+fn handle_mcp_notification(server_id: &str, method: &str) {
+    if matches!(
+        method,
+        "notifications/tools/list_changed"
+            | "notifications/resources/list_changed"
+            | "notifications/prompts/list_changed"
+    ) {
+        crate::events::publish(
+            "mcp.list_changed",
+            "mcp",
+            json!({ "serverId": server_id, "method": method }),
+        );
+    }
+}
+
+fn parse_sse_or_json_rpc(
+    server_id: &str,
+    content_type: &str,
+    body: &str,
+    target_id: i64,
+) -> Result<Value, String> {
+    let trimmed = body.trim();
+    let is_sse = content_type.to_ascii_lowercase().contains("text/event-stream")
+        || trimmed.starts_with("data:")
+        || trimmed.starts_with("event:");
+
+    if is_sse {
+        let mut data_lines: Vec<&str> = Vec::new();
+        let mut matched: Option<Value> = None;
+
+        let flush_event = |lines: &mut Vec<&str>, matched: &mut Option<Value>| {
+            if lines.is_empty() {
+                return;
+            }
+            let payload = lines.join("\n");
+            lines.clear();
+            let Ok(val) = serde_json::from_str::<Value>(payload.trim()) else {
+                return;
+            };
+            if let Some(method) = val.get("method").and_then(Value::as_str) {
+                handle_mcp_notification(server_id, method);
+            }
+            if val.get("id").and_then(Value::as_i64) == Some(target_id) {
+                *matched = Some(val);
+            }
+        };
+
+        for line in body.lines() {
+            let line = line.trim_end_matches('\r');
+            if line.is_empty() {
+                flush_event(&mut data_lines, &mut matched);
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                data_lines.push(rest.trim_start());
+            }
+        }
+        flush_event(&mut data_lines, &mut matched);
+
+        return matched.ok_or_else(|| {
+            format!("MCP SSE stream from '{server_id}' did not contain response id {target_id}")
+        });
+    }
+
+    let val: Value =
+        serde_json::from_str(trimmed).map_err(|e| format!("Invalid MCP JSON: {e}"))?;
+    if let Some(method) = val.get("method").and_then(Value::as_str) {
+        handle_mcp_notification(server_id, method);
+    }
+    Ok(val)
+}
 
 const RAW_SECRET_MARKERS: &[&str] = &[
     "ghp_",
@@ -767,6 +863,7 @@ fn spawn_capped_stdio_reader(stdout: ChildStdout) -> mpsc::Receiver<String> {
     rx
 }
 
+#[cfg(test)]
 fn build_mcp_curl_config(
     url: &str,
     secret: Option<&str>,
@@ -834,7 +931,9 @@ fn probe_stdio_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
         }
     }
     for (k, v) in &server.env {
-        command.env(k, v);
+        if !is_blocked_mcp_env_key(k) {
+            command.env(k, v);
+        }
     }
     let mut child = command
         .spawn()
@@ -903,56 +1002,18 @@ fn wait_mcp_response(rx: &mpsc::Receiver<String>, target_id: i64, deadline: Inst
 }
 
 fn probe_https_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
-    let url = server
-        .url
-        .as_deref()
-        .ok_or_else(|| "https server is missing a URL".to_string())?;
     let secret_val = server
         .secret_name
         .as_deref()
         .and_then(read_secret_internal);
-    let cfg = build_mcp_curl_config(url, secret_val.as_deref(), &server.headers)?;
-
-    let payload = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/list",
-        "params": {}
-    })
-    .to_string();
-    let body_file = PrivateTempBody::write(payload.as_bytes())?;
-    let body_arg = body_file.curl_arg();
-
-    let mut child = no_window(Command::new("curl"))
-        .args(["--config", "-", "--data-binary", &body_arg])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Failed invoking curl for MCP probe: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(cfg.as_bytes())
-            .map_err(|e| format!("Failed writing curl config: {e}"))?;
-    }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("MCP probe failed: {e}"))?;
-    drop(body_file);
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        let scrubbed = secret_val
-            .as_deref()
-            .map(|s| err.replace(s, "[REDACTED]"))
-            .unwrap_or(err);
-        return Err(if scrubbed.is_empty() {
-            "MCP HTTPS endpoint returned an error".into()
-        } else {
-            scrubbed.chars().take(240).collect()
-        });
-    }
-    let val: Value =
-        serde_json::from_slice(&out.stdout).map_err(|e| format!("Invalid MCP JSON: {e}"))?;
+    let val = http_mcp_rpc_call(
+        server,
+        &server.id,
+        "tools/list",
+        &json!({}),
+        secret_val.as_deref(),
+        PROBE_TIMEOUT,
+    )?;
     Ok(parse_tools_json(&val))
 }
 
@@ -991,18 +1052,13 @@ fn format_mcp_call_result(val: &Value) -> Result<String, String> {
     }
 }
 
-/// Calls a tool on an enabled MCP server (stdio or HTTPS/loopback HTTP).
-/// Secret values are resolved strictly in-process and passed via env / stdin header config.
-pub(crate) fn call_enabled_mcp_tool_for_repo(
+fn resolve_mcp_server_for_repo(
     repo_root: Option<&Path>,
     server_id: &str,
-    tool_name: &str,
-    arguments: Value,
-) -> Result<String, String> {
+) -> Result<McpServer, String> {
     let sid = validate_extension_id(server_id, "Server ID")?;
-    let tname = validate_text(tool_name, "a tool name", MAX_TOOL_NAME_CHARS)?;
     let store = read_store_at(&store_path()?)?;
-    let server = store
+    store
         .servers
         .into_iter()
         .find(|s| s.id == sid)
@@ -1011,12 +1067,93 @@ pub(crate) fn call_enabled_mcp_tool_for_repo(
                 .into_iter()
                 .find(|s| s.id == sid)
         })
-        .ok_or_else(|| format!("Unknown MCP server: {sid}"))?;
+        .ok_or_else(|| format!("Unknown MCP server: {sid}"))
+}
+
+/// Calls a tool on an enabled MCP server (stdio or HTTPS/loopback HTTP).
+/// Secret values are resolved strictly in-process and passed via env / headers.
+pub(crate) fn call_enabled_mcp_tool_for_repo(
+    repo_root: Option<&Path>,
+    server_id: &str,
+    tool_name: &str,
+    arguments: Value,
+) -> Result<String, String> {
+    let sid = validate_extension_id(server_id, "Server ID")?;
+    let tname = validate_text(tool_name, "a tool name", MAX_TOOL_NAME_CHARS)?;
+    let server = resolve_mcp_server_for_repo(repo_root, &sid)?;
     if !server.enabled {
         return Err(format!("MCP server '{sid}' is disabled"));
     }
     let secret = server.secret_name.as_deref().and_then(read_secret_internal);
     call_mcp_with_retry(&server, &sid, &tname, &arguments, secret.as_deref())
+}
+
+pub(crate) fn mcp_rpc_call_for_repo(
+    repo_root: Option<&Path>,
+    server_id: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    let sid = validate_extension_id(server_id, "Server ID")?;
+    let server = resolve_mcp_server_for_repo(repo_root, &sid)?;
+    if !server.enabled {
+        return Err(format!("MCP server '{sid}' is disabled"));
+    }
+    let secret = server.secret_name.as_deref().and_then(read_secret_internal);
+    match server.transport {
+        McpTransport::Stdio => {
+            stdio_mcp_rpc_call(&server, &sid, method, &params, secret.as_deref())
+        }
+        McpTransport::Https => http_mcp_rpc_call(
+            &server,
+            &sid,
+            method,
+            &params,
+            secret.as_deref(),
+            TOOL_CALL_TIMEOUT,
+        ),
+    }
+}
+
+pub(crate) fn mcp_list_resources_for_repo(
+    repo_root: Option<&Path>,
+    server_id: &str,
+) -> Result<Value, String> {
+    mcp_rpc_call_for_repo(repo_root, server_id, "resources/list", json!({}))
+}
+
+pub(crate) fn mcp_read_resource_for_repo(
+    repo_root: Option<&Path>,
+    server_id: &str,
+    uri: &str,
+) -> Result<Value, String> {
+    mcp_rpc_call_for_repo(
+        repo_root,
+        server_id,
+        "resources/read",
+        json!({ "uri": uri }),
+    )
+}
+
+pub(crate) fn mcp_list_prompts_for_repo(
+    repo_root: Option<&Path>,
+    server_id: &str,
+) -> Result<Value, String> {
+    mcp_rpc_call_for_repo(repo_root, server_id, "prompts/list", json!({}))
+}
+
+pub(crate) fn mcp_get_prompt_for_repo(
+    repo_root: Option<&Path>,
+    server_id: &str,
+    name: &str,
+    arguments: Value,
+) -> Result<Value, String> {
+    mcp_rpc_call_for_repo(
+        repo_root,
+        server_id,
+        "prompts/get",
+        json!({ "name": name, "arguments": arguments }),
+    )
 }
 
 #[allow(dead_code)]
@@ -1067,10 +1204,231 @@ struct WarmStdioSession {
     last_used: Instant,
 }
 
+struct WarmHttpSession {
+    fingerprint: String,
+    session_id: Option<String>,
+    last_used: Instant,
+}
+
 static WARM_STDIO_POOL: OnceLock<Mutex<HashMap<String, WarmStdioSession>>> = OnceLock::new();
+static WARM_HTTP_POOL: OnceLock<Mutex<HashMap<String, WarmHttpSession>>> = OnceLock::new();
 
 fn warm_stdio_pool() -> &'static Mutex<HashMap<String, WarmStdioSession>> {
     WARM_STDIO_POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn warm_http_pool() -> &'static Mutex<HashMap<String, WarmHttpSession>> {
+    WARM_HTTP_POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn http_session_fingerprint(
+    url: &str,
+    secret: Option<&str>,
+    headers: &HashMap<String, String>,
+) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(url.as_bytes());
+    hasher.update([0]);
+    if let Some(s) = secret {
+        hasher.update([1]);
+        hasher.update(s.as_bytes());
+    }
+    let mut sorted_headers: Vec<_> = headers.iter().collect();
+    sorted_headers.sort_by_key(|(k, _)| *k);
+    for (k, v) in sorted_headers {
+        hasher.update([2]);
+        hasher.update(k.as_bytes());
+        hasher.update([0]);
+        hasher.update(v.as_bytes());
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn get_warm_http_session_id(server_id: &str, fp: &str) -> Option<(bool, Option<String>)> {
+    let mut pool = warm_http_pool().lock().ok()?;
+    if let Some(sess) = pool.get_mut(server_id) {
+        if sess.fingerprint == fp && sess.last_used.elapsed() <= WARM_MCP_IDLE_TTL {
+            sess.last_used = Instant::now();
+            return Some((true, sess.session_id.clone()));
+        }
+        pool.remove(server_id);
+    }
+    None
+}
+
+fn store_warm_http_session(server_id: &str, fp: String, session_id: Option<String>) {
+    if let Ok(mut pool) = warm_http_pool().lock() {
+        pool.insert(
+            server_id.to_string(),
+            WarmHttpSession {
+                fingerprint: fp,
+                session_id,
+                last_used: Instant::now(),
+            },
+        );
+    }
+}
+
+fn build_mcp_http_client(timeout: Duration) -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(timeout)
+        .build()
+        .map_err(|e| format!("Failed building MCP HTTP client: {e}"))
+}
+
+fn http_mcp_post_once(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    secret: Option<&str>,
+    headers: &HashMap<String, String>,
+    session_id: Option<&str>,
+    payload: &str,
+) -> Result<(Option<String>, String, String), String> {
+    let clean_url = validate_mcp_url(url)?;
+    let mut req = client
+        .post(&clean_url)
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", MCP_PROTOCOL_VERSION)
+        .body(payload.to_string());
+
+    if let Some(val) = secret {
+        if val.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0')) {
+            return Err("Vault secret contains invalid header characters".into());
+        }
+        req = req.header("Authorization", format!("Bearer {val}"));
+    }
+    for (k, v) in headers {
+        if k.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0' | b':'))
+            || v.bytes().any(|b| matches!(b, b'\r' | b'\n' | b'\0'))
+        {
+            return Err(format!("MCP header '{k}' contains invalid characters"));
+        }
+        req = req.header(k.as_str(), v.as_str());
+    }
+    if let Some(sid) = session_id {
+        req = req.header("Mcp-Session-Id", sid);
+    }
+
+    let resp = req.send().map_err(|e| {
+        let msg = e.to_string();
+        secret
+            .map(|s| msg.replace(s, "[REDACTED]"))
+            .unwrap_or(msg)
+    })?;
+    let status = resp.status();
+    let new_session_id = resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let mut buf = Vec::new();
+    resp.take((MAX_HTTP_RESPONSE_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Failed reading MCP HTTP response: {e}"))?;
+    if buf.len() > MAX_HTTP_RESPONSE_BYTES {
+        return Err("MCP HTTP response exceeded 4 MiB limit".into());
+    }
+    let body = String::from_utf8_lossy(&buf).into_owned();
+    if !status.is_success() {
+        let scrubbed = secret
+            .map(|s| body.replace(s, "[REDACTED]"))
+            .unwrap_or(body);
+        let snippet: String = scrubbed.trim().chars().take(240).collect();
+        return Err(if snippet.is_empty() {
+            format!("MCP HTTP {status}")
+        } else {
+            format!("MCP HTTP {status}: {snippet}")
+        });
+    }
+    Ok((new_session_id, content_type, body))
+}
+
+fn http_mcp_rpc_call(
+    server: &McpServer,
+    sid: &str,
+    method: &str,
+    params: &Value,
+    secret: Option<&str>,
+    timeout: Duration,
+) -> Result<Value, String> {
+    let url = server
+        .url
+        .as_deref()
+        .ok_or_else(|| "https server is missing a URL".to_string())?;
+    let client = build_mcp_http_client(timeout)?;
+    let fp = http_session_fingerprint(url, secret, &server.headers);
+
+    let session_id = match get_warm_http_session_id(sid, &fp) {
+        Some((true, existing_sid)) => existing_sid,
+        _ => {
+            let init_payload = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "capabilities": {},
+                    "clientInfo": { "name": "kova-agent", "version": env!("CARGO_PKG_VERSION") }
+                }
+            })
+            .to_string();
+            let (new_sid, _, _) = http_mcp_post_once(
+                &client,
+                url,
+                secret,
+                &server.headers,
+                None,
+                &init_payload,
+            )?;
+            store_warm_http_session(sid, fp, new_sid.clone());
+            let notify_payload = json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized"
+            })
+            .to_string();
+            let _ = http_mcp_post_once(
+                &client,
+                url,
+                secret,
+                &server.headers,
+                new_sid.as_deref(),
+                &notify_payload,
+            );
+            new_sid
+        }
+    };
+
+    let req_id = 2i64;
+    let payload = json!({
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "method": method,
+        "params": params
+    })
+    .to_string();
+    let (_, content_type, body) = http_mcp_post_once(
+        &client,
+        url,
+        secret,
+        &server.headers,
+        session_id.as_deref(),
+        &payload,
+    )?;
+    parse_sse_or_json_rpc(sid, &content_type, &body, req_id)
 }
 
 fn warm_session_fingerprint(
@@ -1119,7 +1477,15 @@ pub(crate) fn evict_all_warm_mcp_sessions() -> usize {
     for (_, sess) in drained {
         evict_warm_session(sess);
     }
-    count
+    let http_count = warm_http_pool()
+        .lock()
+        .map(|mut p| {
+            let n = p.len();
+            p.clear();
+            n
+        })
+        .unwrap_or(0);
+    count + http_count
 }
 
 pub(crate) fn warm_mcp_pool_count() -> usize {
@@ -1206,6 +1572,9 @@ pub(crate) fn close_warm_mcp_session(server_id: &str) {
             evict_warm_session(sess);
         }
     }
+    if let Ok(mut pool) = warm_http_pool().lock() {
+        pool.remove(server_id);
+    }
 }
 
 fn spawn_warm_stdio_session(
@@ -1227,7 +1596,9 @@ fn spawn_warm_stdio_session(
         command.env("KOVA_MCP_SECRET", s);
     }
     for (k, v) in env {
-        command.env(k, v);
+        if !is_blocked_mcp_env_key(k) {
+            command.env(k, v);
+        }
     }
     crate::governor::configure_process_group(&mut command);
     let mut child = command
@@ -1276,6 +1647,81 @@ fn spawn_warm_stdio_session(
     })
 }
 
+fn stdio_mcp_rpc_call(
+    server: &McpServer,
+    sid: &str,
+    method: &str,
+    params: &Value,
+    secret: Option<&str>,
+) -> Result<Value, String> {
+    let cmd = validate_mcp_command(server.command.as_deref().unwrap_or(""))?;
+    let args = validate_mcp_args(server.args.clone())?;
+    let fp = warm_session_fingerprint(&cmd, &args, secret, &server.env);
+    let mut cached: Option<WarmStdioSession> = None;
+    if let Ok(mut pool) = warm_stdio_pool().lock() {
+        prune_warm_sessions(&mut pool);
+        if let Some(sess) = pool.remove(sid) {
+            if sess.fingerprint == fp {
+                cached = Some(sess);
+            } else {
+                evict_warm_session(sess);
+            }
+        }
+    }
+    let mut sess = match cached {
+        Some(mut s) => {
+            if matches!(s.child.try_wait(), Ok(None)) {
+                s
+            } else {
+                evict_warm_session(s);
+                spawn_warm_stdio_session(&cmd, &args, sid, method, secret, &server.env, fp)?
+            }
+        }
+        None => spawn_warm_stdio_session(&cmd, &args, sid, method, secret, &server.env, fp)?,
+    };
+
+    // Drain any pending server notifications before writing a new request so the
+    // bounded channel never fills and deadlocks the stdout reader thread.
+    while let Ok(line) = sess.rx.try_recv() {
+        if let Ok(val) = serde_json::from_str::<Value>(line.trim()) {
+            if let Some(notif_method) = val.get("method").and_then(Value::as_str) {
+                handle_mcp_notification(sid, notif_method);
+            }
+        }
+    }
+
+    let req_id = sess.next_id;
+    sess.next_id += 1;
+    let call_req = json!({
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "method": method,
+        "params": params
+    });
+    let deadline = Instant::now() + TOOL_CALL_TIMEOUT;
+    if writeln!(sess.stdin, "{call_req}").is_err() || sess.stdin.flush().is_err() {
+        evict_warm_session(sess);
+        return Err(format!("MCP server '{sid}' timed out calling '{method}'"));
+    }
+    let matched = wait_mcp_response(&sess.rx, req_id, deadline);
+    let Some(val) = matched else {
+        evict_warm_session(sess);
+        return Err(format!("MCP server '{sid}' timed out calling '{method}'"));
+    };
+    if matches!(sess.child.try_wait(), Ok(None)) {
+        sess.last_used = Instant::now();
+        if let Ok(mut pool) = warm_stdio_pool().lock() {
+            prune_warm_sessions(&mut pool);
+            pool.insert(sid.to_string(), sess);
+        } else {
+            evict_warm_session(sess);
+        }
+    } else {
+        evict_warm_session(sess);
+    }
+    Ok(val)
+}
+
 fn call_mcp_once(
     server: &McpServer,
     sid: &str,
@@ -1284,129 +1730,21 @@ fn call_mcp_once(
     secret: Option<&str>,
 ) -> Result<String, String> {
     let secret = secret.map(str::to_string);
-    let raw_out = match server.transport {
+    let params = json!({ "name": tname, "arguments": arguments });
+    let val = match server.transport {
         McpTransport::Stdio => {
-            let cmd = validate_mcp_command(server.command.as_deref().unwrap_or(""))?;
-            let args = validate_mcp_args(server.args.clone())?;
-            let fp = warm_session_fingerprint(&cmd, &args, secret.as_deref(), &server.env);
-            let mut cached: Option<WarmStdioSession> = None;
-            if let Ok(mut pool) = warm_stdio_pool().lock() {
-                prune_warm_sessions(&mut pool);
-                if let Some(sess) = pool.remove(sid) {
-                    if sess.fingerprint == fp {
-                        cached = Some(sess);
-                    } else {
-                        evict_warm_session(sess);
-                    }
-                }
-            }
-            let mut sess = match cached {
-                Some(mut s) => {
-                    if matches!(s.child.try_wait(), Ok(None)) {
-                        s
-                    } else {
-                        evict_warm_session(s);
-                        spawn_warm_stdio_session(
-                            &cmd,
-                            &args,
-                            sid,
-                            tname,
-                            secret.as_deref(),
-                            &server.env,
-                            fp,
-                        )?
-                    }
-                }
-                None => spawn_warm_stdio_session(
-                    &cmd,
-                    &args,
-                    sid,
-                    tname,
-                    secret.as_deref(),
-                    &server.env,
-                    fp,
-                )?,
-            };
-
-            let req_id = sess.next_id;
-            sess.next_id += 1;
-            let call_req = json!({
-                "jsonrpc": "2.0",
-                "id": req_id,
-                "method": "tools/call",
-                "params": { "name": tname, "arguments": arguments }
-            });
-            let deadline = Instant::now() + TOOL_CALL_TIMEOUT;
-            if writeln!(sess.stdin, "{call_req}").is_err() || sess.stdin.flush().is_err() {
-                evict_warm_session(sess);
-                return Err(format!("MCP server '{sid}' timed out calling '{tname}'"));
-            }
-            let matched = wait_mcp_response(&sess.rx, req_id, deadline);
-            let Some(val) = matched else {
-                evict_warm_session(sess);
-                return Err(format!("MCP server '{sid}' timed out calling '{tname}'"));
-            };
-            if matches!(sess.child.try_wait(), Ok(None)) {
-                sess.last_used = Instant::now();
-                if let Ok(mut pool) = warm_stdio_pool().lock() {
-                    prune_warm_sessions(&mut pool);
-                    pool.insert(sid.to_string(), sess);
-                } else {
-                    evict_warm_session(sess);
-                }
-            } else {
-                evict_warm_session(sess);
-            }
-            format_mcp_call_result(&val)?
+            stdio_mcp_rpc_call(server, sid, "tools/call", &params, secret.as_deref())?
         }
-        McpTransport::Https => {
-            let cfg = build_mcp_curl_config(
-                server.url.as_deref().unwrap_or(""),
-                secret.as_deref(),
-                &server.headers,
-            )?;
-            let payload = json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "tools/call",
-                "params": { "name": tname, "arguments": arguments }
-            })
-            .to_string();
-            let body_file = PrivateTempBody::write(payload.as_bytes())?;
-            let body_arg = body_file.curl_arg();
-            let mut child = no_window(Command::new("curl"))
-                .args(["--config", "-", "--data-binary", &body_arg])
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|e| format!("Failed invoking curl for MCP call: {e}"))?;
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin
-                    .write_all(cfg.as_bytes())
-                    .map_err(|e| format!("Failed writing curl config: {e}"))?;
-            }
-            let out = child
-                .wait_with_output()
-                .map_err(|e| format!("MCP call failed: {e}"))?;
-            drop(body_file);
-            if !out.status.success() {
-                let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                let scrubbed = secret
-                    .as_deref()
-                    .map(|s| err.replace(s, "[REDACTED]"))
-                    .unwrap_or(err);
-                return Err(if scrubbed.is_empty() {
-                    "MCP HTTPS call failed".into()
-                } else {
-                    scrubbed
-                });
-            }
-            let val: Value =
-                serde_json::from_slice(&out.stdout).map_err(|e| format!("Invalid MCP JSON: {e}"))?;
-            format_mcp_call_result(&val)?
-        }
+        McpTransport::Https => http_mcp_rpc_call(
+            server,
+            sid,
+            "tools/call",
+            &params,
+            secret.as_deref(),
+            TOOL_CALL_TIMEOUT,
+        )?,
     };
+    let raw_out = format_mcp_call_result(&val)?;
     Ok(secret
         .as_deref()
         .map(|s| raw_out.replace(s, "[REDACTED]"))
@@ -1800,12 +2138,7 @@ fn mcp_server_tools_blocking(
     let id = validate_extension_id(&id, "Server ID")?;
     let server = {
         let _g = lock.0.lock().map_err(|_| "extensions lock poisoned")?;
-        let store = read_store_at(&store_path()?)?;
-        store
-            .servers
-            .into_iter()
-            .find(|s| s.id == id)
-            .ok_or_else(|| format!("Unknown MCP server: {id}"))?
+        resolve_mcp_server_for_repo(None, &id)?
     };
     if !server.enabled {
         return Ok(Vec::new());
@@ -1814,6 +2147,33 @@ fn mcp_server_tools_blocking(
         McpTransport::Stdio => probe_stdio_tools(&server),
         McpTransport::Https => probe_https_tools(&server),
     }
+}
+
+#[tauri::command]
+pub async fn mcp_server_resources(id: String) -> Result<Value, String> {
+    crate::util::run_blocking(move || mcp_list_resources_for_repo(None, &id)).await
+}
+
+#[tauri::command]
+pub async fn mcp_server_resource_read(id: String, uri: String) -> Result<Value, String> {
+    crate::util::run_blocking(move || mcp_read_resource_for_repo(None, &id, &uri)).await
+}
+
+#[tauri::command]
+pub async fn mcp_server_prompts(id: String) -> Result<Value, String> {
+    crate::util::run_blocking(move || mcp_list_prompts_for_repo(None, &id)).await
+}
+
+#[tauri::command]
+pub async fn mcp_server_prompt_get(
+    id: String,
+    name: String,
+    arguments: Option<Value>,
+) -> Result<Value, String> {
+    crate::util::run_blocking(move || {
+        mcp_get_prompt_for_repo(None, &id, &name, arguments.unwrap_or_else(|| json!({})))
+    })
+    .await
 }
 
 #[tauri::command]
@@ -2780,8 +3140,8 @@ pub(crate) fn install_skill_from_source(
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         let tmp = std::env::temp_dir().join(format!("kova-skill-install-{}-{nanos}", std::process::id()));
-        let output = std::process::Command::new("git")
-            .args(["clone", "--depth", "1", &url, &tmp.to_string_lossy()])
+        let output = no_window(Command::new("git"))
+            .args(["clone", "--depth", "1", "--", &url, &tmp.to_string_lossy()])
             .output()
             .map_err(|e| format!("Failed to spawn git clone: {e}"))?;
         if !output.status.success() {
@@ -2933,6 +3293,59 @@ mod skill_loader_tests {
         let expanded = expand_custom_slash_command(&base, "/review-pr security and perf").unwrap();
         assert_eq!(expanded, "Review PR carefully with focus on: security and perf");
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn blocked_mcp_env_keys_filtered_case_insensitively() {
+        for bad in [
+            "LD_PRELOAD",
+            "ld_preload",
+            "DYLD_INSERT_LIBRARIES",
+            "Path",
+            "NODE_OPTIONS",
+            "bash_env",
+            "PYTHONSTARTUP",
+            "pythonpath",
+            "NODE_EXTRA_CA_CERTS",
+            "CURL_CA_BUNDLE",
+            "REQUESTS_CA_BUNDLE",
+            "SSL_CERT_DIR",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "PATHEXT",
+            "comspec",
+        ] {
+            assert!(is_blocked_mcp_env_key(bad), "expected {bad} to be blocked");
+        }
+        assert!(!is_blocked_mcp_env_key("API_MODE"));
+        assert!(!is_blocked_mcp_env_key("KOVA_MCP_SECRET"));
+    }
+
+    #[test]
+    fn parse_sse_json_rpc_handles_interleaved_list_changed_notification() {
+        let sse = concat!(
+            "event: message\n",
+            "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
+            "event: message\n",
+            "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"ping\",\"description\":\"ok\"}]}}\n\n",
+        );
+        let parsed = parse_sse_or_json_rpc("demo-sse", "text/event-stream", sse, 2).unwrap();
+        assert_eq!(parsed["id"], 2);
+        assert_eq!(parsed["result"]["tools"][0]["name"], "ping");
+    }
+
+    #[test]
+    fn warm_http_session_stores_and_evicts_session_id() {
+        let sid = "test-http-session-id-wave2";
+        let fp = http_session_fingerprint("https://mcp.example.com", None, &HashMap::new());
+        store_warm_http_session(sid, fp.clone(), Some("sess-abc-123".into()));
+        assert_eq!(
+            get_warm_http_session_id(sid, &fp),
+            Some((true, Some("sess-abc-123".into())))
+        );
+        assert_eq!(get_warm_http_session_id(sid, "other-fp"), None);
+        store_warm_http_session(sid, fp.clone(), Some("sess-def-456".into()));
+        close_warm_mcp_session(sid);
+        assert_eq!(get_warm_http_session_id(sid, &fp), None);
     }
 }
 
@@ -3277,5 +3690,58 @@ rl.on("line", (line) => {
         assert_eq!(ocr.headers.get("X-Team").map(String::as_str), Some("core"));
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn blocked_mcp_env_keys_filtered_case_insensitively() {
+        for bad in [
+            "LD_PRELOAD",
+            "ld_preload",
+            "DYLD_INSERT_LIBRARIES",
+            "Path",
+            "NODE_OPTIONS",
+            "bash_env",
+            "PYTHONSTARTUP",
+            "pythonpath",
+            "NODE_EXTRA_CA_CERTS",
+            "CURL_CA_BUNDLE",
+            "REQUESTS_CA_BUNDLE",
+            "SSL_CERT_DIR",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "PATHEXT",
+            "comspec",
+        ] {
+            assert!(is_blocked_mcp_env_key(bad), "expected {bad} to be blocked");
+        }
+        assert!(!is_blocked_mcp_env_key("API_MODE"));
+        assert!(!is_blocked_mcp_env_key("KOVA_MCP_SECRET"));
+    }
+
+    #[test]
+    fn parse_sse_json_rpc_handles_interleaved_list_changed_notification() {
+        let sse = concat!(
+            "event: message\n",
+            "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n",
+            "event: message\n",
+            "data: {\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"tools\":[{\"name\":\"ping\",\"description\":\"ok\"}]}}\n\n",
+        );
+        let parsed = parse_sse_or_json_rpc("demo-sse", "text/event-stream", sse, 2).unwrap();
+        assert_eq!(parsed["id"], 2);
+        assert_eq!(parsed["result"]["tools"][0]["name"], "ping");
+    }
+
+    #[test]
+    fn warm_http_session_stores_and_evicts_session_id() {
+        let sid = "test-http-session-id-wave2";
+        let fp = http_session_fingerprint("https://mcp.example.com", None, &HashMap::new());
+        store_warm_http_session(sid, fp.clone(), Some("sess-abc-123".into()));
+        assert_eq!(
+            get_warm_http_session_id(sid, &fp),
+            Some((true, Some("sess-abc-123".into())))
+        );
+        assert_eq!(get_warm_http_session_id(sid, "other-fp"), None);
+        store_warm_http_session(sid, fp.clone(), Some("sess-def-456".into()));
+        close_warm_mcp_session(sid);
+        assert_eq!(get_warm_http_session_id(sid, &fp), None);
     }
 }

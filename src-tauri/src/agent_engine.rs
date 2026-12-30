@@ -7895,7 +7895,11 @@ fn dispatch_turn_http_with_reasoning(
             })?;
             headers.push(("x-api-key".into(), key.to_string()));
             headers.push(("anthropic-version".into(), "2023-06-01".into()));
-            let max_tokens = if matches!(effort, Some("high" | "max")) {
+            let lower_anth = model.to_ascii_lowercase();
+            let max_tokens = if lower_anth.contains("claude-3-5") || lower_anth.contains("claude-3.5")
+            {
+                8_192
+            } else if matches!(effort, Some("high" | "max")) {
                 64_000
             } else {
                 32_000
@@ -7907,8 +7911,7 @@ fn dispatch_turn_http_with_reasoning(
                 "system": build_anthropic_cached_system(system_prompt),
                 "messages": apply_anthropic_message_cache(messages)
             });
-            let lower_anth = model.to_ascii_lowercase();
-            if provider_label == "anthropic-api"
+            if matches!(provider_label, "anthropic-api" | "anthropic" | "claude")
                 && (lower_anth.contains("claude-3-7")
                     || lower_anth.contains("claude-3.7")
                     || lower_anth.contains("claude-sonnet-4")
@@ -7990,9 +7993,22 @@ fn dispatch_turn_http_with_reasoning(
             } else if let Some(effort) = openai_effort(provider_label, model, effort) {
                 payload["reasoning_effort"] = json!(effort);
             }
+            let is_openai_host = tauri::Url::parse(&base)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .as_deref()
+                == Some("api.openai.com")
+                || provider_label == "openai-api";
+            if is_openai_host && !session_id.trim().is_empty() {
+                payload["prompt_cache_key"] = json!(format!("kova-{}", session_id.trim()));
+            }
             if tool_tier != ToolTier::None {
-                payload["tools"] =
+                let mut tools =
                     filter_tools_for_tier(tool_definitions_openai_with_mcp(dynamic_mcp), tool_tier);
+                if is_openrouter_claude {
+                    apply_anthropic_tool_cache(&mut tools);
+                }
+                payload["tools"] = tools;
             }
             if !is_loopback_http && !is_router {
                 payload["stream_options"] = json!({ "include_usage": true });

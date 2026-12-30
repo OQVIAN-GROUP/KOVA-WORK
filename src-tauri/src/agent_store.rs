@@ -104,12 +104,22 @@ impl AgentStoreState {
             .ok_or_else(|| "Unable to locate local data directory".to_string())?;
         let dir = base.join("kova-agent");
         fs::create_dir_all(&dir).map_err(|e| format!("Failed creating data dir: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
+        }
         Self::open(&dir.join("agent_engine.sqlite"))
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
         let conn = Connection::open(path)
             .map_err(|e| format!("Failed opening agent_engine.sqlite: {e}"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        }
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| format!("Failed initializing agent store schema: {e}"))?;
         Ok(Self(Arc::new(Mutex::new(conn))))
@@ -324,11 +334,26 @@ fn sanitize_fts_query(raw: &str) -> Option<String> {
 fn scrub_memory_text(text: &str, max_chars: usize) -> String {
     let trimmed = text.trim();
     let safe = if looks_like_raw_secret(trimmed) {
-        "[REDACTED — secret-like text removed before persisting]"
+        "[REDACTED — secret-like text removed before persisting]".to_string()
     } else {
-        trimmed
+        crate::secrets::scrub_credential_patterns(trimmed)
     };
     safe.chars().take(max_chars).collect()
+}
+
+fn sanitize_scope_tag(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        .take(MAX_SCOPE_TAG)
+        .collect();
+    if clean.is_empty() {
+        "general".to_string()
+    } else {
+        clean
+    }
 }
 
 pub fn create_session(
@@ -388,7 +413,10 @@ pub fn append_event(
     event_type: &str,
     payload_json: &str,
 ) -> Result<SessionEvent, String> {
-    let last: Option<(i64, String)> = conn
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed starting transaction: {e}"))?;
+    let last: Option<(i64, String)> = tx
         .query_row(
             "SELECT seq, entry_hash FROM agent_events WHERE session_id = ?1 ORDER BY seq DESC LIMIT 1",
             params![session_id],
@@ -406,17 +434,19 @@ pub fn append_event(
         compute_entry_hash(session_id, seq, parent_seq, event_type, payload_json, &prev_hash);
     let now = now_epoch_ms() as i64;
 
-    conn.execute(
+    tx.execute(
         "INSERT INTO agent_events (session_id, seq, parent_seq, event_type, payload_json, prev_hash, entry_hash, created_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![session_id, seq, parent_seq, event_type, payload_json, prev_hash, entry_hash, now],
     )
     .map_err(|e| format!("Failed appending event: {e}"))?;
-    conn.execute(
+    tx.execute(
         "UPDATE agent_sessions SET head_seq = ?1, updated_at_ms = ?2 WHERE id = ?3",
         params![seq, now, session_id],
     )
     .map_err(|e| format!("Failed updating session head: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("Failed committing event transaction: {e}"))?;
 
     Ok(SessionEvent {
         session_id: session_id.to_string(),
@@ -778,35 +808,28 @@ pub fn save_memory(
     if clean_title.is_empty() || clean_content.is_empty() {
         return Err("Memory title and content cannot be empty".into());
     }
-    let clean_tag: String = scope_tag
-        .unwrap_or("general")
-        .trim()
-        .to_ascii_lowercase()
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
-        .take(MAX_SCOPE_TAG)
-        .collect();
-    let tag = if clean_tag.is_empty() {
-        "general".to_string()
-    } else {
-        clean_tag
-    };
+    let tag = sanitize_scope_tag(scope_tag.unwrap_or("general"));
     let sal = salience.unwrap_or(1.0).clamp(0.1, 10.0);
     let id = next_id("mem");
     let now = now_epoch_ms() as i64;
 
-    conn.execute(
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed starting transaction: {e}"))?;
+    tx.execute(
         "INSERT INTO agent_memories (id, workspace_id, scope_tag, title, content, salience, access_count, created_at_ms, updated_at_ms)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0, ?7, ?7)",
         params![id, ws, tag, clean_title, clean_content, sal, now],
     )
     .map_err(|e| format!("Failed saving memory: {e}"))?;
-    conn.execute(
+    tx.execute(
         "INSERT INTO agent_memories_fts (id, workspace_id, scope_tag, title, content)
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![id, ws, tag, clean_title, clean_content],
     )
     .map_err(|e| format!("Failed indexing memory in FTS5: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("Failed committing memory transaction: {e}"))?;
 
     Ok(MemoryEntry {
         id,
@@ -968,7 +991,7 @@ pub fn update_memory(
         None => existing.content,
     };
     let new_tag = match scope_tag {
-        Some(s) if !s.trim().is_empty() => s.trim().chars().take(64).collect(),
+        Some(s) if !s.trim().is_empty() => sanitize_scope_tag(s),
         _ => existing.scope_tag,
     };
     let new_salience = salience
@@ -977,7 +1000,10 @@ pub fn update_memory(
         .unwrap_or(existing.salience);
     let now = now_epoch_ms() as i64;
 
-    conn.execute(
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed starting transaction: {e}"))?;
+    tx.execute(
         "UPDATE agent_memories
          SET title = ?1, content = ?2, scope_tag = ?3, salience = ?4, updated_at_ms = ?5
          WHERE id = ?6 AND workspace_id = ?7",
@@ -985,15 +1011,19 @@ pub fn update_memory(
     )
     .map_err(|e| format!("Failed updating memory: {e}"))?;
 
-    let _ = conn.execute(
+    tx.execute(
         "DELETE FROM agent_memories_fts WHERE id = ?1 AND workspace_id = ?2",
         params![id, ws],
-    );
-    let _ = conn.execute(
+    )
+    .map_err(|e| format!("Failed removing old FTS5 entry: {e}"))?;
+    tx.execute(
         "INSERT INTO agent_memories_fts (id, workspace_id, scope_tag, title, content)
          VALUES (?1, ?2, ?3, ?4, ?5)",
         params![id, ws, new_tag, new_title, new_content],
-    );
+    )
+    .map_err(|e| format!("Failed re-indexing memory in FTS5: {e}"))?;
+    tx.commit()
+        .map_err(|e| format!("Failed committing memory update transaction: {e}"))?;
 
     Ok(MemoryEntry {
         id: existing.id,
@@ -1488,5 +1518,28 @@ mod tests {
         assert!(hits.iter().all(|h| h.snippet.len() <= 280));
         assert!(hits.iter().all(|h| h.snippet.contains("JWT")));
         assert!(!hits.iter().any(|h| h.session_id == s3.id));
+    }
+
+    #[test]
+    fn update_memory_sanitizes_scope_tag_like_save_memory() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let conn = store.0.lock().unwrap();
+        let mem = save_memory(&conn, "company", "Tag test", "content", Some("Initial"), None).unwrap();
+        assert_eq!(mem.scope_tag, "initial");
+
+        let updated = update_memory(
+            &conn,
+            "company",
+            &mem.id,
+            None,
+            None,
+            Some("  Auth / Sec! v2.1  "),
+            None,
+        )
+        .unwrap();
+        assert_eq!(updated.scope_tag, "authsecv2.1");
+
+        let fallback = update_memory(&conn, "company", &mem.id, None, None, Some("!!!"), None).unwrap();
+        assert_eq!(fallback.scope_tag, "general");
     }
 }

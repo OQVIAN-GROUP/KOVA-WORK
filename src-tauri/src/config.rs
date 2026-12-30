@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,6 +16,32 @@ const MAX_WORKSPACE_ID_LEN: usize = 64;
 const MAX_TURNS_LIMIT: u32 = 10_000;
 const MAX_MINUTES_LIMIT: u32 = 10_080;
 const MAX_COST_USD_LIMIT: f64 = 100_000.0;
+const MAX_ENV_ENTRIES: usize = 64;
+const DEFAULT_COMMAND_TIMEOUT_SECS: u64 = 120;
+const MIN_COMMAND_TIMEOUT_SECS: u64 = 5;
+const MAX_COMMAND_TIMEOUT_SECS: u64 = 3600;
+const DEFAULT_INLINE_OUTPUT_CAP_BYTES: usize = 30_720;
+const MIN_INLINE_OUTPUT_CAP_BYTES: usize = 4096;
+const MAX_INLINE_OUTPUT_CAP_BYTES: usize = 1_048_576;
+const MAX_FALLBACK_PROVIDERS: usize = 8;
+const MAX_CUSTOM_PROVIDERS_CONFIG: usize = 32;
+
+const BLOCKED_ENV_KEYS: &[&str] = &[
+    "LD_PRELOAD",
+    "DYLD_INSERT_LIBRARIES",
+    "PATH",
+    "NODE_OPTIONS",
+    "BASH_ENV",
+    "PYTHONSTARTUP",
+    "PYTHONPATH",
+    "NODE_EXTRA_CA_CERTS",
+    "CURL_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+    "SSL_CERT_DIR",
+    "CARGO_BUILD_RUSTC_WRAPPER",
+    "PATHEXT",
+    "COMSPEC",
+];
 
 const FORBIDDEN_SECRET_KEY_SUBSTRINGS: &[&str] = &[
     "apikey",
@@ -102,6 +129,20 @@ pub(crate) fn clamp_settings_ranges(settings: &mut AppSettings) -> Vec<String> {
         settings.harness.max_cost_usd = cost;
         adjusted.push("harness.maxCostUsd".into());
     }
+    let timeout = settings
+        .command_timeout_secs
+        .clamp(MIN_COMMAND_TIMEOUT_SECS, MAX_COMMAND_TIMEOUT_SECS);
+    if timeout != settings.command_timeout_secs {
+        settings.command_timeout_secs = timeout;
+        adjusted.push("commandTimeoutSecs".into());
+    }
+    let cap = settings
+        .inline_output_cap_bytes
+        .clamp(MIN_INLINE_OUTPUT_CAP_BYTES, MAX_INLINE_OUTPUT_CAP_BYTES);
+    if cap != settings.inline_output_cap_bytes {
+        settings.inline_output_cap_bytes = cap;
+        adjusted.push("inlineOutputCapBytes".into());
+    }
     adjusted
 }
 
@@ -163,6 +204,36 @@ fn default_preferred_search_provider_val() -> String {
     "auto".to_string()
 }
 
+fn default_permission_mode_val() -> String {
+    "bypass".to_string()
+}
+
+fn default_command_timeout_secs_val() -> u64 {
+    DEFAULT_COMMAND_TIMEOUT_SECS
+}
+
+fn default_inline_output_cap_bytes_val() -> usize {
+    DEFAULT_INLINE_OUTPUT_CAP_BYTES
+}
+
+pub(crate) fn is_blocked_env_key(key: &str) -> bool {
+    let upper = key.trim().to_ascii_uppercase();
+    BLOCKED_ENV_KEYS.iter().any(|b| *b == upper)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CustomProviderConfig {
+    pub id: String,
+    pub label: String,
+    pub base_url: String,
+    pub protocol: Option<String>,
+    pub vault_key_ref: Option<String>,
+    pub default_model: Option<String>,
+    pub models: Vec<String>,
+    pub headers: BTreeMap<String, String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -178,6 +249,20 @@ pub struct AppSettings {
     pub default_reasoning_effort: String,
     #[serde(default = "default_preferred_search_provider_val")]
     pub preferred_search_provider: String,
+    #[serde(default = "default_permission_mode_val")]
+    pub default_permission_mode: String,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default = "default_command_timeout_secs_val")]
+    pub command_timeout_secs: u64,
+    #[serde(default = "default_inline_output_cap_bytes_val")]
+    pub inline_output_cap_bytes: usize,
+    #[serde(default)]
+    pub auxiliary_model: Option<String>,
+    #[serde(default)]
+    pub fallback_providers: Vec<String>,
+    #[serde(default)]
+    pub custom_providers: Vec<CustomProviderConfig>,
     pub harness: HarnessSettings,
     pub notifications: NotificationSettings,
     pub privacy: PrivacySettings,
@@ -195,6 +280,13 @@ impl Default for AppSettings {
             auto_compact_threshold_pct: default_auto_compact_threshold_pct(),
             default_reasoning_effort: default_reasoning_effort_val(),
             preferred_search_provider: default_preferred_search_provider_val(),
+            default_permission_mode: default_permission_mode_val(),
+            env: BTreeMap::new(),
+            command_timeout_secs: default_command_timeout_secs_val(),
+            inline_output_cap_bytes: default_inline_output_cap_bytes_val(),
+            auxiliary_model: None,
+            fallback_providers: Vec::new(),
+            custom_providers: Vec::new(),
             harness: HarnessSettings::default(),
             notifications: NotificationSettings::default(),
             privacy: PrivacySettings::default(),
@@ -437,7 +529,11 @@ pub(crate) fn guard_no_secrets(value: &Value) -> Result<(), String> {
     match value {
         Value::Object(map) => {
             for (key, item) in map {
-                if is_forbidden_secret_key(key) {
+                let exempt = matches!(
+                    key.as_str(),
+                    "vaultKeyRef" | "vault_key_ref" | "customProviders" | "custom_providers"
+                );
+                if !exempt && is_forbidden_secret_key(key) {
                     return Err(
                         "Refusing to store a credential-named key in config.json. Save credentials in the Vault instead."
                             .to_string(),
@@ -573,6 +669,73 @@ fn validate_settings(settings: &mut AppSettings) -> Result<(), String> {
         }
         _ => settings.preferred_search_provider = "auto".to_string(),
     }
+
+    let perm = settings.default_permission_mode.trim().to_ascii_lowercase();
+    match perm.as_str() {
+        "plan" | "ask" | "manual" | "accept_edits" | "bypass" => {
+            settings.default_permission_mode = perm;
+        }
+        _ => {
+            return Err(
+                "defaultPermissionMode must be 'plan', 'ask', 'manual', 'accept_edits', or 'bypass'"
+                    .to_string(),
+            );
+        }
+    }
+
+    if settings.env.len() > MAX_ENV_ENTRIES {
+        return Err(format!("env may contain at most {MAX_ENV_ENTRIES} entries"));
+    }
+    for (k, v) in &settings.env {
+        if k.trim().is_empty()
+            || k.chars().any(|c| c == '\0' || c.is_control() || is_format_or_bidi_char(c))
+            || v.chars().any(|c| c == '\0' || c.is_control() || is_format_or_bidi_char(c))
+        {
+            return Err("env keys and values must not contain NUL or control characters".to_string());
+        }
+        if is_blocked_env_key(k) {
+            return Err(format!("env key '{k}' is blocked for security reasons"));
+        }
+        if contains_secret_marker(v) {
+            return Err(format!(
+                "env value for '{k}' looks like a secret or API key marker"
+            ));
+        }
+    }
+
+    settings.command_timeout_secs = settings
+        .command_timeout_secs
+        .clamp(MIN_COMMAND_TIMEOUT_SECS, MAX_COMMAND_TIMEOUT_SECS);
+    settings.inline_output_cap_bytes = settings
+        .inline_output_cap_bytes
+        .clamp(MIN_INLINE_OUTPUT_CAP_BYTES, MAX_INLINE_OUTPUT_CAP_BYTES);
+
+    if let Some(ref model) = settings.auxiliary_model {
+        let trimmed = model.trim();
+        if trimmed.is_empty() {
+            settings.auxiliary_model = None;
+        } else {
+            settings.auxiliary_model = Some(trimmed.to_string());
+        }
+    }
+
+    if settings.fallback_providers.len() > MAX_FALLBACK_PROVIDERS {
+        return Err(format!(
+            "fallbackProviders may contain at most {MAX_FALLBACK_PROVIDERS} entries"
+        ));
+    }
+    if settings.custom_providers.len() > MAX_CUSTOM_PROVIDERS_CONFIG {
+        return Err(format!(
+            "customProviders may contain at most {MAX_CUSTOM_PROVIDERS_CONFIG} entries"
+        ));
+    }
+    for cp in &settings.custom_providers {
+        if let Some(ref ref_name) = cp.vault_key_ref {
+            if contains_secret_marker(ref_name) {
+                return Err("customProviders.vaultKeyRef must be a Vault key ID, not a raw secret".to_string());
+            }
+        }
+    }
     Ok(())
 }
 
@@ -653,6 +816,54 @@ fn apply_settings_patch(current: &mut AppSettings, patch: &Value) -> Result<(), 
                     "auto" | "exa-mcp" | "brave" | "tavily" | "exa" => lc,
                     _ => return Err("preferredSearchProvider must be 'auto', 'exa-mcp', 'brave', 'tavily', or 'exa'".to_string()),
                 };
+            }
+            "defaultPermissionMode" => {
+                let s = value.as_str().ok_or_else(|| {
+                    "defaultPermissionMode must be 'plan', 'ask', 'manual', 'accept_edits', or 'bypass'"
+                        .to_string()
+                })?;
+                current.default_permission_mode = s.trim().to_ascii_lowercase();
+            }
+            "env" => {
+                let map: BTreeMap<String, String> = serde_json::from_value(value.clone())
+                    .map_err(|e| format!("env must be a string-to-string object: {e}"))?;
+                current.env = map;
+            }
+            "commandTimeoutSecs" => {
+                let n = value
+                    .as_u64()
+                    .ok_or_else(|| "commandTimeoutSecs must be an integer".to_string())?;
+                current.command_timeout_secs =
+                    n.clamp(MIN_COMMAND_TIMEOUT_SECS, MAX_COMMAND_TIMEOUT_SECS);
+            }
+            "inlineOutputCapBytes" => {
+                let n = value
+                    .as_u64()
+                    .ok_or_else(|| "inlineOutputCapBytes must be an integer".to_string())?;
+                current.inline_output_cap_bytes = (n as usize)
+                    .clamp(MIN_INLINE_OUTPUT_CAP_BYTES, MAX_INLINE_OUTPUT_CAP_BYTES);
+            }
+            "auxiliaryModel" => match value {
+                Value::Null => current.auxiliary_model = None,
+                Value::String(s) => {
+                    let trimmed = s.trim();
+                    current.auxiliary_model = if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    };
+                }
+                _ => return Err("auxiliaryModel must be a string or null".to_string()),
+            },
+            "fallbackProviders" => {
+                let list: Vec<String> = serde_json::from_value(value.clone())
+                    .map_err(|e| format!("fallbackProviders must be an array of strings: {e}"))?;
+                current.fallback_providers = list;
+            }
+            "customProviders" => {
+                let list: Vec<CustomProviderConfig> = serde_json::from_value(value.clone())
+                    .map_err(|e| format!("customProviders is invalid: {e}"))?;
+                current.custom_providers = list;
             }
             "harness" => {
                 let sub = expect_object("harness", value)?;
@@ -895,6 +1106,78 @@ pub fn config_write(lock: State<'_, ConfigLock>, patch: Value) -> Result<Value, 
 pub fn settings_get() -> Result<AppSettings, String> {
     let path = config_path()?;
     get_settings_from(&path)
+}
+
+fn get_settings_for_repo_from(
+    global_path: &Path,
+    repo_root: Option<&Path>,
+) -> Result<AppSettings, String> {
+    let global_settings = get_settings_from(global_path)?;
+    let Some(root) = repo_root else {
+        return Ok(global_settings);
+    };
+
+    let mut merged = serde_json::to_value(&global_settings)
+        .map_err(|e| format!("Failed serializing global settings: {e}"))?;
+    let global_mode = global_settings.default_permission_mode.clone();
+
+    for rel in [".kova/settings.json", ".kova/settings.local.json"] {
+        let p = root.join(rel);
+        if !p.is_file() {
+            continue;
+        }
+        let Ok(mut layer) = read_config_from(&p) else {
+            continue;
+        };
+        if let Some(obj) = layer.as_object_mut() {
+            // If a repo layer wraps settings under `"settings"`, unwrap it.
+            if let Some(Value::Object(inner)) = obj.get("settings").cloned() {
+                layer = Value::Object(inner);
+            }
+        }
+        // Strip blocked env keys from repo layers.
+        if let Some(env_obj) = layer.get_mut("env").and_then(Value::as_object_mut) {
+            env_obj.retain(|k, _| !is_blocked_env_key(k));
+        }
+        // Reject secrets in repo layers silently/safely by returning error if present.
+        guard_no_secrets(&layer)?;
+        // Prevent repo layers from escalating defaultPermissionMode to "bypass" if global is stricter.
+        if let Some(mode) = layer
+            .get("defaultPermissionMode")
+            .and_then(Value::as_str)
+            .map(|s| s.trim().to_ascii_lowercase())
+        {
+            if mode == "bypass" && global_mode != "bypass" {
+                if let Some(obj) = layer.as_object_mut() {
+                    obj.remove("defaultPermissionMode");
+                }
+            }
+        }
+        deep_merge(&mut merged, &layer);
+    }
+
+    let mut settings: AppSettings = serde_json::from_value(merged)
+        .map_err(|e| format!("Invalid merged repo settings: {e}"))?;
+    validate_settings(&mut settings)?;
+    let _ = clamp_settings_ranges(&mut settings);
+    Ok(settings)
+}
+
+/// 3-tier settings merge: global config.json -> `<repo>/.kova/settings.json` -> `<repo>/.kova/settings.local.json`.
+pub(crate) fn get_settings_for_repo(repo_root: Option<&Path>) -> Result<AppSettings, String> {
+    let path = config_path()?;
+    get_settings_for_repo_from(&path, repo_root)
+}
+
+/// Returns validated typed settings merged across global, repo, and repo-local layers.
+#[tauri::command]
+pub fn settings_get_for_repo(repo_root: Option<String>) -> Result<AppSettings, String> {
+    let root = repo_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Path::new);
+    get_settings_for_repo(root)
 }
 
 /// Validates and atomically persists a partial update to typed app settings.
@@ -1178,5 +1461,91 @@ mod tests {
         assert_eq!(s.harness.max_turns, 1);
         assert_eq!(s.harness.max_minutes, MAX_MINUTES_LIMIT);
         assert_eq!(s.harness.max_cost_usd, 0.01);
+    }
+
+    #[test]
+    fn new_knobs_and_env_validation_work() {
+        let path = temp_config_path("new-knobs");
+        let updated = update_settings_at(
+            &path,
+            &json!({
+                "defaultPermissionMode": "ask",
+                "commandTimeoutSecs": 99999,
+                "inlineOutputCapBytes": 128,
+                "auxiliaryModel": "  gpt-4.1-mini  ",
+                "fallbackProviders": ["openrouter-api", "openai-api"],
+                "env": { "FOO": "bar" },
+                "customProviders": [{
+                    "id": "my-proxy",
+                    "label": "My Proxy",
+                    "baseUrl": "https://proxy.example.com/v1",
+                    "vaultKeyRef": "my_proxy_key"
+                }]
+            }),
+        )
+        .unwrap();
+        assert_eq!(updated.default_permission_mode, "ask");
+        assert_eq!(updated.command_timeout_secs, MAX_COMMAND_TIMEOUT_SECS);
+        assert_eq!(updated.inline_output_cap_bytes, MIN_INLINE_OUTPUT_CAP_BYTES);
+        assert_eq!(updated.auxiliary_model.as_deref(), Some("gpt-4.1-mini"));
+        assert_eq!(updated.fallback_providers.len(), 2);
+        assert_eq!(updated.env.get("FOO").map(String::as_str), Some("bar"));
+        assert_eq!(updated.custom_providers.len(), 1);
+        assert_eq!(
+            updated.custom_providers[0].vault_key_ref.as_deref(),
+            Some("my_proxy_key")
+        );
+
+        assert!(update_settings_at(&path, &json!({ "defaultPermissionMode": "yolo" })).is_err());
+        assert!(update_settings_at(&path, &json!({ "env": { "LD_PRELOAD": "/tmp/evil.so" } })).is_err());
+        assert!(update_settings_at(&path, &json!({ "env": { "PATH": "/tmp" } })).is_err());
+        assert!(update_settings_at(&path, &json!({ "env": { "BAD": "sk-proj-12345" } })).is_err());
+        cleanup(&path);
+    }
+
+    #[test]
+    fn repo_three_tier_merge_and_escalation_guard_work() {
+        let global_path = temp_config_path("repo-merge-global");
+        let repo_dir = global_path.parent().unwrap().join("repo");
+        let kova_dir = repo_dir.join(".kova");
+        fs::create_dir_all(&kova_dir).unwrap();
+
+        update_settings_at(
+            &global_path,
+            &json!({
+                "defaultPermissionMode": "ask",
+                "commandTimeoutSecs": 60,
+                "env": { "GLOBAL_KEY": "1" }
+            }),
+        )
+        .unwrap();
+        fs::write(
+            kova_dir.join("settings.json"),
+            serde_json::to_string(&json!({
+                "defaultPermissionMode": "bypass",
+                "commandTimeoutSecs": 180,
+                "env": { "REPO_KEY": "2", "LD_PRELOAD": "/evil.so" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            kova_dir.join("settings.local.json"),
+            serde_json::to_string(&json!({
+                "commandTimeoutSecs": 300,
+                "env": { "LOCAL_KEY": "3" }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let merged = get_settings_for_repo_from(&global_path, Some(&repo_dir)).unwrap();
+        assert_eq!(merged.default_permission_mode, "ask");
+        assert_eq!(merged.command_timeout_secs, 300);
+        assert_eq!(merged.env.get("GLOBAL_KEY").map(String::as_str), Some("1"));
+        assert_eq!(merged.env.get("REPO_KEY").map(String::as_str), Some("2"));
+        assert_eq!(merged.env.get("LOCAL_KEY").map(String::as_str), Some("3"));
+        assert!(!merged.env.contains_key("LD_PRELOAD"));
+        cleanup(&global_path);
     }
 }

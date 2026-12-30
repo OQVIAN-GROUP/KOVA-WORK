@@ -9,6 +9,9 @@ use tauri::{AppHandle, Emitter, State};
 
 static NEXT_GEN: AtomicU64 = AtomicU64::new(1);
 
+const MAX_CONCURRENT_PTYS: usize = 16;
+const MAX_PTY_WRITE_BYTES: usize = 256 * 1024;
+
 /// Environment variable names/prefixes blocked from renderer-supplied env maps.
 const BLOCKED_ENV_PREFIXES: &[&str] = &["LD_", "DYLD_", "PYTHON", "PERL5", "GIT_"];
 const BLOCKED_ENV_NAMES: &[&str] = &[
@@ -18,19 +21,28 @@ const BLOCKED_ENV_NAMES: &[&str] = &[
     "IFS",
     "PROMPT_COMMAND",
     "NODE_OPTIONS",
+    "NODE_EXTRA_CA_CERTS",
+    "CURL_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
     "RUBYOPT",
     "JAVA_TOOL_OPTIONS",
     "_JAVA_OPTIONS",
     "RUSTC_WRAPPER",
+    "CARGO_BUILD_RUSTC_WRAPPER",
     "SHELL",
     "ZDOTDIR",
     "HOME",
+    "XDG_CONFIG_HOME",
+    "PATHEXT",
+    "COMSPEC",
     "ELECTRON_RUN_AS_NODE",
     "GLIBC_TUNABLES",
     "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "ALL_PROXY",
+    "NO_PROXY",
 ];
 
 fn env_key_allowed(key: &str, value: &str) -> bool {
@@ -131,6 +143,15 @@ pub fn pty_spawn(
 ) -> Result<serde_json::Value, String> {
     if !valid_pty_id(&opts.id) || opts.command.trim().is_empty() {
         return Err("invalid pty id or empty command".to_string());
+    }
+
+    {
+        let map = manager.sessions.lock().map_err(|_| "pty lock poisoned")?;
+        if !map.contains_key(&opts.id) && map.len() >= MAX_CONCURRENT_PTYS {
+            return Err(format!(
+                "maximum concurrent PTY limit ({MAX_CONCURRENT_PTYS}) reached"
+            ));
+        }
     }
 
     let resolved_cwd = if let Some(ref cwd) = opts.cwd {
@@ -293,8 +314,18 @@ pub fn pty_spawn(
     Ok(serde_json::json!({ "ok": true, "id": id }))
 }
 
+fn check_pty_write_size(len: usize) -> Result<(), String> {
+    if len > MAX_PTY_WRITE_BYTES {
+        return Err(format!(
+            "pty write exceeds maximum size ({MAX_PTY_WRITE_BYTES} bytes)"
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn pty_write(manager: State<'_, PtyManager>, id: String, data: String) -> Result<(), String> {
+    check_pty_write_size(data.len())?;
     // Clone per-session writer Arc and release global map lock before blocking write.
     let writer = {
         let map = manager.sessions.lock().map_err(|_| "pty lock poisoned")?;
@@ -352,4 +383,32 @@ pub fn pty_kill(manager: State<'_, PtyManager>, id: String) -> Result<bool, Stri
 pub fn pty_list(manager: State<'_, PtyManager>) -> Result<Vec<String>, String> {
     let map = manager.sessions.lock().map_err(|_| "pty lock poisoned")?;
     Ok(map.keys().cloned().collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pty_write_rejects_oversize_payload() {
+        assert!(check_pty_write_size(MAX_PTY_WRITE_BYTES).is_ok());
+        assert!(check_pty_write_size(MAX_PTY_WRITE_BYTES + 1).is_err());
+    }
+
+    #[test]
+    fn blocked_env_names_include_wave3_entries() {
+        for name in [
+            "NODE_EXTRA_CA_CERTS",
+            "CURL_CA_BUNDLE",
+            "REQUESTS_CA_BUNDLE",
+            "SSL_CERT_DIR",
+            "CARGO_BUILD_RUSTC_WRAPPER",
+            "NO_PROXY",
+            "XDG_CONFIG_HOME",
+            "PATHEXT",
+            "COMSPEC",
+        ] {
+            assert!(!env_key_allowed(name, "1"), "{name} must be blocked");
+        }
+    }
 }

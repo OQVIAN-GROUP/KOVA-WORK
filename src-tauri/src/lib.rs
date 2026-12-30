@@ -135,6 +135,7 @@ pub fn run() {
             config::config_read,
             config::config_write,
             config::settings_get,
+            config::settings_get_for_repo,
             config::settings_update,
             config::settings_reset,
             config::settings_meta,
@@ -321,6 +322,10 @@ pub fn run() {
             extensions::mcp_server_set_enabled,
             extensions::mcp_server_remove,
             extensions::mcp_server_tools,
+            extensions::mcp_server_resources,
+            extensions::mcp_server_resource_read,
+            extensions::mcp_server_prompts,
+            extensions::mcp_server_prompt_get,
             extensions::mcp_registry_search,
             extensions::plugin_bundle_list,
             extensions::plugin_bundle_inspect,
@@ -405,6 +410,7 @@ pub fn run() {
                 if let Some(eng_mgr) = app_handle.try_state::<agent_engine::AgentEngineState>() {
                     eng_mgr.cancel_all();
                 }
+                let _ = extensions::evict_all_warm_mcp_sessions();
                 if let Some(dm) = app_handle.try_state::<daemon::DaemonState>() {
                     dm.stop();
                 }

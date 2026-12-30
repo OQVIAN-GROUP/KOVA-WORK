@@ -15,6 +15,10 @@ use tauri::State;
 const MAX_SCHEDULES_BYTES: u64 = 512 * 1024;
 const MAX_SCHEDULES: usize = 64;
 
+/// Process-wide lock guarding all read-modify-write access to `schedules.json`,
+/// including background `dispatch_due_missions` and `scheduler_run_now`.
+static SCHEDULER_FILE_LOCK: Mutex<()> = Mutex::new(());
+
 #[derive(Default)]
 pub struct SchedulerLock(pub Mutex<()>);
 
@@ -306,6 +310,9 @@ pub fn scheduler_parse(expression: String) -> Result<ParsedSchedule, String> {
 #[tauri::command]
 pub fn scheduler_list(lock: State<'_, SchedulerLock>) -> Result<Vec<ScheduledMission>, String> {
     let _g = lock.0.lock().map_err(|_| "scheduler lock poisoned")?;
+    let _fg = SCHEDULER_FILE_LOCK
+        .lock()
+        .map_err(|_| "scheduler file lock poisoned")?;
     read_schedules()
 }
 
@@ -345,6 +352,9 @@ pub fn scheduler_upsert(
     };
 
     let _g = lock.0.lock().map_err(|_| "scheduler lock poisoned")?;
+    let _fg = SCHEDULER_FILE_LOCK
+        .lock()
+        .map_err(|_| "scheduler file lock poisoned")?;
     let mut list = read_schedules()?;
     let existing_paused = list
         .iter()
@@ -371,7 +381,13 @@ pub fn scheduler_toggle(
     id: String,
     paused: bool,
 ) -> Result<ScheduledMission, String> {
+    if !valid_id(&id) {
+        return Err("invalid schedule id".to_string());
+    }
     let _g = lock.0.lock().map_err(|_| "scheduler lock poisoned")?;
+    let _fg = SCHEDULER_FILE_LOCK
+        .lock()
+        .map_err(|_| "scheduler file lock poisoned")?;
     let mut list = read_schedules()?;
     let mission = list
         .iter_mut()
@@ -411,6 +427,9 @@ pub fn scheduler_delete(
         return Err("invalid schedule id".to_string());
     }
     let _g = lock.0.lock().map_err(|_| "scheduler lock poisoned")?;
+    let _fg = SCHEDULER_FILE_LOCK
+        .lock()
+        .map_err(|_| "scheduler file lock poisoned")?;
     let mut list = read_schedules()?;
     remove_schedule(&mut list, &id)?;
     write_schedules(&list)?;
@@ -428,6 +447,9 @@ pub fn scheduler_due_missions(
     let now = now_ms.unwrap_or_else(now_epoch_ms);
     let should_advance = advance.unwrap_or(false);
     let _g = lock.0.lock().map_err(|_| "scheduler lock poisoned")?;
+    let _fg = SCHEDULER_FILE_LOCK
+        .lock()
+        .map_err(|_| "scheduler file lock poisoned")?;
     let mut list = read_schedules()?;
     let due = collect_due_missions(&mut list, now, should_advance);
     if should_advance && !due.is_empty() {
@@ -442,6 +464,9 @@ pub fn scheduler_due_missions(
 pub fn dispatch_due_missions(app: &tauri::AppHandle) {
     use tauri::{Emitter, Manager};
     let now = now_epoch_ms();
+    let Ok(_fg) = SCHEDULER_FILE_LOCK.lock() else {
+        return;
+    };
     let mut list = match read_schedules() {
         Ok(items) => items,
         Err(_) => return,
@@ -513,6 +538,9 @@ pub fn scheduler_run_now(app: tauri::AppHandle, id: String) -> Result<Value, Str
         return Err("invalid schedule id".to_string());
     }
     let now = now_epoch_ms();
+    let _fg = SCHEDULER_FILE_LOCK
+        .lock()
+        .map_err(|_| "scheduler file lock poisoned")?;
     let mut list = read_schedules()?;
     let mission = list
         .iter()
@@ -739,6 +767,15 @@ mod tests {
         assert!(!valid_id("has space"));
         assert!(!valid_id("slash/id"));
         assert!(!valid_id(&"x".repeat(65)));
+    }
+
+    #[test]
+    fn valid_id_rejects_invalid_toggle_ids() {
+        assert!(!valid_id(""));
+        assert!(!valid_id("../escape"));
+        assert!(!valid_id("bad id"));
+        assert!(!valid_id(&"a".repeat(65)));
+        assert!(valid_id("daily_sync-1"));
     }
 
     #[test]
