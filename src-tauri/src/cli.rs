@@ -385,6 +385,7 @@ fn execute_run(opts: CliOptions) -> i32 {
         None,
         None,
         None,
+        None,
     ) {
         Ok(h) => h,
         Err(e) => return emit_runtime_error(&e, opts.json),

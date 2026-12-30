@@ -42,6 +42,8 @@ pub struct ProjectAgentConfig {
     pub model: Option<String>,
     pub temperature: Option<f64>,
     pub allowed_tools: Vec<String>,
+    pub disallowed_tools: Vec<String>,
+    pub permission_mode: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +132,12 @@ impl ProjectConfig {
             }
             if !incoming.allowed_tools.is_empty() {
                 slot.allowed_tools = incoming.allowed_tools.clone();
+            }
+            if !incoming.disallowed_tools.is_empty() {
+                slot.disallowed_tools = incoming.disallowed_tools.clone();
+            }
+            if incoming.permission_mode.is_some() {
+                slot.permission_mode = incoming.permission_mode.clone();
             }
         }
         for (src, dst) in [
@@ -466,7 +474,20 @@ fn parse_agent_entry(name: &str, entry: &Value) -> Option<ProjectAgentConfig> {
         .filter(|t| t.is_finite())
         .map(|t| t.clamp(0.0, 2.0));
     let allowed_tools = list_field(obj, &["allowedTools", "allowed_tools", "tools"]);
-    if prompt.is_empty() && model.is_none() && allowed_tools.is_empty() && temperature.is_none() {
+    let disallowed_tools = list_field(
+        obj,
+        &["disallowedTools", "disallowed_tools", "denyTools", "deniedTools"],
+    );
+    let permission_mode = string_field(obj, &["permissionMode", "permission_mode", "permission"])
+        .map(|s| s.trim().to_ascii_lowercase().replace('-', "_"))
+        .filter(|s| !s.is_empty());
+    if prompt.is_empty()
+        && model.is_none()
+        && allowed_tools.is_empty()
+        && disallowed_tools.is_empty()
+        && permission_mode.is_none()
+        && temperature.is_none()
+    {
         return None;
     }
     Some(ProjectAgentConfig {
@@ -475,6 +496,8 @@ fn parse_agent_entry(name: &str, entry: &Value) -> Option<ProjectAgentConfig> {
         model,
         temperature,
         allowed_tools,
+        disallowed_tools,
+        permission_mode,
     })
 }
 

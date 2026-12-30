@@ -549,6 +549,7 @@ impl EngineJobRunner {
             None,
             None,
             None,
+            None,
         )?;
         let run_id = handle.run_id.clone();
         let session_id = handle.session_id.clone();
