@@ -9402,6 +9402,7 @@ struct LoopOptions<'a> {
     pricing: Option<(&'a str, &'a str)>,
     effort_override: Option<&'a AtomicU8>,
     on_retry_notice: Option<RetryNoticeCallback>,
+    initial_images: Option<&'a [ImageAttachment]>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9686,6 +9687,7 @@ where
         pricing: None,
         effort_override: None,
         on_retry_notice: None,
+        initial_images: None,
     };
     run_agent_loop_with_options(
         protocol,
@@ -9732,10 +9734,18 @@ where
     let limit = max_turns.clamp(1, HARD_MAX_TURNS);
     let started_at = Instant::now();
     let mut messages: Vec<Value> = initial_history.to_vec();
-    messages.push(match protocol {
-        ApiProtocol::Gemini => json!({ "role": "user", "parts": [{ "text": prompt.trim() }] }),
-        _ => json!({ "role": "user", "content": prompt.trim() }),
-    });
+    if let Some(imgs) = opts.initial_images.filter(|v| !v.is_empty()) {
+        let mm = build_multimodal_user_content(protocol, prompt.trim(), imgs);
+        messages.push(match protocol {
+            ApiProtocol::Gemini => json!({ "role": "user", "parts": mm["parts"] }),
+            _ => json!({ "role": "user", "content": mm }),
+        });
+    } else {
+        messages.push(match protocol {
+            ApiProtocol::Gemini => json!({ "role": "user", "parts": [{ "text": prompt.trim() }] }),
+            _ => json!({ "role": "user", "content": prompt.trim() }),
+        });
+    }
     let mut outcomes: Vec<ToolOutcome> = Vec::new();
     let mut final_text = String::new();
     let mut total_in = 0u64;
@@ -11549,6 +11559,7 @@ pub(crate) fn start_engine_run_inner(
                 pricing: Some((attempt_provider_label, attempt_model)),
                 effort_override: Some(&effort_override_t),
                 on_retry_notice: Some(retry_notice_cb),
+                initial_images: images.as_deref(),
             };
             run_agent_loop_with_options(
                 attempt_protocol,
@@ -14042,6 +14053,7 @@ mod tests {
                 pricing: None,
                 effort_override: None,
                 on_retry_notice: None,
+                initial_images: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -14140,6 +14152,7 @@ mod tests {
                 pricing: None,
                 effort_override: Some(&effort_ov),
                 on_retry_notice: None,
+                initial_images: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -14207,6 +14220,7 @@ mod tests {
                 pricing: None,
                 effort_override: Some(&effort_ov),
                 on_retry_notice: None,
+                initial_images: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -15355,6 +15369,7 @@ mod tests {
                 pricing: None,
                 effort_override: None,
                 on_retry_notice: None,
+                initial_images: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -15992,6 +16007,7 @@ mod tests {
                 pricing: None,
                 effort_override: None,
                 on_retry_notice: None,
+                initial_images: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -16646,6 +16662,7 @@ mod tests {
                 pricing: None,
                 effort_override: None,
                 on_retry_notice: None,
+                initial_images: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -16719,6 +16736,7 @@ mod tests {
                 pricing: None,
                 effort_override: None,
                 on_retry_notice: None,
+                initial_images: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_msgs| {
@@ -16964,6 +16982,7 @@ mod tests {
                 pricing: None,
                 effort_override: None,
                 on_retry_notice: None,
+                initial_images: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -17250,6 +17269,7 @@ mod tests {
                 pricing: None,
                 effort_override: None,
                 on_retry_notice: None,
+                initial_images: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| Ok(plain_turn_response("hi".into(), vec![], 12, 8)),
@@ -17866,6 +17886,7 @@ mod tests {
                 pricing: Some(("kilocode-api", "kilo-auto/free")),
                 effort_override: None,
                 on_retry_notice: None,
+                initial_images: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -18144,6 +18165,7 @@ mod tests {
                 pricing: None,
                 effort_override: None,
                 on_retry_notice: None,
+                initial_images: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -18264,6 +18286,7 @@ mod tests {
                 pricing: None,
                 effort_override: None,
                 on_retry_notice: None,
+                initial_images: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
