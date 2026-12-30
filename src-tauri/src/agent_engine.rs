@@ -2591,30 +2591,121 @@ fn strip_html_block(html: &str, tag: &str) -> String {
 }
 
 fn decode_basic_entities(s: &str) -> String {
-    s.replace("&amp;", "&")
+    let named = s
+        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&#39;", "'")
         .replace("&#x27;", "'")
+        .replace("&apos;", "'")
         .replace("&nbsp;", " ")
+        .replace("&mdash;", "—")
+        .replace("&ndash;", "–")
+        .replace("&rsquo;", "’")
+        .replace("&lsquo;", "‘")
+        .replace("&rdquo;", "”")
+        .replace("&ldquo;", "“")
+        .replace("&hellip;", "…");
+    if !named.contains("&#") {
+        return named;
+    }
+    let mut out = String::with_capacity(named.len());
+    let mut rest = named.as_str();
+    while let Some(idx) = rest.find("&#") {
+        out.push_str(&rest[..idx]);
+        let after = &rest[idx + 2..];
+        if let Some(semi) = after.find(';') {
+            let token = &after[..semi];
+            if token.len() <= 8 {
+                let code = if let Some(hex) = token
+                    .strip_prefix('x')
+                    .or_else(|| token.strip_prefix('X'))
+                {
+                    u32::from_str_radix(hex, 16).ok()
+                } else {
+                    token.parse::<u32>().ok()
+                };
+                if let Some(ch) = code.and_then(char::from_u32) {
+                    out.push(ch);
+                    rest = &after[semi + 1..];
+                    continue;
+                }
+            }
+        }
+        out.push_str("&#");
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+fn strip_html_comments(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 4..];
+        if let Some(end) = after.find("-->") {
+            rest = &after[end + 3..];
+        } else {
+            return out;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 fn html_to_readable_text(raw: &str) -> String {
-    let no_script = strip_html_block(raw, "script");
+    let no_comments = strip_html_comments(raw);
+    let no_script = strip_html_block(&no_comments, "script");
     let no_style = strip_html_block(&no_script, "style");
     let no_svg = strip_html_block(&no_style, "svg");
-    let mut out = String::with_capacity(no_svg.len());
+    let no_nav = strip_html_block(&no_svg, "nav");
+    let no_footer = strip_html_block(&no_nav, "footer");
+    let no_noscript = strip_html_block(&no_footer, "noscript");
+    let mut out = String::with_capacity(no_noscript.len());
+    let mut tag_buf = String::new();
     let mut in_tag = false;
-    for ch in no_svg.chars() {
+    for ch in no_noscript.chars() {
         match ch {
             '<' => {
                 in_tag = true;
-                out.push(' ');
+                tag_buf.clear();
             }
-            '>' => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
+            '>' if in_tag => {
+                in_tag = false;
+                let t = tag_buf.trim().to_ascii_lowercase();
+                if t.starts_with("h1")
+                    || t.starts_with("h2")
+                    || t.starts_with("h3")
+                    || t.starts_with("h4")
+                {
+                    out.push_str("\n# ");
+                } else if t.starts_with("/h1")
+                    || t.starts_with("/h2")
+                    || t.starts_with("/h3")
+                    || t.starts_with("/h4")
+                    || t.starts_with("/p")
+                    || t.starts_with("/div")
+                    || t.starts_with("/li")
+                    || t.starts_with("br")
+                {
+                    out.push('\n');
+                } else if t.starts_with("li") {
+                    out.push_str("\n- ");
+                } else if t.starts_with("pre") || t.starts_with("/pre") {
+                    out.push_str("\n```\n");
+                } else {
+                    out.push(' ');
+                }
+            }
+            _ if in_tag => {
+                if tag_buf.len() < 128 {
+                    tag_buf.push(ch);
+                }
+            }
+            _ => out.push(ch),
         }
     }
     let decoded = decode_basic_entities(&out);
@@ -9022,6 +9113,27 @@ fn execute_gated_tool(
             false,
         );
     }
+    let rule_verdict =
+        crate::governor::evaluate_permission_rules(&contract.permission_rules, &tc.name, &tc.args);
+    if let Some(crate::governor::RuleVerdict::Deny(reason)) = &rule_verdict {
+        let outcome = ToolOutcome {
+            call_id: tc.id.clone(),
+            name: tc.name.clone(),
+            summary: activity_summary(tc),
+            running: false,
+            change: None,
+            duration_ms: None,
+            todos: None,
+            ok: false,
+            output: format!("Blocked by permission rule: {reason}"),
+        };
+        if let Some(st) = store {
+            if let Ok(conn) = st.0.lock() {
+                let _ = append_event(&conn, session_id, "tool_result", &json!(&outcome).to_string());
+            }
+        }
+        return (outcome, false);
+    }
     let contract_verdict = evaluate_intent_contract(contract, &tc.name, &tc.args, writes_so_far);
     if *mode != PermissionMode::Bypass {
         if let PolicyVerdict::Deny(reason) = &contract_verdict {
@@ -9044,7 +9156,10 @@ fn execute_gated_tool(
             return (outcome, false);
         }
     }
-    let force_approval = *mode != PermissionMode::Bypass && matches!(contract_verdict, PolicyVerdict::RequireApproval(_));
+    let force_approval = *mode != PermissionMode::Bypass
+        && (matches!(contract_verdict, PolicyVerdict::RequireApproval(_))
+            || matches!(rule_verdict, Some(crate::governor::RuleVerdict::Ask(_))));
+    let rule_auto_allow = matches!(rule_verdict, Some(crate::governor::RuleVerdict::AutoAllow));
     if let Some(st) = store {
         if let Ok(conn) = st.0.lock() {
             if let Ok(ev) = append_event(&conn, session_id, "tool_call", &json!(tc).to_string()) {
@@ -9053,7 +9168,9 @@ fn execute_gated_tool(
         }
     }
     let mut executed = false;
-    let outcome = if force_approval || requires_approval_with_context(*mode, &tc.name, saw_untrusted_data) {
+    let outcome = if force_approval
+        || (!rule_auto_allow && requires_approval_with_context(*mode, &tc.name, saw_untrusted_data))
+    {
         let decision = approve(tc, *mode);
         if let Some(st) = store {
             if let Ok(conn) = st.0.lock() {
@@ -15340,7 +15457,7 @@ mod tests {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" "),
-            "Hello World & KOVA"
+            "# Hello World & KOVA"
         );
         let parsed = parse_ddg_results("<a href=\"//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fdocs\" class=\"result__a\">Docs Page</a>", 4);
         assert_eq!(
