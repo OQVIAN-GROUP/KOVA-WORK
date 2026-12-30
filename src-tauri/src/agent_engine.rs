@@ -5860,6 +5860,7 @@ pub(crate) fn execute_tool_with_runtime(
                     return Ok("[exit=0] (no output)".into());
                 }
             }
+            let combined = crate::secrets::scrub_file_vault_secrets(&combined);
             let mut capped = cap_head_tail_utf8(&combined, MAX_INLINE_CMD_OUTPUT_BYTES);
             if combined.len() > MAX_INLINE_CMD_OUTPUT_BYTES {
                 if let Some(dir) = kova_tool_outputs_dir() {
@@ -5873,7 +5874,14 @@ pub(crate) fn execute_tool_with_runtime(
                 }
             }
             let labeled = match out.status_code {
-                Some(code) => format!("[exit={code}]\n{capped}"),
+                Some(code) => {
+                    let prefix = format!("exit={code}\n");
+                    if let Some(rest) = capped.strip_prefix(&prefix) {
+                        format!("[exit={code}]\n{rest}")
+                    } else {
+                        format!("[exit={code}]\n{capped}")
+                    }
+                }
                 None => capped,
             };
             if out.status_code == Some(0) {
@@ -7866,7 +7874,7 @@ fn dispatch_turn_http_with_reasoning(
                 "contents": gem_contents
             });
             let lower_gem = model.to_ascii_lowercase();
-            if provider_label == "gemini-api"
+            if matches!(provider_label, "gemini-api" | "gemini" | "google")
                 && (lower_gem.starts_with("gemini-2.5") || lower_gem.starts_with("gemini-3"))
             {
                 let budget = match effort {
@@ -10402,7 +10410,10 @@ where
             };
             if executed
                 && outcome.ok
-                && matches!(tc.name.as_str(), "read_file" | "write_file" | "edit_file")
+                && matches!(
+                    tc.name.as_str(),
+                    "read_file" | "write_file" | "edit_file" | "multi_edit"
+                )
             {
                 if let Some(rel) = tc.args.get("path").and_then(Value::as_str) {
                     if let Ok(p) = resolve_contained_path(repo_root, rel, false) {
@@ -11452,7 +11463,7 @@ pub(crate) fn start_engine_run_inner(
                     if tool_tier == ToolTier::None && !response.tool_calls.is_empty() {
                         return Err("The model requested a tool during a chat-only reply.".into());
                     }
-                    let turn_ctx = match protocol {
+                    let turn_ctx = match attempt_protocol {
                         ApiProtocol::Anthropic => response
                             .input_tokens
                             .saturating_add(response.cache_read_tokens)
