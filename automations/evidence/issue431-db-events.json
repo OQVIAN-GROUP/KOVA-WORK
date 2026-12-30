@@ -1,0 +1,94 @@
+{
+  "tables": [
+    "runner_retries",
+    "agent_sessions",
+    "agent_events",
+    "agent_memories",
+    "agent_memories_fts",
+    "agent_memories_fts_data",
+    "agent_memories_fts_idx",
+    "agent_memories_fts_content",
+    "agent_memories_fts_docsize",
+    "agent_memories_fts_config"
+  ],
+  "eventColumns": [
+    "session_id",
+    "seq",
+    "parent_seq",
+    "event_type",
+    "payload_json",
+    "prev_hash",
+    "entry_hash",
+    "created_at_ms"
+  ],
+  "sessions": {
+    "autoCompact85": {
+      "sessionId": "esess-1798659948212-12",
+      "eventTypes": [
+        "mcp_tools_mounted",
+        "user_prompt",
+        "assistant_message",
+        "tool_call",
+        "tool_result",
+        "session_compacted",
+        "assistant_message",
+        "run_completed",
+        "auto_learning_recorded"
+      ],
+      "sessionCompactedEvents": [
+        {
+          "seq": 6,
+          "text": "## Primary Request & Goal\n[[QA431:autocompact]] Read README.md and finish. This run is used to verify the 85% auto-compaction threshold.\n\n## Files & Code Touched\n- README.md\n\n## Recent Progress & Timeline\n- User: [[QA431:autocompact]] Read README.md and finish. This run is used to verify the 85% auto-compaction threshold.",
+          "summarizedEvents": 2,
+          "beforeTokens": 69,
+          "afterSeq": 3
+        }
+      ]
+    },
+    "controlNoCompact": {
+      "sessionId": "esess-1798659948508-14",
+      "eventTypes": [
+        "mcp_tools_mounted",
+        "user_prompt",
+        "assistant_message",
+        "tool_call",
+        "tool_result",
+        "assistant_message",
+        "run_completed",
+        "auto_learning_recorded"
+      ],
+      "sessionCompactedEvents": []
+    },
+    "compactWithFocus": {
+      "sessionId": "esess-1798659946717-7",
+      "eventTypes": [
+        "mcp_tools_mounted",
+        "user_prompt",
+        "assistant_message",
+        "run_completed",
+        "mcp_tools_mounted",
+        "user_prompt",
+        "assistant_message",
+        "run_completed",
+        "mcp_tools_mounted",
+        "user_prompt",
+        "assistant_message",
+        "run_completed",
+        "mcp_tools_mounted",
+        "user_prompt",
+        "assistant_message",
+        "run_completed",
+        "session_compacted"
+      ],
+      "sessionCompactedEvents": [
+        {
+          "seq": 17,
+          "text": "## Focus\ndeployment checklist rollback canary\n\n## Primary Request & Goal\n[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\n\n## Recent Progress & Timeline\n- User: [[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\n- Agent: QA431-DONE-sessions-create: feature check finished\n- User: [[QA431:plain]] Alpha requirement: the deployment checklist must cover rollback of the api service and a canary step.\n- Agent: Q",
+          "summarizedEvents": 6,
+          "beforeTokens": 283,
+          "afterSeq": 11
+        }
+      ]
+    }
+  }
+}
