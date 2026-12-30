@@ -409,6 +409,7 @@ pub fn run() {
         .setup(|app| {
             browser::init_app_handle(app.handle().clone());
             post_task::init_app_handle(app.handle().clone());
+            extensions::init_app_handle(app.handle().clone());
             harness::spawn_routine_scheduler(app.handle().clone());
             // Background job worker: claims queued scheduler/webhook/Jobs jobs and
             // executes them via agent_engine (Issue #427).

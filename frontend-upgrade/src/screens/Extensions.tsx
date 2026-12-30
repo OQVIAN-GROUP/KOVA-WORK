@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import {
   extensionKindLabel,
   formatManifestForDisplay,
@@ -268,6 +269,45 @@ export default function Extensions({
       loadSeqRef.current += 1;
     };
   }, [available, loadAll]);
+
+  useEffect(() => {
+    if (!available) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    listen<unknown>('mcp:list-changed', (event) => {
+      const payload = event.payload;
+      if (!payload || typeof payload !== 'object') return;
+      const { serverId, kind } = payload as { serverId?: unknown; kind?: unknown };
+      if (typeof serverId !== 'string' || !serverId) return;
+      if (kind === 'tools') {
+        invoke<unknown>('mcp_server_tools', { id: serverId })
+          .then((raw) => {
+            if (disposed || !mountedRef.current) return;
+            setToolsByServer((prev) => ({ ...prev, [serverId]: parseMcpTools(raw) }));
+          })
+          .catch(() => {});
+      } else if (kind === 'resources') {
+        setResourcesByServer((prev) => {
+          const next = { ...prev };
+          delete next[serverId];
+          return next;
+        });
+      } else if (kind === 'prompts') {
+        setPromptsByServer((prev) => {
+          const next = { ...prev };
+          delete next[serverId];
+          return next;
+        });
+      }
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    }).catch(() => {});
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, [available]);
 
   async function browseBundleFolder() {
     if (!available) return;
