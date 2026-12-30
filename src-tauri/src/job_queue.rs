@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tauri::State;
 
 const MAX_JOBS_LIST: usize = 1000;
@@ -86,9 +86,10 @@ pub struct WorkerJob {
     pub updated_at: i64,
 }
 
-pub struct JobQueueState(Mutex<Connection>);
+#[derive(Clone)]
+pub struct JobQueueState(pub(crate) Arc<Mutex<Connection>>);
 
-fn jobs_db_path() -> Result<PathBuf, String> {
+pub(crate) fn jobs_db_path() -> Result<PathBuf, String> {
     let base = dirs::data_local_dir()
         .or_else(dirs::home_dir)
         .ok_or_else(|| "Unable to locate data directory".to_string())?;
@@ -102,7 +103,7 @@ fn jobs_db_path() -> Result<PathBuf, String> {
     Ok(dir.join("jobs.db"))
 }
 
-fn open_jobs_db(path: &Path) -> Result<Connection, String> {
+pub(crate) fn open_jobs_db(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open(path).map_err(|e| format!("jobs db open failed: {e}"))?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -123,13 +124,23 @@ fn open_jobs_db(path: &Path) -> Result<Connection, String> {
             created_at INTEGER NOT NULL,
             updated_at INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS idx_jobs_ws_status ON jobs(workspace_id, status, priority, id);",
+        CREATE INDEX IF NOT EXISTS idx_jobs_ws_status ON jobs(workspace_id, status, priority, id);
+        CREATE TABLE IF NOT EXISTS gateway_threads (
+            platform TEXT NOT NULL,
+            chat_id TEXT NOT NULL,
+            thread_key TEXT NOT NULL DEFAULT '',
+            workspace_id TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            last_job_id INTEGER,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (platform, chat_id, thread_key)
+        );",
     )
     .map_err(|e| format!("jobs schema init failed: {e}"))?;
     Ok(conn)
 }
 
-fn valid_ws_id(id: &str) -> bool {
+pub(crate) fn valid_ws_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id
@@ -169,7 +180,7 @@ fn fetch_job(conn: &Connection, workspace_id: &str, id: i64) -> Result<WorkerJob
     .map_err(|e| format!("job {id} not found: {e}"))
 }
 
-fn enqueue_in_conn(
+pub(crate) fn enqueue_in_conn(
     conn: &Connection,
     workspace_id: &str,
     title: &str,
@@ -206,7 +217,7 @@ fn claim_next_in_conn(
     claim_in_conn(conn, workspace_id, agent_id, None)
 }
 
-fn claim_in_conn(
+pub(crate) fn claim_in_conn(
     conn: &Connection,
     workspace_id: &str,
     agent_id: &str,
@@ -265,7 +276,7 @@ fn claim_in_conn(
     res
 }
 
-fn fail_in_conn(
+pub(crate) fn fail_in_conn(
     conn: &Connection,
     workspace_id: &str,
     id: i64,
@@ -300,7 +311,7 @@ fn fail_in_conn(
 }
 
 /// Marks a job completed, but only if it is this workspace's running job.
-fn complete_in_conn(conn: &Connection, workspace_id: &str, id: i64) -> Result<WorkerJob, String> {
+pub(crate) fn complete_in_conn(conn: &Connection, workspace_id: &str, id: i64) -> Result<WorkerJob, String> {
     if !valid_ws_id(workspace_id) {
         return Err("invalid workspace_id".to_string());
     }
@@ -345,7 +356,7 @@ impl JobQueueState {
     pub fn init() -> Result<Self, String> {
         let path = jobs_db_path()?;
         let conn = open_jobs_db(&path)?;
-        Ok(Self(Mutex::new(conn)))
+        Ok(Self(Arc::new(Mutex::new(conn))))
     }
 }
 

@@ -1047,6 +1047,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
                 "taskId": { "type": "string", "description": "Optional short identifier for the worktree branch" },
                 "worktree": { "type": "boolean", "description": "Create an isolated git worktree for this subtask" },
                 "execute": { "type": "boolean", "description": "Execute a child agent loop on this subtask and return its result" },
+                "agent": { "type": "string", "description": "Optional custom subagent persona name from .kova/agents, .claude/agents, or global agent folders" },
                 "files": { "type": "array", "items": { "type": "string" }, "description": "Optional repo paths to outline into the packet (up to 6)" }
             }}
         }}),
@@ -6958,10 +6959,66 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 .get("worktree")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let requested_agent = call
+                .args
+                .get("agent")
+                .or_else(|| call.args.get("agentName"))
+                .or_else(|| call.args.get("persona"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let personas = crate::instruction_files::discover_agent_personas(
+                Some(repo_root),
+                dirs::home_dir().as_deref(),
+            );
+            let selected_persona = if let Some(requested) = requested_agent {
+                let found = personas
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(requested))
+                    .cloned();
+                if found.is_none() {
+                    let names: Vec<&str> = personas.iter().map(|p| p.name.as_str()).collect();
+                    let available = if names.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        names.join(", ")
+                    };
+                    return Err(format!(
+                        "Unknown custom agent '{requested}'. Available agents: {available}"
+                    ));
+                }
+                found
+            } else {
+                None
+            };
             let mut packet = json!({
                 "taskId": raw_id,
                 "task": task,
             });
+            if let Some(persona) = selected_persona {
+                packet["agent"] = serde_json::to_value(&persona)
+                    .map_err(|e| format!("Failed serializing subagent persona: {e}"))?;
+                packet["systemPrompt"] = json!(persona.prompt);
+                if let Some(model) = persona.model {
+                    packet["model"] = json!(model);
+                }
+                packet["allowedTools"] = json!(persona.tools);
+            }
+            if !personas.is_empty() {
+                let available: Vec<Value> = personas
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "name": p.name,
+                            "description": p.description,
+                            "tools": p.tools,
+                            "model": p.model,
+                            "source": p.source,
+                        })
+                    })
+                    .collect();
+                packet["availableAgents"] = json!(available);
+            }
             if want_worktree {
                 let wt = crate::harness::harness_worktree_create_blocking(
                     raw_id.clone(),
@@ -10259,6 +10316,25 @@ where
     let limit = max_turns.clamp(1, HARD_MAX_TURNS);
     let started_at = Instant::now();
     let mut messages: Vec<Value> = initial_history.to_vec();
+    let mut nested_instruction_tracker = crate::instruction_files::NestedInstructionTracker::new();
+    if let Some(st) = store {
+        if let Ok(conn) = st.0.lock() {
+            if let Ok(events) = list_events(&conn, session_id) {
+                for ev in events {
+                    if ev.event_type != "nested_instructions_loaded" {
+                        continue;
+                    }
+                    if let Ok(val) = serde_json::from_str::<Value>(&ev.payload_json) {
+                        if let Some(paths) = val.get("paths").and_then(Value::as_array) {
+                            for p in paths.iter().filter_map(Value::as_str) {
+                                nested_instruction_tracker.mark_loaded(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     if let Some(imgs) = opts.initial_images.filter(|v| !v.is_empty()) {
         let mm = build_multimodal_user_content(protocol, prompt.trim(), imgs);
         messages.push(match protocol {
@@ -11382,6 +11458,38 @@ where
                 }
             }
 
+            if executed && outcome.ok {
+                let touched = crate::instruction_files::touched_paths_from_args(&tc.name, &tc.args);
+                if !touched.is_empty() && !repo_root.as_os_str().is_empty() {
+                    let loaded = nested_instruction_tracker.load_for_paths(
+                        repo_root,
+                        &touched,
+                        8192,
+                    );
+                    if !loaded.is_empty() {
+                        outcome
+                            .output
+                            .push_str(&crate::instruction_files::format_nested_instruction_block(&loaded));
+                        if let Some(st) = store {
+                            if let Ok(conn) = st.0.lock() {
+                                let paths: Vec<&str> =
+                                    loaded.iter().map(|i| i.absolute_path.as_str()).collect();
+                                if let Ok(ev) = append_event(
+                                    &conn,
+                                    session_id,
+                                    "nested_instructions_loaded",
+                                    &json!({ "paths": paths }).to_string(),
+                                ) {
+                                    last_event_seq = Some(
+                                        last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             let repeated_read = if tc.name == "read_file" && outcome.ok {
                 let hash = sha256_hex(outcome.output.as_bytes());
                 let entry = last_read_results
@@ -11869,6 +11977,13 @@ pub(crate) fn start_engine_run_inner(
         }
         if let Some(p) = project_md {
             system_parts.push(wrap_untrusted_external_data("project_instructions", &p));
+        }
+        let personas = crate::instruction_files::discover_agent_personas(
+            (!trusted_repo.as_os_str().is_empty()).then_some(trusted_repo.as_path()),
+            dirs::home_dir().as_deref(),
+        );
+        if let Some(catalog) = crate::instruction_files::format_persona_catalog(&personas) {
+            system_parts.push(wrap_untrusted_external_data("subagent_personas", &catalog));
         }
         if caps.auto_memory {
             if let Ok(conn) = store_state.0.lock() {
