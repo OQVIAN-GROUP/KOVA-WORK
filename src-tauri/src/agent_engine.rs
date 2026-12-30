@@ -15002,10 +15002,19 @@ mod tests {
         let _ = fs::remove_dir_all(&repo);
     }
 
+    fn node_command_prefix() -> String {
+        // Resolve the absolute node binary (quoted, forward slashes) so hook commands
+        // behave the same under `sh -c` and `cmd /C` on CI runners with different PATHs.
+        match find_command_on_path("node") {
+            Some(p) => format!("\"{}\"", p.to_string_lossy().replace('\\', "/")),
+            None => "node".to_string(),
+        }
+    }
+
     fn write_node_hook(dir: &std::path::Path, name: &str, js: &str) -> String {
         let p = dir.join(name);
         fs::write(&p, js).unwrap();
-        format!("node {}", p.to_string_lossy().replace('\\', "/"))
+        format!("{} {}", node_command_prefix(), p.to_string_lossy().replace('\\', "/"))
     }
 
     fn hook_rule(event: &str, matcher: &str, command: String, blocking: bool) -> HookRule {
@@ -15299,9 +15308,9 @@ mod tests {
         );
         let hooks_json = json!({
             "hooks": [
-                { "event": "PreToolUse", "toolMatcher": "write_file", "command": rewrite, "blocking": true },
-                { "event": "PreToolUse", "toolMatcher": "run_command", "command": blocker, "blocking": false },
-                { "event": "PostToolUse", "toolMatcher": "write_file", "command": format!("{post_block} {}", post_capture.to_string_lossy().replace('\\', "/")), "blocking": false }
+                { "event": "PreToolUse", "toolMatcher": "write_file", "command": rewrite, "blocking": true, "timeoutSecs": 60 },
+                { "event": "PreToolUse", "toolMatcher": "run_command", "command": blocker, "blocking": false, "timeoutSecs": 60 },
+                { "event": "PostToolUse", "toolMatcher": "write_file", "command": format!("{post_block} {}", post_capture.to_string_lossy().replace('\\', "/")), "blocking": false, "timeoutSecs": 60 }
             ]
         });
         fs::write(hooks_dir.join("hooks.json"), hooks_json.to_string()).unwrap();
@@ -15368,10 +15377,21 @@ mod tests {
 
         // updatedInput rewrite: the model asked for original.txt, the hook redirected it.
         assert!(!repo.join("original.txt").exists(), "the original path must not be written");
-        assert_eq!(fs::read_to_string(repo.join("rewritten.txt")).unwrap(), "from-hook");
-        // PostToolUse exit 2 marks the tool outcome blocked and adds the hook reason.
-        assert_eq!(snap.tool_calls.len(), 2);
+        assert_eq!(snap.tool_calls.len(), 2, "tool outcomes: {:?}", snap.tool_calls.iter().map(|t| (&t.call_id, t.ok, &t.output)).collect::<Vec<_>>());
         let write = snap.tool_calls.iter().find(|t| t.call_id == "h1").unwrap();
+        let repo_entries: Vec<String> = fs::read_dir(&repo)
+            .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().to_string())).collect())
+            .unwrap_or_default();
+        assert_eq!(
+            fs::read_to_string(repo.join("rewritten.txt")).ok().as_deref(),
+            Some("from-hook"),
+            "write_file outcome ok={} output={}; repo entries={:?}; hooks={:?}",
+            write.ok,
+            write.output,
+            repo_entries,
+            load_lifecycle_hooks(&repo, None)
+        );
+        // PostToolUse exit 2 marks the tool outcome blocked and adds the hook reason.
         assert!(!write.ok, "PostToolUse exit 2 must mark the tool outcome blocked: {}", write.output);
         let post_payload: Value = serde_json::from_str(&fs::read_to_string(&post_capture).unwrap()).unwrap();
         assert_eq!(post_payload["hook_event_name"], "PostToolUse");
