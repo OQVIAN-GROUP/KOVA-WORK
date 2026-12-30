@@ -39,6 +39,23 @@ test('engineSnapshotKey detects text growth, tool changes, approvals, and done t
     engineSnapshotKey({ ...base, retryNotice: 'Provider rate-limited — retrying in 2s (1/5)…' }),
     engineSnapshotKey({ ...base, retryNotice: 'Provider rate-limited — retrying in 4s (2/5)…' }),
   );
+  assert.notEqual(
+    k1,
+    engineSnapshotKey({
+      ...base,
+      retryState: { message: 'Rate limited', attempt: 1, maxAttempts: 5, nextAtMs: 1000 },
+    }),
+  );
+  assert.notEqual(
+    engineSnapshotKey({
+      ...base,
+      retryState: { message: 'Rate limited', attempt: 1, maxAttempts: 5, nextAtMs: 1000 },
+    }),
+    engineSnapshotKey({
+      ...base,
+      retryState: { message: 'Rate limited', attempt: 2, maxAttempts: 5, nextAtMs: 3000 },
+    }),
+  );
   assert.notEqual(k1, engineSnapshotKey({ ...base, done: true, status: 'completed' }));
   assert.notEqual(
     k1,

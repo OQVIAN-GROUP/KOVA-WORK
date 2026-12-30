@@ -6,7 +6,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { createPortal } from 'react-dom';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, formatConversationMarkdown, formatToolDuration, modelContextWindow, resolveRunTarget, resolveSessionLaunch, selectRecoverableEngineSession, type InterruptedRun } from './engineRouting';
+import { buildResumePrompt, describeLiveActivity, detectRunTarget, engineSnapshotKey, extractCodeBlocks, formatConversationMarkdown, formatToolDuration, modelContextWindow, resolveRunTarget, resolveSessionLaunch, selectRecoverableEngineSession, type EngineRetryState, type InterruptedRun } from './engineRouting';
 import { runPollDelay } from './agentRun';
 import { DEFAULT_TURN_GAP, THREAD_VIRTUAL_OVERSCAN, THREAD_VIRTUALIZE_THRESHOLD, computeVirtualWindow, estimateTurnHeight } from './threadVirtualization';
 import { cacheTurnData } from './threadVirtualization';
@@ -77,6 +77,7 @@ type EnginePoll = {
   permissionMode: PermissionMode;
   fallbackFrom?: string | null;
   retryNotice?: string | null;
+  retryState?: EngineRetryState | null;
   maxTokensBudget?: number;
   durationMs?: number | null;
   tokensPerSec?: number | null;
@@ -132,6 +133,7 @@ type MessageTurn = {
   endSeq?: number;
   fallbackFrom?: string;
   retryNotice?: string;
+  retryState?: EngineRetryState;
   maxTokensBudget?: number;
   toolCalls?: EngineToolOutcome[];
   plan?: string;
@@ -290,6 +292,30 @@ function MessageActions({
         <ActionGlyph kind="revert" />
       </button>
       {meta}
+    </div>
+  );
+}
+
+function RetryStatusBanner({ retry, fallbackNotice }: { retry?: EngineRetryState; fallbackNotice?: string }) {
+  const [now, setNow] = useState(() => Date.now());
+  const nextAtMs = retry?.nextAtMs ?? 0;
+  useEffect(() => {
+    if (!nextAtMs) return;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [nextAtMs]);
+  const secs = retry ? Math.max(0, Math.ceil((retry.nextAtMs - now) / 1000)) : 0;
+  return (
+    <div className="kova-retry-notice" role="status" aria-live="polite">
+      <span className="kova-retry-notice-msg">{retry ? retry.message : fallbackNotice}</span>
+      {retry && (
+        <span className="kova-retry-notice-meta">
+          {secs > 0 ? `Retrying in ${secs}s` : 'Retrying now'}
+          {' · '}
+          attempt #{retry.attempt}{retry.maxAttempts ? `/${retry.maxAttempts}` : ''}
+        </span>
+      )}
     </div>
   );
 }
@@ -1300,6 +1326,9 @@ function KovaWorkRun({
               retryNotice: !res.done && typeof res.retryNotice === 'string' && res.retryNotice.trim()
                 ? res.retryNotice.trim()
                 : undefined,
+              retryState: !res.done && res.retryState && typeof res.retryState.message === 'string' && res.retryState.message.trim()
+                ? res.retryState
+                : undefined,
               permissionMode: res.permissionMode ?? t.permissionMode,
               maxTokensBudget: typeof res.maxTokensBudget === 'number' && Number.isFinite(res.maxTokensBudget) && res.maxTokensBudget > 0
                 ? res.maxTokensBudget
@@ -2273,13 +2302,10 @@ function KovaWorkRun({
                             )}
                           </div>
                         )}
-                        {turn.status === 'running' && turn.retryNotice && (
-                          <div className="kova-retry-notice" role="status" aria-live="polite">
-                            <span className="kova-retry-notice-dot" aria-hidden="true" />
-                            <span>{turn.retryNotice}</span>
-                          </div>
+                        {turn.status === 'running' && (turn.retryState || turn.retryNotice) && (
+                          <RetryStatusBanner retry={turn.retryState} fallbackNotice={turn.retryNotice} />
                         )}
-                        {turn.status === 'running' && !turn.contextCompacting && !currentDecision && !parsed.body && (
+                        {turn.status === 'running' && !turn.contextCompacting && !(turn.retryState || turn.retryNotice) && !currentDecision && !parsed.body && (
                           <KovaThinking
                             startedAt={turn.startedAt}
                             activity={(() => {
@@ -2327,7 +2353,7 @@ function KovaWorkRun({
                             })()}
                           </div>
                         )}
-                        {turn.status === 'running' && !turn.contextCompacting && !currentDecision && parsed.body && (
+                        {turn.status === 'running' && !turn.contextCompacting && !(turn.retryState || turn.retryNotice) && !currentDecision && parsed.body && (
                           <KovaThinking
                             compact
                             startedAt={turn.startedAt}

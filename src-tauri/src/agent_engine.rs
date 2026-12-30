@@ -581,6 +581,15 @@ pub struct EngineUsage {
     pub cache_creation_tokens: u64,
 }
 
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineRetryState {
+    pub message: String,
+    pub attempt: usize,
+    pub max_attempts: usize,
+    pub next_at_ms: u64,
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineRunSnapshot {
@@ -611,6 +620,8 @@ pub struct EngineRunSnapshot {
     pub compaction_summary: Option<String>,
     #[serde(default)]
     pub retry_notice: Option<String>,
+    #[serde(default)]
+    pub retry_state: Option<EngineRetryState>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -4289,7 +4300,7 @@ pub(crate) fn execute_tool_with_mcp(
 }
 
 type ToolChunkCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
-type RetryNoticeCallback = Arc<dyn Fn(Option<String>) + Send + Sync>;
+type RetryNoticeCallback = Arc<dyn Fn(Option<EngineRetryState>) + Send + Sync>;
 
 fn diag_lang_for_path(rel: &str) -> Option<&'static str> {
     let ext = Path::new(rel).extension()?.to_str()?.to_ascii_lowercase();
@@ -6502,6 +6513,59 @@ pub(crate) fn compute_transient_retry_delay_ms(attempt_idx: usize, is_open_weigh
     }
 }
 
+pub(crate) fn format_retry_reason(err: &str) -> String {
+    let mut cleaned = err.trim().to_string();
+    if let Some(idx) = cleaned.find("(retry-after:") {
+        if let Some(end) = cleaned[idx..].find(')') {
+            cleaned.replace_range(idx..=idx + end, "");
+        }
+    }
+    if let Some(idx) = cleaned.find("Hint:") {
+        cleaned.truncate(idx);
+    }
+    let normalized = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let lower = normalized.to_ascii_lowercase();
+    let has_detail = normalized
+        .split_once(':')
+        .map(|(_, rest)| rest.trim().len() >= 12)
+        .unwrap_or(false);
+    if has_detail {
+        return cap_utf8(&normalized, 160);
+    }
+    if lower.contains("429")
+        || lower.contains("rate limit")
+        || lower.contains("rate-limit")
+        || lower.contains("too many requests")
+        || lower.contains("requests per minute")
+        || lower.contains("quota")
+    {
+        "Too Many Requests (rate limit exceeded)".into()
+    } else if lower.contains("503")
+        || lower.contains("529")
+        || lower.contains("502")
+        || lower.contains("504")
+        || lower.contains("overloaded")
+        || lower.contains("temporarily unavailable")
+        || lower.contains("capacity")
+        || lower.contains("high demand")
+        || lower.contains("busy")
+    {
+        "Provider is overloaded (high traffic)".into()
+    } else if lower.contains("stalled")
+        || lower.contains("timed out")
+        || lower.contains("connection reset")
+        || lower.contains("broken pipe")
+        || lower.contains("unexpected eof")
+    {
+        "Connection interrupted".into()
+    } else if !normalized.is_empty() {
+        cap_utf8(&normalized, 160)
+    } else {
+        "Provider request limited".into()
+    }
+}
+
+#[allow(dead_code)]
 pub(crate) fn format_transient_retry_notice(
     err: &str,
     attempt: usize,
@@ -9561,6 +9625,7 @@ where
                 auto_compacted: false,
                 compaction_summary: None,
                 retry_notice: None,
+                retry_state: None,
             });
         }
 
@@ -9645,11 +9710,16 @@ where
                             }
                             if let Some(ref cb) = opts.on_retry_notice {
                                 let msg = if is_truncated_tool_args_error(&err) {
-                                    format!("Response hit output limit — splitting into smaller steps ({output_limit_retries}/{MAX_OUTPUT_LIMIT_RETRIES})…")
+                                    "Response hit output limit — splitting into smaller steps"
                                 } else {
-                                    format!("Model hit thinking limit — retrying with lower effort ({output_limit_retries}/{MAX_OUTPUT_LIMIT_RETRIES})…")
+                                    "Model hit thinking limit — retrying with lower effort"
                                 };
-                                cb(Some(msg));
+                                cb(Some(EngineRetryState {
+                                    message: msg.to_string(),
+                                    attempt: output_limit_retries,
+                                    max_attempts: MAX_OUTPUT_LIMIT_RETRIES,
+                                    next_at_ms: crate::util::now_epoch_ms(),
+                                }));
                             }
                             retry_nudge = Some(if is_truncated_tool_args_error(&err) {
                                 "Your previous tool call was cut off at the output token limit. Split the work into smaller tool calls — write one file or one section at a time instead of outputting everything in a single call.".to_string()
@@ -9678,12 +9748,14 @@ where
                                 &err,
                             ));
                             if let Some(ref cb) = opts.on_retry_notice {
-                                cb(Some(format_transient_retry_notice(
-                                    &err,
-                                    transient_retries,
-                                    MAX_TRANSIENT_TURN_RETRIES,
-                                    delay.as_millis() as u64,
-                                )));
+                                let next_at_ms = crate::util::now_epoch_ms()
+                                    .saturating_add(delay.as_millis() as u64);
+                                cb(Some(EngineRetryState {
+                                    message: format_retry_reason(&err),
+                                    attempt: transient_retries,
+                                    max_attempts: MAX_TRANSIENT_TURN_RETRIES,
+                                    next_at_ms,
+                                }));
                             }
                             if !sleep_cancellable(delay, cancelled) {
                                 if let Some(ov) = opts.effort_override {
@@ -9800,6 +9872,7 @@ where
                 auto_compacted: false,
                 compaction_summary: None,
                 retry_notice: None,
+                retry_state: None,
             });
         }
 
@@ -9933,6 +10006,7 @@ where
                 auto_compacted: false,
                 compaction_summary: None,
                 retry_notice: None,
+                retry_state: None,
             });
         }
 
@@ -10052,6 +10126,7 @@ where
                     auto_compacted: false,
                     compaction_summary: None,
                     retry_notice: None,
+                    retry_state: None,
                 });
             }
 
@@ -10556,6 +10631,7 @@ where
         auto_compacted: false,
         compaction_summary: None,
         retry_notice: None,
+        retry_state: None,
     })
 }
 
@@ -10617,6 +10693,10 @@ fn scrub_snapshot_for_ui(snap: &EngineRunSnapshot) -> EngineRunSnapshot {
     out.retry_notice = out
         .retry_notice
         .map(|m| crate::secrets::scrub_credential_patterns(&m));
+    out.retry_state = out.retry_state.map(|mut s| {
+        s.message = crate::secrets::scrub_credential_patterns(&s.message);
+        s
+    });
     out
 }
 
@@ -10901,6 +10981,7 @@ pub(crate) fn start_engine_run_inner(
         auto_compacted: false,
         compaction_summary: None,
         retry_notice: None,
+        retry_state: None,
     }));
     let cancelled = Arc::new(AtomicBool::new(false));
     let gate = Arc::new(ApprovalGate::default());
@@ -11140,9 +11221,12 @@ pub(crate) fn start_engine_run_inner(
             let snap_retry = Arc::clone(&snap_t);
             let emit_retry = emitter.clone();
             let last_emit_retry = Arc::clone(&last_emit_ms);
-            let retry_notice_cb: RetryNoticeCallback = Arc::new(move |notice| {
+            let retry_notice_cb: RetryNoticeCallback = Arc::new(move |state| {
                 let maybe_snap = if let Ok(mut g) = snap_retry.lock() {
-                    g.retry_notice = notice;
+                    g.retry_notice = state.as_ref().map(|s| {
+                        format!("{} — retrying (attempt #{}/{})", s.message, s.attempt, s.max_attempts)
+                    });
+                    g.retry_state = state;
                     Some(g.clone())
                 } else {
                     None
@@ -13532,6 +13616,7 @@ mod tests {
             auto_compacted: false,
             compaction_summary: None,
             retry_notice: None,
+            retry_state: None,
         };
         let ui_snap = scrub_snapshot_for_ui(&snap);
         assert!(!ui_snap.text.contains(&tok), "raw token leaked in UI text");

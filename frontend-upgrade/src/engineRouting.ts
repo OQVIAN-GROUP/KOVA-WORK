@@ -19,6 +19,13 @@ export function parseDiffLines(
   return { lines, truncatedCount: Math.max(0, raw.length - slice.length) };
 }
 
+export interface EngineRetryState {
+  message: string;
+  attempt: number;
+  maxAttempts?: number;
+  nextAtMs: number;
+}
+
 export function engineSnapshotKey(res: {
   status: string;
   done: boolean;
@@ -39,6 +46,7 @@ export function engineSnapshotKey(res: {
   durationMs?: number | null;
   tokensPerSec?: number | null;
   retryNotice?: string | null;
+  retryState?: EngineRetryState | null;
   error?: string | null;
 }): string {
   const toolsKey = res.toolCalls
@@ -68,6 +76,7 @@ export function engineSnapshotKey(res: {
     res.durationMs ?? 0,
     res.tokensPerSec ?? 0,
     res.retryNotice ?? '',
+    res.retryState ? `${res.retryState.attempt}:${res.retryState.nextAtMs}:${res.retryState.message}` : '',
     res.error ?? '',
   ].join('|');
 }
