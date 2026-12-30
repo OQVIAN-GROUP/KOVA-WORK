@@ -310,9 +310,10 @@ export interface FetchedModelsResult {
 
 export async function fetchProviderModels(
   invokeFn: (cmd: string, args?: unknown) => Promise<unknown>,
+  providerId?: string,
 ): Promise<FetchedModelsResult> {
   try {
-    const result = await invokeFn('providers_fetch_models');
+    const result = await invokeFn('providers_fetch_models', providerId ? { providerId } : undefined);
     const models = Array.isArray(result) ? (result as RemoteModelItem[]) : [];
     return {
       models,
@@ -377,4 +378,33 @@ export function catalogStatusSummary(result: ModelCatalogResult): string {
     return 'Model catalog is partial — some providers returned capped results. Not all models are listed.';
   }
   return `Model catalog is partial (${lines.join('; ')}). Models shown are not the complete catalog.`;
+}
+
+export const catalogFilters = ['All', 'Connected', 'Free', 'Subscription', 'API key', 'Local'] as const;
+export type CatalogFilter = typeof catalogFilters[number];
+
+export function filterCatalog(providers: ProviderStatus[], models: RemoteModelItem[], query: string, filter: CatalogFilter) {
+  const needle = query.trim().toLowerCase();
+  const matches = (...fields: string[]) => !needle || fields.some(field => typeof field === 'string' && field.toLowerCase().includes(needle));
+  const eligible = providers.filter(provider => {
+    switch (filter) {
+      case 'Connected': return provider.ready && provider.enabled;
+      case 'Subscription': return provider.authMethod === 'subscription' || provider.authMethod === 'oauth';
+      case 'Local': return provider.authMethod === 'local';
+      case 'API key': return provider.authMethod === 'api_key';
+      default: return true;
+    }
+  });
+  const ids = new Set(eligible.map(provider => provider.id));
+  const matchingModels = models.filter(model => {
+    if (filter === 'Free' && !model.free) return false;
+    if (filter !== 'All' && filter !== 'Free' && !ids.has(model.providerId)) return false;
+    return matches(model.name, model.id, model.providerId, model.providerLabel);
+  });
+  const owners = new Set(matchingModels.map(model => model.providerId));
+  return {
+    models: matchingModels,
+    providers: eligible.filter(provider => owners.has(provider.id) ||
+      (filter !== 'Free' && matches(provider.id, provider.label, provider.modelHint ?? ''))),
+  };
 }

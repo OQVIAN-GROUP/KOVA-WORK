@@ -330,3 +330,19 @@
   gap: 10px;
   flex-wrap: wrap;
 }
+
+.mcp-preview {
+  margin: auto 0 auto auto;
+  box-sizing: border-box;
+  width: min(500px, 96vw);
+  max-height: 95vh;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px 0 0 16px;
+  background: var(--bg);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.mcp-preview::backdrop { background: #0006; }
+.mcp-preview label { display: grid; gap: 4px; margin-bottom: 10px; }
+.mcp-preview pre { white-space: pre-wrap; max-height: 48vh; overflow: auto; }

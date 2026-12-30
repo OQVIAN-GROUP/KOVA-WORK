@@ -22,6 +22,7 @@ export interface CustomProviderConfig {
 export type SettingsSectionId =
   | 'general'
   | 'appearance'
+  | 'performance'
   | 'updates'
   | 'capabilities'
   | 'workspaces'
@@ -49,9 +50,9 @@ export interface SettingsGroupMeta {
 export const SETTINGS_GROUPS: SettingsGroupMeta[] = [
   { id: 'app', label: 'App' },
   { id: 'models', label: 'Models' },
-  { id: 'harness', label: 'Harness' },
-  { id: 'services', label: 'Services' },
-  { id: 'storage', label: 'Storage' },
+  { id: 'harness', label: 'Agent & permissions' },
+  { id: 'services', label: 'Automation & services' },
+  { id: 'storage', label: 'Storage & system' },
 ];
 
 export type ResettableSectionId =
@@ -159,11 +160,20 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     description: 'Choose a theme and adjust chat readability, motion and thread history',
     icon: 'laptop',
     resettable: true,
-    keywords: ['text', 'size', 'reading', 'spacing', 'font', 'theme', 'dark', 'light', 'system', 'motion', 'reduced', 'thread', 'history', 'sidebar', 'collapse'],
+    keywords: ['density', 'text', 'size', 'reading', 'spacing', 'font', 'theme', 'dark', 'light', 'system', 'motion', 'reduced', 'thread', 'history', 'sidebar', 'collapse'],
+  },
+  {
+    id: 'performance',
+    group: 'app',
+    label: 'Performance',
+    description: 'Adjust visual effects and resource usage for this device',
+    icon: 'activity',
+    resettable: false,
+    keywords: ['efficiency', 'balanced', 'quality', 'cpu', 'animation', 'automatic'],
   },
   {
     id: 'updates',
-    group: 'app',
+    group: 'storage',
     label: 'Updates',
     description: 'Check for app updates, view release notes, and install new versions',
     icon: 'download',
@@ -172,7 +182,7 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
   },
   {
     id: 'capabilities',
-    group: 'app',
+    group: 'harness',
     label: 'Capabilities',
     description: 'Turn KOVA-WORK features on or off and control tool access mode',
     icon: 'sparkle',
@@ -222,7 +232,7 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     description: 'Allowlist required for verification, worktrees, and LSP diagnostics',
     icon: 'code',
     resettable: false,
-    keywords: ['repo', 'repository', 'trusted', 'allowlist', 'git', 'worktree', 'lsp', 'path'],
+    keywords: ['repo', 'repository', 'overrides', 'effective', 'trusted', 'allowlist', 'git', 'worktree', 'lsp', 'path'],
   },
   {
     id: 'cli',
@@ -235,7 +245,7 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
   },
   {
     id: 'schedules',
-    group: 'harness',
+    group: 'services',
     label: 'Schedules',
     description: 'Natural-language recurring missions, pause toggles, and targets',
     icon: 'calendar',
@@ -941,23 +951,27 @@ export function resolveTheme(mode: ThemeMode, prefersDark: boolean): 'light' | '
   return prefersDark ? 'dark' : 'light';
 }
 
-export const defaultReading = { size: 'default', spacing: 'default' } as const;
+export const defaultReading = { size: 'default', spacing: 'default', density: 'default' } as const;
 
 export function readReadingPreferences() {
   const size = safeGetItem('kova-chat-size');
   const spacing = safeGetItem('kova-chat-spacing');
+  const density = safeGetItem('kova-density');
   return {
+    density: density === 'compact' || density === 'roomy' ? density : defaultReading.density,
     size: size === 'large' || size === 'small' ? size : defaultReading.size,
     spacing: spacing === 'relaxed' || spacing === 'compact' ? spacing : defaultReading.spacing,
   };
 }
 
-export function applyReadingPreferences({ size, spacing }: ReturnType<typeof readReadingPreferences>) {
+export function applyReadingPreferences({ size, spacing, density }: ReturnType<typeof readReadingPreferences>) {
+  document.documentElement.dataset.density = density;
   document.documentElement.dataset.chatSize = size;
   document.documentElement.dataset.chatSpacing = spacing;
 }
 
 export function saveReadingPreferences(prefs: ReturnType<typeof readReadingPreferences>) {
+  safeSetItem('kova-density', prefs.density);
   safeSetItem('kova-chat-size', prefs.size);
   safeSetItem('kova-chat-spacing', prefs.spacing);
   applyReadingPreferences(prefs);

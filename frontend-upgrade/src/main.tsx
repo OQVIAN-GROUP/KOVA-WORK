@@ -62,7 +62,8 @@ import { emitToast } from './toastLogic';
 import { loadKits, mergeKits, saveKits, type KitItem, type KitKind } from './kits';
 import { CAPABILITIES_CHANGED_EVENT, loadCapabilities, saveCapabilities, type CapabilitiesState } from './capabilities';
 import { isValidRoomId } from './relayChat';
-import { applyReadingPreferences, readReadingPreferences, applyReducedMotion, applyTheme, formatSettingsHash, parseSettingsSectionFromHash, persistBrowserPreferences, readBrowserSettings } from './settingsLogic';
+import { useAdaptivePerformance } from "./PerformanceSettings";
+import { normalizeAppSettings, applyReadingPreferences, readReadingPreferences, applyReducedMotion, applyTheme, formatSettingsHash, parseSettingsSectionFromHash, persistBrowserPreferences, readBrowserSettings } from './settingsLogic';
 import './screens/settings.css';
 import './compact-type.css';
 import kovaLogo from './assets/kova-logo.png';
@@ -112,6 +113,11 @@ function App() {
   const [lastWorkspaceSection,setLastWorkspaceSection] = useState('Tasks');
   const [lastSection,setLastSection] = useState('KOVA Agent');
   const inSettings = section === 'Workspace settings';
+  useAdaptivePerformance();
+  const [visitedSettings, setVisitedSettings] = useState(false);
+  useEffect(() => {
+    if (inSettings) setVisitedSettings(true);
+  }, [inSettings]);
   const inOperations = section === 'Operations' || isOperationsTab(section);
   function navigateSection(rawNext: string) {
     if (rawNext === 'Appearance') {
@@ -147,6 +153,10 @@ function App() {
   const [threadPeekOpen,setThreadPeekOpen] = useState(() => safeGetItem('kova-sidebar-hidden') === 'false');
   const threadLibraryTrigger = useRef<HTMLButtonElement>(null);
   const [homeDraft,setHomeDraft] = useState('');
+  function insertDraft(text: string) {
+    setHomeDraft(prev => prev ? prev + '\n\n' + text : text);
+    navigateSection('KOVA Agent');
+  }
   const threadDrafts = useRef(new Map<string | null, string>());
   const [homeRunPrompt,setHomeRunPrompt] = useState('');
   const [homeRunIntent,setHomeRunIntent] = useState<'queue' | 'steer'>();
@@ -604,6 +614,20 @@ function App() {
       setPaletteStatus(String(reason));
     }
   }
+  useEffect(() => {
+    if (!available || inSettings || visitedSettings) return;
+    let live = true;
+    const initial = readBrowserSettings();
+    void invoke<unknown>('settings_get').then(raw => {
+      const current = readBrowserSettings();
+      if (!live || current.theme !== initial.theme || current.reducedMotion !== initial.reducedMotion) return;
+      const saved = normalizeAppSettings(raw);
+      applyTheme(saved.theme);
+      applyReducedMotion(saved.reducedMotion);
+      persistBrowserPreferences(saved);
+    }).catch(() => {}); // Keep cached preferences if the desktop bridge is offline.
+    return () => { live = false; };
+  }, [available, inSettings, visitedSettings]);
   useEffect(() => {
     const initial = readBrowserSettings();
     applyReadingPreferences(readReadingPreferences());
@@ -1086,6 +1110,7 @@ function App() {
     <div className="shell-content" id="kova-main-content" tabIndex={-1}>
     <div className="screen-container" hidden={inChat}>
       <div hidden={!inSettings}>
+        {(inSettings || visitedSettings) && <React.Suspense fallback={<p role="status">Loading settings…</p>}>
         <Settings
           visible={inSettings}
           activeWorkspaceId={workspaceId}
@@ -1097,6 +1122,7 @@ function App() {
           onNavigate={navigateSection}
           onBack={() => navigateSection(lastSection === 'Workspace settings' ? 'KOVA Agent' : lastSection)}
         />
+        </React.Suspense>}
       </div>
       {inOperations && (
         <OperationsHub
@@ -1113,8 +1139,8 @@ function App() {
       {section === 'Harness tools' && <HarnessTools />}
       {section === 'Context explorer' && <ContextExplorer />}
       {section === 'Terminal' && <Terminal />}
-      {section === 'Extensions' && <Extensions onOpenVault={() => openSettingsSection('vault')} />}
-      {section === 'MCP' && <Extensions key="mcp" mode="mcp" onOpenVault={() => openSettingsSection('vault')} />}
+      {section === 'Extensions' && <Extensions onInsertDraft={insertDraft} onOpenVault={() => openSettingsSection('vault')} />}
+      {section === 'MCP' && <Extensions onInsertDraft={insertDraft} key="mcp" mode="mcp" onOpenVault={() => openSettingsSection('vault')} />}
       {section === 'Plugins' && <Extensions key="plugins" mode="plugins" onOpenVault={() => openSettingsSection('vault')} />}
       {section === 'Skills' && <Extensions key="skills" mode="skills" onOpenVault={() => openSettingsSection('vault')} />}
       {section === 'Connectors' && <Connectors onNavigate={navigateSection} onOpenVault={() => openSettingsSection('vault')} />}
@@ -1289,18 +1315,18 @@ function App() {
     {memoryOpen && <MemoryBrowser workspaceId={workspaceId ?? workspace} available={available} onClose={() => setMemoryOpen(false)} />}
 
     </div>
-    <ShortcutsHelp open={shortcutsOpen} onClose={()=>setShortcutsOpen(false)} />
-    <ConnectProviderModal open={connectOpen} initialQuery={connectQuery} onClose={()=>setConnectOpen(false)} />
+    {shortcutsOpen && <React.Suspense fallback={null}><ShortcutsHelp open={shortcutsOpen} onClose={()=>setShortcutsOpen(false)} /></React.Suspense>}
+    {connectOpen && <React.Suspense fallback={null}><ConnectProviderModal open={connectOpen} initialQuery={connectQuery} onClose={()=>setConnectOpen(false)} /></React.Suspense>}
     <ToastCenter />
-    <FirstRunWizard open={wizardOpen} onClose={()=>setWizardOpen(false)} onComplete={()=>setWizardOpen(false)} onOpenSettings={section => { setWizardOpen(false); openSettingsSection(section); }} />
-    <CommandPalette
+    {wizardOpen && <React.Suspense fallback={null}><FirstRunWizard open={wizardOpen} onClose={()=>setWizardOpen(false)} onComplete={()=>setWizardOpen(false)} onOpenSettings={section => { setWizardOpen(false); openSettingsSection(section); }} /></React.Suspense>}
+    {paletteOpen && <React.Suspense fallback={null}><CommandPalette
       sections={sections}
       onNavigate={navigateSection}
       open={paletteOpen}
       onClose={()=>{ setPaletteOpen(false); setPaletteStatus(''); }}
       onAction={id => void handlePaletteAction(id)}
       statusMessage={paletteStatus}
-    />
+    /></React.Suspense>}
   </div>;
 }
 const root = createRoot(document.getElementById('root')!);

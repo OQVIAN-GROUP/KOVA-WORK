@@ -184,3 +184,19 @@ export function webhookPayloadPreview(payload: unknown, maxLength = 88): string 
   if (singleLine.length <= maxLength) return singleLine;
   return `${singleLine.slice(0, Math.max(0, maxLength - 1))}…`;
 }
+
+export function webhookIssueJob(payload: unknown) {
+  if (!isRecord(payload) || !isRecord(payload.issue)) return null;
+  const { number, title, body, labels } = payload.issue;
+  if (typeof number !== 'number' || !Number.isSafeInteger(number) || number < 1 ||
+      typeof title !== 'string' || !title.trim() || (body != null && typeof body !== 'string') ||
+      !Array.isArray(labels) || labels.length > 256) return null;
+  const names: string[] = [];
+  for (const label of labels) {
+    const name = isRecord(label) ? label.name : label;
+    if (typeof name !== 'string') return null;
+    names.push(name.trim().toLowerCase());
+  }
+  if (!names.includes('kova-auto')) return null;
+  return { issueNumber: number, title, body: body ?? '', labels: names };
+}

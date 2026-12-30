@@ -7,6 +7,7 @@ import {
   extensionKindLabel,
   formatManifestForDisplay,
   isLoopbackHost,
+  mcpPreviewText,
   parseMcpArgLine,
   parseMcpPrompts,
   parseMcpResources,
@@ -221,4 +222,22 @@ test('parseMcpResources and parseMcpPrompts handle wrapped RPC responses safely'
   assert.deepEqual(parseMcpPrompts({}), []);
   assert.match(screenSource, /mcp_server_resources/);
   assert.match(screenSource, /mcp_server_prompts/);
+});
+
+test('MCP preview preserves literal text, rejects binary and oversized content and tracks required inputs', () => {
+  const [prompt] = parseMcpPrompts([{ name: 'summarize', arguments: [{ name: 'path', required: true }, 'style'] }]);
+  assert.deepEqual(prompt.required, ['path']);
+  assert.equal(mcpPreviewText({ contents: [{ text: '<script>' }, { text: 'hello' }] }, false), '<script>\n\nhello');
+  assert.equal(mcpPreviewText({ messages: [{ content: { type: 'text', text: 'hello' } }] }, true), 'hello');
+  assert.throws(() => mcpPreviewText({ contents: [{ blob: 'abc' }] }, false));
+  assert.throws(() => mcpPreviewText({ contents: [{ text: 'a'.repeat(65537) }] }, false));
+  assert.throws(() => mcpPreviewText(null, true));
+});
+
+test('stdio and HTTP JSON-RPC envelopes expose resource and prompt results', () => {
+  const wrap = result => ({ jsonrpc: '2.0', id: 1, result });
+  assert.equal(parseMcpResources(wrap({ resources: [{ uri: 'docs:notes' }] }))[0].uri, 'docs:notes');
+  assert.equal(parseMcpPrompts(wrap({ prompts: [{ name: 'review' }] }))[0].name, 'review');
+  assert.equal(mcpPreviewText(wrap({ contents: [{ text: 'notes' }] }), false), 'notes');
+  assert.throws(() => parseMcpPrompts({ error: { message: 'failed' } }));
 });

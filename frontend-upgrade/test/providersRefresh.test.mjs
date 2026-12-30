@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { fetchProviderModels, groupModelsByProvider } from '../src/providersCatalog.ts';
+import { fetchProviderModels, filterCatalog, groupModelsByProvider } from '../src/providersCatalog.ts';
 
 function mockInvoke(success, models) {
   return async () => {
@@ -60,4 +60,25 @@ test('groupModelsByProvider groups models correctly', () => {
   assert.strictEqual(groups[0].models.length, 2);
   assert.strictEqual(groups[1].providerId, 'anthropic-api');
   assert.strictEqual(groups[1].models.length, 1);
+});
+test('catalog filters match live model names, free models and enabled providers', () => {
+  const providers = [
+    { id: 'a', label: 'Cloud', ready: true, enabled: false, authMethod: 'oauth' },
+    { id: 'b', label: 'Laptop', ready: true, enabled: true, authMethod: 'local' },
+  ];
+  const models = providers.map(({ id, label }) => ({
+    providerId: id, providerLabel: label, id, name: id === 'a' ? 'Orbit' : 'Local', free: id === 'a',
+  }));
+  assert.deepEqual(filterCatalog(providers, models, ' ORBIT ', 'Free'), { providers: [providers[0]], models: [models[0]] });
+  assert.deepEqual(filterCatalog(providers, models, '', 'Connected'), { providers: [providers[1]], models: [models[1]] });
+  assert.deepEqual(filterCatalog(providers, [], '', 'Subscription').providers, [providers[0]]);
+});
+
+test('single-provider refresh forwards only the requested provider ID', async () => {
+  const result = await fetchProviderModels(async (command, args) => {
+    assert.equal(command, 'providers_fetch_models');
+    assert.deepEqual(args, { providerId: 'openai-api' });
+    return [];
+  }, 'openai-api');
+  assert.equal(result.error, '');
 });

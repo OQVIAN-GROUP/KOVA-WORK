@@ -147,7 +147,8 @@ test('hash parsing, theme resolution, byte formatting, and meta parsing work cle
   assert.equal(parseSettingsSectionFromHash('#other'), null);
   assert.equal(formatSettingsHash('services'), '#settings=services');
   assert.equal(SETTINGS_GROUPS.length, 5);
-  assert.equal(SETTINGS_SECTIONS.length, 18);
+  assert.equal(SETTINGS_SECTIONS.length, 19);
+  assert.equal(parseSettingsSectionFromHash('#settings=performance'), 'performance');
   assert.equal(parseSettingsSectionFromHash('#settings=updates'), 'updates');
   assert.ok(filterSettingsSections('updater').some((s) => s.id === 'updates'));
   assert.ok(filterSettingsSections('release notes').some((s) => s.id === 'updates'));
@@ -264,13 +265,14 @@ test('new engine parity settings normalize, validate, diff, and reset cleanly', 
 
 test('reading preferences ignore unsupported stored values', () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  const values = { 'kova-chat-size': 'large', 'kova-chat-spacing': 'relaxed' };
+  const values = { 'kova-density': 'compact', 'kova-chat-size': 'large', 'kova-chat-spacing': 'relaxed' };
   Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: { getItem: key => values[key] } });
   try {
-    assert.deepEqual(readReadingPreferences(), { size: 'large', spacing: 'relaxed' });
+    assert.deepEqual(readReadingPreferences(), { size: 'large', spacing: 'relaxed', density: 'compact' });
+    values['kova-density'] = 'invalid';
     values['kova-chat-size'] = 'unknown';
     values['kova-chat-spacing'] = 'small';
-    assert.deepEqual(readReadingPreferences(), { size: 'default', spacing: 'default' });
+    assert.deepEqual(readReadingPreferences(), { size: 'default', spacing: 'default', density: 'default' });
   } finally {
     if (original) Object.defineProperty(globalThis, 'localStorage', original);
     else delete globalThis.localStorage;

@@ -1,5 +1,6 @@
 'use client';
 
+import { useMotionProfile } from '../PerformanceSettings';
 import {
   useEffect,
   useLayoutEffect,
@@ -617,6 +618,10 @@ const MagicBento = ({
     onItemClick,
     glow
   };
+  const profile = useMotionProfile();
+  const staticCards = disableAnimations || profile === 'Efficiency';
+  settings.disableAnimations = staticCards;
+  if (profile === 'Balanced') settings.particleCount = Math.min(6, settings.particleCount);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
@@ -1007,6 +1012,13 @@ const MagicBento = ({
       wake();
     });
     resizeObserver.observe(root);
+    if (!motion) {
+      root.addEventListener('keydown', onKeyDown);
+      return () => {
+        resizeObserver.disconnect();
+        root.removeEventListener('keydown', onKeyDown);
+      };
+    }
 
     const enter = () => {
       entered = true;
@@ -1105,7 +1117,7 @@ const MagicBento = ({
       root.removeEventListener('keydown', onKeyDown);
       engineRef.current = null;
     };
-  }, []);
+  }, [staticCards]);
 
   useIsomorphicLayoutEffect(() => {
     engineRef.current?.sync();
@@ -1125,8 +1137,8 @@ const MagicBento = ({
       ref={rootRef}
       className={`magic-bento ${className}`.trim()}
       data-autohide={textAutoHide ? '' : undefined}
-      data-motion={disableAnimations ? undefined : ''}
-      data-intro={intro && !disableAnimations ? '' : undefined}
+      data-motion={staticCards ? undefined : ''}
+      data-intro={intro && !staticCards ? '' : undefined}
       style={{
         ...vars({
           ...THEMES[palette],

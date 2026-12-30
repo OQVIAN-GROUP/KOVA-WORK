@@ -1,5 +1,6 @@
 'use client';
 
+import { useMotionProfile } from '../PerformanceSettings';
 import React, {
   isValidElement,
   useCallback,
@@ -291,6 +292,7 @@ export function EffortSelector({ efforts, index, onChange, onClose }: {
   onChange: (index: number) => void;
   onClose: () => void;
 }) {
+  const profile = useMotionProfile();
   return (
     <div className="prompt-bar__effort-frame" onKeyDown={event => {
       if (event.key === 'Escape') {
@@ -299,10 +301,12 @@ export function EffortSelector({ efforts, index, onChange, onClose }: {
         onClose();
       }
     }}>
-      <GooeyNav items={efforts.map(label => ({ label }))} activeIndex={index}
+      {profile === 'Efficiency' ? <select aria-label="Reasoning effort" value={index} onChange={e => onChange(e.target.selectedIndex)}>
+        {efforts.map((name, i) => <option key={name} value={i}>{name}</option>)}
+      </select> : <GooeyNav items={efforts.map(label => ({ label }))} activeIndex={index}
         onChange={onChange} radio theme="dark" size="md" frame
-        particleCount={15} spread={56} animationTime={600} timeVariance={300}
-        gooeyness={0.5} wobble={0.5} hoverEffect />
+        particleCount={profile === 'Quality' ? 15 : 5} spread={56} animationTime={profile === 'Quality' ? 600 : 300} timeVariance={300}
+        gooeyness={0.5} wobble={0.5} hoverEffect={profile === 'Quality'} />}
     </div>
   );
 }

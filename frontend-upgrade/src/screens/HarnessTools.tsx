@@ -28,6 +28,7 @@ import type {
   RunnerRetryPlan,
   RunnerStartResult,
 } from '../harnessOrchestration';
+import { isBudgetCheckResult, type BudgetCheckResult } from '../governorEvals';
 import './diagnostics.css';
 import './ops.css';
 import './ops-v1.css';
@@ -194,7 +195,7 @@ function TaskOrchestrationPanel({ repo, onWorktreesChanged }: { repo: string; on
   </section>;
 }
 
-function RetryPlanPanel({ repo }: { repo: string }) {
+function RetryPlanPanel({ repo, budgetRevision }: { repo: string; budgetRevision: number }) {
   const [agentId, setAgentId] = useState('');
   const [prompt, setPrompt] = useState('');
   const [lastError, setLastError] = useState('');
@@ -203,6 +204,31 @@ function RetryPlanPanel({ repo }: { repo: string }) {
   const [usedTurns, setUsedTurns] = useState('0');
   const [usedMinutes, setUsedMinutes] = useState('0');
   const [usedCost, setUsedCost] = useState('0');
+  const [check, setCheck] = useState<BudgetCheckResult | null>(null);
+  const [checkError, setCheckError] = useState('');
+
+  useEffect(() => {
+    setCheck(null);
+    setCheckError('');
+    if (!usedTurns || !usedMinutes || !usedCost) return;
+    let current = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const { usedTurns: turns, usedMinutes: minutes, usedCostUsd } = validateRetryNumbers({
+          attempt, maxAttempts, usedTurns, usedMinutes, usedCostUsd: usedCost,
+        });
+        const result = await invoke('harness_budget_check', { usedTurns: turns, usedMinutes: minutes, usedCostUsd });
+        if (!isBudgetCheckResult(result)) throw new Error('Invalid budget response');
+        if (current) setCheck(result);
+      } catch (reason) {
+        if (current) setCheckError(String(reason));
+      }
+    }, 300);
+    return () => {
+      current = false;
+      window.clearTimeout(timer);
+    };
+  }, [attempt, maxAttempts, usedTurns, usedMinutes, usedCost, budgetRevision]);
   const [plan, setPlan] = useState<RunnerRetryPlan | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -258,6 +284,12 @@ function RetryPlanPanel({ repo }: { repo: string }) {
         <label>Used minutes <input type="number" min={0} step="0.1" value={usedMinutes} disabled={busy} onChange={e => setUsedMinutes(e.target.value)} /></label>
         <label>Used cost (USD) <input type="number" min={0} step="0.01" value={usedCost} disabled={busy} onChange={e => setUsedCost(e.target.value)} /></label>
       </div>
+      {checkError && <p role="alert">{checkError}</p>}
+      {check && <p role="status">
+        <strong>{check.status === 'ok' ? 'Within budget' : check.allowed ? 'Budget warning' : 'Budget exceeded'}</strong>
+        {check.status !== 'ok' && ` · ${check.reason}`}
+        {check.allowed && ` · ${check.remainingTurns} turns · ${check.remainingMinutes.toFixed(1)} min · $${check.remainingCostUsd.toFixed(2)} left`}
+      </p>}
       <label>Prompt / task description <textarea rows={2} value={prompt} maxLength={HARNESS_MAX_PROMPT_CHARS} disabled={busy} onChange={e => { setPrompt(e.target.value); setError(''); }} /></label>
       <label>Last error (optional) <textarea rows={2} value={lastError} maxLength={4000} disabled={busy} onChange={e => setLastError(e.target.value)} /></label>
       <button type="submit" disabled={busy || !agentId.trim() || !prompt.trim()}>{busy ? 'Planning…' : 'Plan retry'}</button>
@@ -453,8 +485,9 @@ function HandoffPanel() {
   </section>;
 }
 
-function BudgetLoopGuardPanel() {
+function BudgetLoopGuardPanel({ onSaved }: { onSaved: () => void }) {
   const [budget, setBudget] = useState<HarnessBudgetState>({ maxTokens: 0, maxCostUsd: 0, maxTurns: 0, raw: {} });
+  const [minutes, setMinutes] = useState<number | null>(null);
   const [loopHistory, setLoopHistory] = useState('');
   const [loopResult, setLoopResult] = useState<LoopCheckView | null>(null);
   const [status, setStatus] = useState('');
@@ -464,7 +497,13 @@ function BudgetLoopGuardPanel() {
     setBusy(true);
     try {
       const raw = await invoke<unknown>('harness_budget_read');
-      setBudget(parseHarnessBudget(raw));
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Invalid saved limits');
+      const saved = parseHarnessBudget(raw);
+      // The editor and engine have different defaults when budgets.json is absent.
+      const limits = await invoke('harness_budget_check', { usedTurns: 0, usedMinutes: 0, usedCostUsd: 0 });
+      if (!isBudgetCheckResult(limits)) throw new Error('Invalid effective budget limits');
+      setBudget({ ...saved, maxTurns: limits.remainingTurns, maxCostUsd: limits.remainingCostUsd });
+      setMinutes(limits.remainingMinutes);
       setStatus('Budget limits loaded.');
     } catch (err) {
       setStatus(String(err));
@@ -477,8 +516,13 @@ function BudgetLoopGuardPanel() {
     event.preventDefault();
     setBusy(true);
     try {
-      const payload = buildBudgetPayload(budget);
-      await invoke('harness_budget_write', { payload });
+      if (minutes === null) return;
+      const current = await invoke('harness_budget_read');
+      if (JSON.stringify(current) !== JSON.stringify(budget.raw)) throw new Error('Limits changed. Load limits before saving.');
+      const payload = { ...budget.raw, ...buildBudgetPayload(budget), maxMinutes: minutes };
+      const saved = await invoke('harness_budget_write', { payload });
+      setBudget(parseHarnessBudget(saved));
+      onSaved();
       setStatus('Budget limits saved.');
     } catch (err) {
       setStatus(String(err));
@@ -504,11 +548,14 @@ function BudgetLoopGuardPanel() {
     <section className="kova-ops-panel">
       <h2>Budget &amp; loop guard</h2>
       <form className="settings-form" onSubmit={save}>
-        <label>Max tokens <input type="number" min={0} value={budget.maxTokens} onChange={e => setBudget(b => ({ ...b, maxTokens: Number(e.target.value) }))} /></label>
-        <label>Max cost (USD) <input type="number" min={0} step="0.01" value={budget.maxCostUsd} onChange={e => setBudget(b => ({ ...b, maxCostUsd: Number(e.target.value) }))} /></label>
-        <label>Max turns <input type="number" min={0} value={budget.maxTurns} onChange={e => setBudget(b => ({ ...b, maxTurns: Number(e.target.value) }))} /></label>
+        {minutes !== null && <>
+          <label>Max tokens <input type="number" disabled={busy} min={0} value={budget.maxTokens} onChange={e => setBudget(b => ({ ...b, maxTokens: Number(e.target.value) }))} /></label>
+          <label>Max cost (USD) <input type="number" disabled={busy} min={0} max={1000} step="0.01" value={budget.maxCostUsd} onChange={e => setBudget(b => ({ ...b, maxCostUsd: Number(e.target.value) }))} /></label>
+          <label>Max turns <input type="number" disabled={busy} min={1} max={10000} value={budget.maxTurns} onChange={e => setBudget(b => ({ ...b, maxTurns: Number(e.target.value) }))} /></label>
+          <label>Max minutes <input type="number" disabled={busy} min={1} max={10080} value={minutes} onChange={e => setMinutes(Number(e.target.value))} /></label>
+        </>}
         <button type="button" disabled={busy} onClick={() => void refresh()}>Load limits</button>
-        <button type="submit" disabled={busy}>Save limits</button>
+        <button type="submit" disabled={busy || minutes === null}>Save limits</button>
       </form>
       <div className="settings-form">
         <label>Loop history (one action per line) <textarea rows={3} value={loopHistory} onChange={e => setLoopHistory(e.target.value)} /></label>
@@ -693,6 +740,7 @@ function HooksEditorPanel({ repo }: { repo: string }) {
 }
 
 export default function HarnessTools() {
+  const [budgetRevision, setBudgetRevision] = useState(0);
   const [repos, setRepos] = useState<string[]>([]);
   const [repo, setRepo] = useState('');
   const [path, setPath] = useState('');
@@ -823,8 +871,8 @@ export default function HarnessTools() {
     <TaskOrchestrationPanel repo={repo} onWorktreesChanged={() => { void refreshTrees().catch(reason => setError(String(reason))); }} />
     <LeasePanel />
     <HandoffPanel />
-    <RetryPlanPanel repo={repo} />
-    <BudgetLoopGuardPanel />
+    <RetryPlanPanel repo={repo} budgetRevision={budgetRevision} />
+    <BudgetLoopGuardPanel onSaved={() => setBudgetRevision(n => n + 1)} />
     <HiveViewerPanel />
     <HooksEditorPanel repo={repo} />
     <section className="kova-ops-panel"><h2>Desktop tool readiness</h2>

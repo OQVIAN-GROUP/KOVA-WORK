@@ -128,6 +128,6 @@ test('KovaWorkRun routes engine updates through the batcher and flushes terminal
   assert.match(source, /if \(res\.done \|\| res\.pendingApproval \|\| res\.pendingQuestion \|\| res\.contextCompacting\) snapshotBatcher\.pushImmediate\(res\);/);
   assert.match(source, /else snapshotBatcher\.push\(res\);/);
   assert.match(source, /listen<EnginePoll>\('engine-run-update', ev => \{\s*queueEngineSnapshot\(ev\.payload\);/);
-  assert.match(source, /invoke<EnginePoll>\('engine_run_poll', \{ runId \}\)\.then\(res => \{\s*queueEngineSnapshot\(res\);/);
+  assert.match(source, /invoke<EnginePoll>\('engine_run_poll', \{ runId \}\)\.then\(res => \{\s*if \(requested === revision \|\| res.done\) queueEngineSnapshot\(res\);/);
   assert.match(source, /snapshotBatcher\.cancel\(\);/);
 });

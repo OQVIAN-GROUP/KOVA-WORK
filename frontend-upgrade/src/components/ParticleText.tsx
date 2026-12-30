@@ -1,14 +1,17 @@
+import { useMotionProfile } from '../PerformanceSettings';
 import { useEffect, useRef } from 'react';
 import './ParticleText.css';
 import { particleGather, particleRepel } from './particleTextMotion';
 
 type Particle = { x: number; y: number; sx: number; sy: number; phase: number };
 export function ParticleText({ text = 'KOVA WORK' }: { text?: string }) {
+  const profile = useMotionProfile();
   const host = useRef<HTMLSpanElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const label = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
+    if (profile === "Efficiency") return;
     const el = host.current, surface = canvas.current, word = label.current;
     const ctx = surface?.getContext('2d');
     if (!el || !surface || !word || !ctx) return;
@@ -46,7 +49,8 @@ export function ParticleText({ text = 'KOVA WORK' }: { text?: string }) {
       ink.fillText(text, width / 2, height / 2);
       const pixels = ink.getImageData(0, 0, mask.width, mask.height).data;
       particles = [];
-      for (let y = 0; y < mask.height; y += 4) for (let x = 0; x < mask.width; x += 4) {
+      const step = profile === 'Balanced' ? 5 : 4;
+      for (let y = 0; y < mask.height; y += step) for (let x = 0; x < mask.width; x += step) {
         if (pixels[(y * mask.width + x) * 4 + 3] < 128) continue;
         const phase = (x * 13 + y * 7) % 101;
         const angle = phase * 2.39996;
@@ -123,7 +127,7 @@ export function ParticleText({ text = 'KOVA WORK' }: { text?: string }) {
       el.removeEventListener('pointermove', move); el.removeEventListener('pointerleave', leave); el.removeEventListener('pointerdown', click);
       el.removeAttribute('data-ready');
     };
-  }, [text]);
+  }, [text, profile]);
 
   return <span className="particle-text" ref={host}>
     <span className="particle-text__label" ref={label}>{text}</span>
