@@ -395,6 +395,31 @@ pub fn harness_trusted_repos_list(lock: State<'_, HarnessLock>) -> Result<Vec<St
     read_trusted_repos()
 }
 
+/// Ensures a directory selected explicitly for a headless CLI run is present in
+/// the trusted repository list, using the same canonicalized storage format as
+/// the desktop command. Returns the canonical path string.
+pub(crate) fn trust_repo_for_cli(path: &Path) -> Result<String, String> {
+    let canonical = fs::canonicalize(path)
+        .map_err(|e| format!("invalid --cwd path: {e}"))?;
+    if !canonical.is_dir() {
+        return Err("--cwd must be a directory".to_string());
+    }
+    let norm = canonical.to_string_lossy().to_string();
+    let mut repos = read_trusted_repos()?;
+    if !repos.iter().any(|r| r == &norm) {
+        if repos.len() >= 64 {
+            return Err("trusted repo limit reached".to_string());
+        }
+        repos.push(norm.clone());
+        write_json_atomic(
+            &trusted_repos_path()?,
+            &json!({ "repos": repos }),
+            MAX_HARNESS_JSON_BYTES,
+        )?;
+    }
+    Ok(norm)
+}
+
 #[tauri::command]
 pub fn harness_trusted_repo_add(
     lock: State<'_, HarnessLock>,
