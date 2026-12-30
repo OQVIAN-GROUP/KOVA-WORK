@@ -1,0 +1,138 @@
+{
+  "issue": 439,
+  "title": "[Backend/Security] Optional kernel-level command sandboxing (bwrap/Landlock on Linux, Seatbelt on macOS)",
+  "date": "2026-12-31",
+  "tester": "@hsaif2208-a11y",
+  "host": {
+    "os": "Windows 11 Home 10.0.26300 x64",
+    "linux": "no Linux host - portable planner tests run on Windows/CI; the Linux-only Landlock runtime test and bwrap tests are compiled and run in CI on ubuntu-latest"
+  },
+  "repoPath": "D:\\Kova\\KOVA-AGENT",
+  "base": {
+    "branch": "main",
+    "commit": "134603c"
+  },
+  "before": {
+    "summary": "run_command could only be wrapped in a single boolean workspace-write-style mode (sandboxEnabled / KOVA_SANDBOX): Linux bwrap only (no read-only mode, no Landlock backend), macOS Seatbelt workspace-write profile only, no read-only/danger-full-access modes, no network-restriction feasibility check (Landlock ABI), no fallback diagnostic on the tool output (silently unsandboxed on Windows or when bwrap/sandbox-exec was missing), and harness_sandbox_status carried no mode/effective/enforced/fallback fields.",
+    "modes": [
+      "workspace-write (implicit only)"
+    ],
+    "linuxBackends": [
+      "bwrap"
+    ],
+    "linuxLandlock": false,
+    "fallbackDiagnosticInToolOutput": false
+  },
+  "after": {
+    "summary": "SandboxMode {read-only, workspace-write, danger-full-access} in IntentPolicyConfig (sandboxMode, default workspace-write; sandboxEnabled remains the master switch) + KOVA_SANDBOX / KOVA_SANDBOX_MODE env overrides. Backend detection: Linux bwrap preferred else in-process Landlock (raw landlock_create_ruleset/add_rule/restrict_self syscalls applied in Command pre_exec; ABI >= 4 required when allowNetwork=false), macOS Seatbelt sandbox-exec, Windows/other none. Read-only restricts writes to /tmp + /dev/null; workspace-write allows cwd + /tmp + /dev/null; danger-full-access never wraps. Network toggle honored via bwrap --unshare-net, Seatbelt (deny network*) and Landlock TCP bind/connect denial (ABI >= 4). Graceful fallback appends a clear `[sandbox] sandbox mode '<mode>' requested but not enforced: <reason>` line to run_command output and exposes diagnostic/enforced/fallbackReason via harness_sandbox_status + harness_sandbox_preview.",
+    "touchedFiles": [
+      "src-tauri/src/governor.rs",
+      "src-tauri/src/agent_engine.rs",
+      "docs/SANDBOXING.md"
+    ]
+  },
+  "tests": {
+    "new": [
+      {
+        "name": "governor::spam_tests::sandbox_mode_parse_resolve_and_policy_defaults",
+        "status": "ok"
+      },
+      {
+        "name": "governor::spam_tests::plan_sandbox_command_bwrap_modes_and_network_toggle",
+        "status": "ok"
+      },
+      {
+        "name": "governor::spam_tests::plan_sandbox_command_seatbelt_profiles_by_mode",
+        "status": "ok"
+      },
+      {
+        "name": "governor::spam_tests::plan_sandbox_command_landlock_backend_and_fallbacks",
+        "status": "ok"
+      },
+      {
+        "name": "governor::spam_tests::landlock_write_roots_follow_sandbox_mode",
+        "status": "ok"
+      },
+      {
+        "name": "governor::spam_tests::append_sandbox_diagnostic_adds_only_fallback_reason",
+        "status": "ok"
+      }
+    ],
+    "newLinuxOnly": [
+      {
+        "name": "governor::spam_tests::landlock_sandbox_restricts_writes_and_network",
+        "status": "cfg(target_os=linux) - runs in CI ubuntu-latest when the kernel exposes Landlock; skipped on Windows"
+      },
+      {
+        "name": "governor::spam_tests::bwrap_sandbox_args_isolate_root_and_bind_repo_cwd / bwrap_unshare_net_toggles_with_allow_network / bwrap_sandbox_executes_in_cwd_and_blocks_writes_outside_cwd",
+        "status": "cfg(target_os=linux) - run in CI ubuntu-latest; last one skips when bwrap is not installed"
+      }
+    ],
+    "existingRelated": [
+      {
+        "name": "governor::spam_tests::seatbelt_profile_and_sandbox_status_work",
+        "status": "ok"
+      },
+      {
+        "name": "governor::spam_tests::sandbox_preview_command_returns_backend_and_args",
+        "status": "ok"
+      },
+      {
+        "name": "governor::spam_tests::windows_job_object_policy_enforces_limits_and_network_flag",
+        "status": "ok"
+      }
+    ],
+    "fullLibSuite": {
+      "command": "cargo test --lib --manifest-path D:\\Kova\\KOVA-AGENT\\src-tauri\\Cargo.toml",
+      "passed": 528,
+      "failed": 0,
+      "ignored": 0,
+      "note": "baseline on 134603c is 522 tests; +6 portable new = 528 on Windows (Linux adds the cfg(target_os=linux) Landlock runtime test)"
+    },
+    "clippy": {
+      "command": "cargo clippy --lib --tests --no-deps",
+      "warnings": 0,
+      "clean": true
+    },
+    "checkBins": {
+      "command": "cargo check --bins",
+      "exit": 0
+    }
+  },
+  "checks": {
+    "modesAndPolicy": {
+      "sandbox_mode_parse_and_serde": true,
+      "policy_default_and_backward_compat": true,
+      "env_overrides_resolve": true
+    },
+    "commandConstruction": {
+      "bwrap_workspace_write_args_and_network_toggle": true,
+      "bwrap_read_only_no_workspace_bind": true,
+      "seatbelt_profiles_by_mode_and_network": true,
+      "landlock_backend_preference_and_abi_gating": true,
+      "landlock_write_roots_by_mode": true
+    },
+    "fallbackDiagnostics": {
+      "linux_without_backend_fallback": true,
+      "macos_without_sandbox_exec_fallback": true,
+      "windows_fallback_reason": true,
+      "danger_full_access_never_wrapped_no_diagnostic": true,
+      "append_sandbox_diagnostic_helper": true
+    },
+    "existingAndSuite": {
+      "existing_sandbox_tests_pass": true,
+      "all_new_tests_pass": true,
+      "full_lib_suite_green": true,
+      "clippy_zero_warnings": true,
+      "check_bins_ok": true
+    }
+  },
+  "verdict": "PASS (portable tests on Windows)",
+  "caveats": [
+    "No Linux host/WSL/Docker on the QA box: the Landlock backend (raw syscalls in pre_exec) and bwrap wrapping are cfg(target_os=linux) and are compiled/executed only by CI ubuntu-latest; the command-construction planner (bwrap args, Seatbelt profiles, Landlock backend choice, fallback diagnostics) is platform-parameterized and fully unit-tested on Windows.",
+    "Windows has no bwrap/Landlock/Seatbelt backend: requesting a confined mode on Windows falls back gracefully with the `[sandbox] ... requested but not enforced` diagnostic in the run_command output (covered by planner + append helper tests); only the existing job-object policy metadata is reported.",
+    "Network restriction: bwrap uses --unshare-net and Seatbelt denies network*; Landlock enforces TCP bind/connect denial only on ABI >= 4 (Linux >= 6.7) - on older kernels with bwrap missing the sandbox refuses to claim enforcement and falls back with a diagnostic.",
+    "The run_command integration passes the repo root as the sandbox cwd (existing behaviour); an explicit run_command `cwd` subdirectory is still inside the workspace but the sandbox bind/chdir and Landlock roots are computed from the repo root.",
+    "macOS Seatbelt wrapping is unit-tested for profile/args construction only (no macOS host)."
+  ]
+}
