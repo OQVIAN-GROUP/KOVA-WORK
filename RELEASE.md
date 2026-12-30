@@ -1,7 +1,15 @@
-# KOVA AGENT v0.10.0
+# KOVA AGENT v0.10.1
 
-Current release: **`v0.10.0`**
+Current release: **`v0.10.1`**
 Repository: https://github.com/OQVIAN-GROUP/KOVA-WORK
+
+## What Improved in v0.10.1 (Linux & Windows)
+
+- **Resilient Recovery & Live Retry UX:** Automatic in-loop recovery for thinking/output-token exhaustion and truncated tool arguments, mid-reply `length`/`max_tokens`/`MAX_TOKENS` auto-continuation (up to 2 turns), and live inline retry status banner with ticking countdown (`Retrying in Xs · attempt #N/5`).
+- **Repo-Layered Settings & Permission Enforcement:** 3-tier settings (`global → repo → local`) with escalation guard, `PermissionRules` (`allow`/`ask`/`deny` with `deny > ask > allow`) merged from `.claude`/`.kova` settings files, and all new knobs (`defaultPermissionMode`, `commandTimeoutSecs`, `inlineOutputCapBytes`, `auxiliaryModel`, `fallbackProviders`, `customProviders`, `env`) wired end-to-end across engine and Settings UI with matching section resets.
+- **Streamable HTTP MCP, Resources & Prompts:** Streamable HTTP MCP client with warm session pooling and SSE parsing, 4 read-only MCP engine tools (`mcp_list_resources`, `mcp_read_resource`, `mcp_list_prompts`, `mcp_get_prompt`), and **Resources** / **Prompts** inspection buttons in Extensions UI.
+- **Multimodal Vision, PDF Reads & Parallel Execution:** End-to-end image attachments and visual `read_file` across Gemini/Anthropic/OpenAI protocols, PDF text extraction in `read_file`, mixed-turn contiguous parallel read-only tool execution with per-thread child handles and hook/rule parity, per-session shell `cwd` & safe `export`/`unset` persistence, and scrubbed disk overflow across read/search/diff/fetch tools.
+- **Verification:** `499` Rust lib + `3` `ox-ctx` tests, `cargo clippy -- -D warnings` (0 warnings), `510/510` frontend tests, and `vite build` passing.
 
 ## What Improved in v0.10.0 (Linux & Windows)
 
