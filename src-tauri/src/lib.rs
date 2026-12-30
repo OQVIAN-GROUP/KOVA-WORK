@@ -23,6 +23,7 @@ pub mod job_queue;
 pub mod lsp_diag;
 mod pty;
 pub mod pipeline;
+pub mod project_config;
 pub mod providers;
 mod relay;
 pub mod router;
@@ -136,6 +137,7 @@ pub fn run() {
             config::config_write,
             config::settings_get,
             config::settings_get_for_repo,
+            project_config::project_config_get,
             config::settings_update,
             config::settings_reset,
             config::settings_meta,
