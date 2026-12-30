@@ -87,6 +87,7 @@ export interface AppSettings {
   reducedMotion: boolean;
   sidebarDefaultHidden: boolean;
   showFloatingAgent: boolean;
+  postTaskDistillation: boolean;
   defaultRelaySender: string;
   defaultWorkspaceId: string | null;
   autoCompactThresholdPct: number;
@@ -389,6 +390,7 @@ export function defaultAppSettings(): AppSettings {
     reducedMotion: false,
     sidebarDefaultHidden: false,
     showFloatingAgent: false,
+    postTaskDistillation: false,
     defaultRelaySender: '',
     defaultWorkspaceId: null,
     autoCompactThresholdPct: 85,
@@ -585,6 +587,7 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
   base.reducedMotion = readBool(obj.reducedMotion, base.reducedMotion);
   base.sidebarDefaultHidden = readBool(obj.sidebarDefaultHidden, base.sidebarDefaultHidden);
   base.showFloatingAgent = readBool(obj.showFloatingAgent, base.showFloatingAgent);
+  base.postTaskDistillation = readBool(obj.postTaskDistillation, base.postTaskDistillation);
   if (typeof obj.defaultRelaySender === 'string') {
     base.defaultRelaySender = sanitizeFallbackSender(obj.defaultRelaySender);
   }
@@ -793,6 +796,10 @@ export function diffSettingsPatch(saved: AppSettings, draft: AppSettings): { pat
     patch.showFloatingAgent = draft.showFloatingAgent;
     count += 1;
   }
+  if (draft.postTaskDistillation !== saved.postTaskDistillation) {
+    patch.postTaskDistillation = draft.postTaskDistillation;
+    count += 1;
+  }
 
   const savedSender = saved.defaultRelaySender.trim();
   const draftSender = draft.defaultRelaySender.trim();
@@ -913,6 +920,7 @@ export function resetSettingsSection(current: AppSettings, section: ResettableSe
   switch (section) {
     case 'general':
       next.showFloatingAgent = defaults.showFloatingAgent;
+      next.postTaskDistillation = defaults.postTaskDistillation;
       next.defaultRelaySender = defaults.defaultRelaySender;
       next.autoCompactThresholdPct = defaults.autoCompactThresholdPct;
       next.defaultReasoningEffort = defaults.defaultReasoningEffort;
@@ -935,6 +943,7 @@ export function resetSettingsSection(current: AppSettings, section: ResettableSe
       next.inlineOutputCapBytes = defaults.inlineOutputCapBytes;
       next.env = defaults.env;
       next.customProviders = defaults.customProviders;
+      next.postTaskDistillation = defaults.postTaskDistillation;
       break;
     case 'notifications':
       next.notifications = defaults.notifications;

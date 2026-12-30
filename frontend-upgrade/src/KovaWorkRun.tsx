@@ -56,6 +56,8 @@ type EngineToolOutcome = { call_id: string; name: string; ok: boolean; output: s
 type TodoItem = { id: string; content: string; status: 'pending' | 'in_progress' | 'completed' };
 type FollowUp = { prompt: string; effort?: string; images?: Array<{ mediaType: string; dataBase64: string }> };
 type EngineUsage = { inputTokens: number; outputTokens: number; totalTokens: number; contextTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number };
+type DistillationEntry = { kind: 'skill' | 'memory' | 'user' | string; action: string; title: string; path: string };
+type DistillationNotice = { entries: DistillationEntry[]; ts: number; sessionId?: string };
 type EngineHandle = { runId: string; sessionId: string };
 type EnginePoll = {
   runId: string;
@@ -485,6 +487,7 @@ function KovaWorkRun({
     onFileChangesChange(fileHistory);
   }, [fileHistory, onFileChangesChange]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [distillationNotice, setDistillationNotice] = useState<DistillationNotice | null>(null);
   const offsetRef = useRef(0);
   const saveTimerRef = useRef<number | null>(null);
   const dirtyPersistRef = useRef(false);
@@ -2011,12 +2014,59 @@ function KovaWorkRun({
         </div>
   ) : null;
 
+  useEffect(() => {
+    if (!available) return;
+    let alive = true;
+    let unlisten: (() => void) | null = null;
+    void listen<DistillationNotice>('post-task-distillation', ev => {
+      if (!alive) return;
+      const payload = ev.payload;
+      if (!payload || !Array.isArray(payload.entries) || payload.entries.length === 0) return;
+      setDistillationNotice(payload);
+      const labels = payload.entries.map(entry => entry.title).slice(0, 3).join(' · ');
+      emitToast({
+        category: 'research_complete',
+        title: payload.entries.some(entry => entry.kind === 'skill') ? 'Post-task skill/memory saved' : 'Post-task memory updated',
+        body: labels,
+        actionLabel: onOpenMemory ? 'Open memory' : undefined,
+        onAction: onOpenMemory,
+      });
+    }).then(fn => {
+      if (alive) unlisten = fn;
+      else fn();
+    }).catch(() => {});
+    return () => {
+      alive = false;
+      if (unlisten) unlisten();
+    };
+  }, [available, onOpenMemory]);
+
   const todoList = findLatestTodoList(turns);
   const todoDoneCount = todoList ? todoList.filter(item => item.status === 'completed').length : 0;
 
   return (
     <div className="kova-transcript">
     <section ref={runScrollRef} onScroll={handleRunScroll} className="kova-run" aria-label="Live agent output">
+      {distillationNotice && (
+        <div className="kova-distill-pill" role="status" aria-live="polite">
+          <Icon name="sparkle" size={13} />
+          <span>
+            Post-task review:{' '}
+            {distillationNotice.entries.map(entry => {
+              const kindLabel = entry.kind === 'skill' ? 'skill' : entry.kind === 'user' ? 'USER.md' : 'MEMORY.md';
+              return `${entry.action} ${kindLabel}`;
+            }).join(' · ')}
+          </span>
+          {onOpenMemory && (
+            <button type="button" className="kova-distill-action" onClick={() => onOpenMemory()}>
+              Open memory
+            </button>
+          )}
+          <button type="button" className="kova-distill-dismiss" aria-label="Dismiss post-task review notice" onClick={() => setDistillationNotice(null)}>
+            ×
+          </button>
+        </div>
+      )}
       {interruptedRun && turns.length === 0 && !running && !trustPrompt && (
         <div className="kova-trust-card" role="status" aria-label="Interrupted run">
           <strong className="kova-trust-title">Interrupted run detected</strong>

@@ -5,6 +5,7 @@ mod audit;
 pub mod browser;
 mod bundle;
 mod checkpoint;
+pub mod cli;
 mod comms;
 mod config;
 pub mod context;
@@ -18,11 +19,15 @@ mod features;
 mod fs_ops;
 pub mod governor;
 pub mod harness;
+pub mod instruction_files;
 mod hive;
 pub mod job_queue;
 pub mod lsp_diag;
+pub mod messaging_gateway;
 mod pty;
 pub mod pipeline;
+pub mod post_task;
+pub mod project_config;
 pub mod providers;
 mod relay;
 pub mod router;
@@ -136,6 +141,7 @@ pub fn run() {
             config::config_write,
             config::settings_get,
             config::settings_get_for_repo,
+            project_config::project_config_get,
             config::settings_update,
             config::settings_reset,
             config::settings_meta,
@@ -290,6 +296,7 @@ pub fn run() {
             agent_engine::engine_subagent_worktree_merge,
             agent_engine::engine_subagent_worktree_batch,
             agent_engine::engine_subagent_worktree_list,
+            instruction_files::subagent_personas_list,
             agent_engine::engine_code_symbols,
             agent_engine::engine_code_search_ranked,
             agent_engine::engine_model_profile,
@@ -391,9 +398,16 @@ pub fn run() {
             relay::relay_e2e_safety_number,
             relay::relay_e2e_encrypt,
             relay::relay_e2e_decrypt,
+            post_task::post_task_distillations_recent,
+            messaging_gateway::gateway_configs_list,
+            messaging_gateway::gateway_config_get,
+            messaging_gateway::gateway_config_set,
+            messaging_gateway::gateway_credential_set,
+            messaging_gateway::gateway_ingest_webhook,
         ])
         .setup(|app| {
             browser::init_app_handle(app.handle().clone());
+            post_task::init_app_handle(app.handle().clone());
             harness::spawn_routine_scheduler(app.handle().clone());
             Ok(())
         })
