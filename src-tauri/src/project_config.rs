@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MAX_PROJECT_CONFIG_BYTES: u64 = 1024 * 1024;
 const MAX_PROJECT_PROVIDERS: usize = 32;
@@ -859,6 +859,7 @@ pub fn project_config_summary(repo_root: Option<&Path>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temp_dir(label: &str) -> PathBuf {
