@@ -3725,6 +3725,7 @@ fn format_search_results(query: &str, source: &str, items: &[(String, String, St
 }
 
 fn run_web_search(
+    repo_root: Option<&Path>,
     query: &str,
     limit: usize,
     cancelled: &AtomicBool,
@@ -3735,7 +3736,7 @@ fn run_web_search(
     }
     let clamped_limit = limit.clamp(1, 50);
 
-    let preferred = crate::config::settings_get()
+    let preferred = crate::config::get_settings_for_repo(repo_root)
         .map(|s| s.preferred_search_provider.trim().to_ascii_lowercase())
         .unwrap_or_else(|_| "auto".to_string());
 
@@ -4827,6 +4828,70 @@ fn is_parallel_read_only_tool(name: &str) -> bool {
     )
 }
 
+fn tool_inline_output_cap(repo_root: &Path, default_cap: usize) -> usize {
+    if repo_root.as_os_str().is_empty() {
+        return default_cap;
+    }
+    crate::config::get_settings_for_repo(Some(repo_root))
+        .ok()
+        .map(|s| s.inline_output_cap_bytes.clamp(4_096, 1_048_576))
+        .unwrap_or(default_cap)
+}
+
+fn load_repo_permission_rules(repo_root: &Path) -> crate::governor::PermissionRules {
+    let mut rules = crate::governor::PermissionRules::default();
+    if repo_root.as_os_str().is_empty() {
+        return rules;
+    }
+    let Ok(canon_root) = fs::canonicalize(repo_root) else {
+        return rules;
+    };
+    for rel in [
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+        ".kova/settings.json",
+        ".kova/settings.local.json",
+    ] {
+        let candidate = canon_root.join(rel);
+        let Ok(canon_file) = fs::canonicalize(&candidate) else {
+            continue;
+        };
+        if !canon_file.starts_with(&canon_root) || !canon_file.is_file() {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&canon_file) else {
+            continue;
+        };
+        if meta.len() > 128 * 1024 {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&canon_file) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+            continue;
+        };
+        let Some(perms) = val.get("permissions").and_then(Value::as_object) else {
+            continue;
+        };
+        for (field, target) in [
+            ("allow", &mut rules.allow),
+            ("ask", &mut rules.ask),
+            ("deny", &mut rules.deny),
+        ] {
+            if let Some(arr) = perms.get(field).and_then(Value::as_array) {
+                for item in arr.iter().filter_map(Value::as_str) {
+                    let trimmed = item.trim();
+                    if !trimmed.is_empty() && !target.iter().any(|existing| existing == trimmed) {
+                        target.push(trimmed.to_string());
+                    }
+                }
+            }
+        }
+    }
+    rules
+}
+
 fn shell_cwd_is_contained(repo_root: &Path, saved: &Path) -> bool {
     match (fs::canonicalize(repo_root), fs::canonicalize(saved)) {
         (Ok(canon_root), Ok(canon_saved)) => {
@@ -4986,7 +5051,10 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                     if txt.trim().is_empty() {
                         return Ok(format!("[PDF {rel}: no extractable text found]"));
                     }
-                    return Ok(cap_or_overflow_tool_output(&format!("[PDF: {rel}]\n{txt}"), MAX_TOOL_OUTPUT_BYTES));
+                    return Ok(cap_or_overflow_tool_output(
+                        &format!("[PDF: {rel}]\n{txt}"),
+                        tool_inline_output_cap(repo_root, MAX_TOOL_OUTPUT_BYTES),
+                    ));
                 }
                 return Err(format!("Refusing to read binary file: {rel}"));
             }
@@ -5019,7 +5087,10 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 .collect::<Vec<_>>()
                 .join("\n");
             let out = format!("{header}\n{body}");
-            Ok(cap_or_overflow_tool_output(&out, MAX_TOOL_OUTPUT_BYTES))
+            Ok(cap_or_overflow_tool_output(
+                &out,
+                tool_inline_output_cap(repo_root, MAX_TOOL_OUTPUT_BYTES),
+            ))
         })(),
         "write_file" => {
             (|| -> Result<String, String> {
@@ -5804,11 +5875,17 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                     .map(str::to_string)
                     .collect();
                 let header = format!("[Found {} file(s)]\n", files.len());
-                cap_or_overflow_tool_output(&format!("{header}{}", files.join("\n")), MAX_TOOL_OUTPUT_BYTES)
+                cap_or_overflow_tool_output(
+                    &format!("{header}{}", files.join("\n")),
+                    tool_inline_output_cap(repo_root, MAX_TOOL_OUTPUT_BYTES),
+                )
             } else {
                 let suffix = if matches.len() >= max { "+ (capped)" } else { "" };
                 let header = format!("[Found {}{suffix} match(es)]\n", matches.len());
-                cap_or_overflow_tool_output(&format!("{header}{}", matches.join("\n")), MAX_TOOL_OUTPUT_BYTES)
+                cap_or_overflow_tool_output(
+                    &format!("{header}{}", matches.join("\n")),
+                    tool_inline_output_cap(repo_root, MAX_TOOL_OUTPUT_BYTES),
+                )
             })
         })(),
         "git_status_diff" => (|| -> Result<String, String> {
@@ -5885,7 +5962,7 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 }
                 return Ok(cap_or_overflow_tool_output(
                     &String::from_utf8_lossy(&out.stdout),
-                    MAX_TOOL_OUTPUT_BYTES,
+                    tool_inline_output_cap(repo_root, MAX_TOOL_OUTPUT_BYTES),
                 ));
             }
             let mut status_cmd = no_window(Command::new("git"));
@@ -5949,7 +6026,10 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 String::from_utf8_lossy(&status.stdout),
                 String::from_utf8_lossy(&diff.stdout)
             );
-            Ok(cap_or_overflow_tool_output(&combined, MAX_TOOL_OUTPUT_BYTES))
+            Ok(cap_or_overflow_tool_output(
+                &combined,
+                tool_inline_output_cap(repo_root, MAX_TOOL_OUTPUT_BYTES),
+            ))
         })(),
         "start_preview" => (|| -> Result<String, String> {
             let path = call
@@ -6766,7 +6846,7 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 .and_then(Value::as_u64)
                 .unwrap_or(6)
                 .clamp(1, 50) as usize;
-            let out = run_web_search(query, limit, cancelled, active_child)?;
+            let out = run_web_search(Some(repo_root), query, limit, cancelled, active_child)?;
             Ok(cap_utf8(&out, MAX_TOOL_OUTPUT_BYTES))
         })(),
         "web_fetch" => (|| -> Result<String, String> {
@@ -6782,7 +6862,10 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let out = run_web_fetch(url, render_js, cancelled, active_child)?;
-            Ok(cap_or_overflow_tool_output(&out, MAX_TOOL_OUTPUT_BYTES))
+            Ok(cap_or_overflow_tool_output(
+                &out,
+                tool_inline_output_cap(repo_root, MAX_TOOL_OUTPUT_BYTES),
+            ))
         })(),
         "browser_tabs" => (|| -> Result<String, String> {
             let res = if crate::daemon::extension_connected() {
@@ -7817,19 +7900,9 @@ fn has_git_internal_component(raw: &str) -> bool {
 
 fn resolve_engine_provider(provider: &str) -> Result<(ApiProtocol, String), String> {
     let key = provider.trim().to_ascii_lowercase();
-    if matches!(key.as_str(), "anthropic" | "anthropic-api" | "claude") {
-        return Ok((
-            ApiProtocol::Anthropic,
-            "https://api.anthropic.com/v1".into(),
-        ));
-    }
-    if matches!(key.as_str(), "gemini" | "gemini-api" | "google") {
-        return Ok((
-            ApiProtocol::Gemini,
-            "https://generativelanguage.googleapis.com/v1beta".into(),
-        ));
-    }
     let canonical = match key.as_str() {
+        "anthropic" | "anthropic-api" | "claude" => "anthropic-api",
+        "gemini" | "gemini-api" | "google" => "gemini-api",
         "qwen" => "dashscope",
         "kimi" => "moonshot",
         "github" => "github-models",
@@ -7839,19 +7912,41 @@ fn resolve_engine_provider(provider: &str) -> Result<(ApiProtocol, String), Stri
         "kilo" | "kilo-code" | "kilo_code" => "kilocode",
         other => other,
     };
-    let provider_cfg = default_providers()
-        .into_iter()
-        .find(|p| p.id == canonical || p.id.starts_with(&format!("{canonical}-")))
-        .or_else(|| crate::providers::lookup_provider_config(canonical));
+    let provider_cfg = crate::providers::lookup_provider_config(&key)
+        .or_else(|| crate::providers::lookup_provider_config(canonical))
+        .or_else(|| {
+            default_providers()
+                .into_iter()
+                .find(|p| p.id == canonical || p.id.starts_with(&format!("{canonical}-")))
+        });
     if let Some(cfg) = provider_cfg {
         if let Some(base) = cfg.base_url {
             let proto = match cfg.protocol.as_deref() {
                 Some("anthropic") => ApiProtocol::Anthropic,
                 Some("gemini") => ApiProtocol::Gemini,
-                _ => ApiProtocol::OpenAiCompat,
+                Some("openai") | Some("openai_compat") | Some("openai-compat") => {
+                    ApiProtocol::OpenAiCompat
+                }
+                _ => match canonical {
+                    "anthropic-api" => ApiProtocol::Anthropic,
+                    "gemini-api" => ApiProtocol::Gemini,
+                    _ => ApiProtocol::OpenAiCompat,
+                },
             };
             return Ok((proto, base));
         }
+    }
+    if canonical == "anthropic-api" {
+        return Ok((
+            ApiProtocol::Anthropic,
+            "https://api.anthropic.com/v1".into(),
+        ));
+    }
+    if canonical == "gemini-api" {
+        return Ok((
+            ApiProtocol::Gemini,
+            "https://generativelanguage.googleapis.com/v1beta".into(),
+        ));
     }
     let base = lookup_provider_base_url(canonical)
         .ok_or_else(|| format!("Unsupported provider '{provider}' for Rust tool-calling engine"))?;
@@ -10202,12 +10297,17 @@ where
     let mut last_read_results: HashMap<(String, String), (String, usize)> = HashMap::new();
     let mut consecutive_tool_fails: HashMap<String, usize> = HashMap::new();
     #[cfg(test)]
-    let intent_contract = IntentContract {
+    let mut intent_contract = IntentContract {
         goal: prompt.to_string(),
         ..IntentContract::default()
     };
     #[cfg(not(test))]
-    let intent_contract = crate::governor::load_intent_policy_internal().to_contract(prompt.to_string());
+    let mut intent_contract =
+        crate::governor::load_intent_policy_internal().to_contract(prompt.to_string());
+    let repo_perms = load_repo_permission_rules(repo_root);
+    intent_contract.permission_rules.allow.extend(repo_perms.allow);
+    intent_contract.permission_rules.ask.extend(repo_perms.ask);
+    intent_contract.permission_rules.deny.extend(repo_perms.deny);
     let mut file_writes_count: usize = 0;
     let mut auto_checkpoint_taken = false;
     let mut file_hash_history: HashMap<String, Vec<String>> = HashMap::new();
@@ -10354,9 +10454,11 @@ where
 
         prune_stale_tool_outputs(protocol, &mut messages, 6, 2048);
         let msg_bytes_before = messages_byte_size(&messages);
-        let auto_compact_pct = crate::config::settings_get()
-            .map(|s| s.auto_compact_threshold_pct.clamp(50, 95) as u64)
-            .unwrap_or(85);
+        let auto_compact_pct = crate::config::get_settings_for_repo(
+            (!repo_root.as_os_str().is_empty()).then_some(repo_root),
+        )
+        .map(|s| s.auto_compact_threshold_pct.clamp(50, 95) as u64)
+        .unwrap_or(85);
         if msg_bytes_before > ctx_budget
             || (opts.pricing.is_some()
                 && last_context_tokens >= (model_ctx_tokens * auto_compact_pct) / 100)
@@ -11595,13 +11697,9 @@ pub(crate) fn start_engine_run_inner(
     images: Option<Vec<ImageAttachment>>,
     effort_guidance: Option<String>,
 ) -> Result<EngineRunHandle, String> {
-    let effort = match effort.map(|e| e.to_ascii_lowercase()) {
-        Some(e) if !e.is_empty() && e != "auto" => Some(e),
-        _ => crate::config::settings_get()
-            .ok()
-            .map(|s| s.default_reasoning_effort.trim().to_ascii_lowercase())
-            .filter(|e| !e.is_empty() && e != "auto"),
-    };
+    let effort = effort
+        .map(|e| e.to_ascii_lowercase())
+        .filter(|e| !e.is_empty() && e != "auto");
     let _has_images = images.as_ref().is_some_and(|v| !v.is_empty());
     if prompt.trim().is_empty() && !_has_images {
         return Err("Prompt cannot be empty".into());
@@ -11783,6 +11881,12 @@ pub(crate) fn start_engine_run_inner(
         (!trusted_repo.as_os_str().is_empty()).then_some(trusted_repo.as_path()),
     )
     .ok();
+    let effort = effort.or_else(|| {
+        repo_settings
+            .as_ref()
+            .map(|s| s.default_reasoning_effort.trim().to_ascii_lowercase())
+            .filter(|e| !e.is_empty() && e != "auto")
+    });
     let mode = permission_mode
         .or_else(|| {
             repo_settings
@@ -12399,7 +12503,28 @@ pub(crate) fn start_engine_run_inner(
                         &configured_fallbacks,
                         &provider,
                         &open_breakers,
-                        |cand| resolve_provider_secret(cand, None).0.is_some(),
+                        |cand| {
+                            if cand == "kilocode-api" {
+                                return true;
+                            }
+                            if cand == "ollama-local" {
+                                if let Ok(addr) = "127.0.0.1:11434".parse::<std::net::SocketAddr>() {
+                                    return std::net::TcpStream::connect_timeout(
+                                        &addr,
+                                        Duration::from_millis(150),
+                                    )
+                                    .is_ok();
+                                }
+                                return false;
+                            }
+                            if resolve_engine_provider(cand)
+                                .ok()
+                                .is_some_and(|(_, base)| is_local_endpoint(&base))
+                            {
+                                return true;
+                            }
+                            resolve_provider_secret(cand, None).0.is_some()
+                        },
                     )
                 } else {
                     None
@@ -19220,5 +19345,25 @@ mod tests {
         );
         let capped = cap_or_overflow_tool_output(&big, MAX_TOOL_OUTPUT_BYTES);
         assert!(capped.len() < big.len());
+    }
+
+    #[test]
+    fn load_repo_permission_rules_merges_claude_and_kova_settings() {
+        let dir = std::env::temp_dir().join(format!("kova-perms-{}", std::process::id()));
+        let claude_dir = dir.join(".claude");
+        let _ = fs::create_dir_all(&claude_dir);
+        fs::write(
+            claude_dir.join("settings.json"),
+            r#"{"permissions":{"deny":["Read(.env*)","Bash(rm -rf *)"],"allow":["Read(src/*)"]}}"#,
+        )
+        .unwrap();
+        let rules = load_repo_permission_rules(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(rules.deny.iter().any(|r| r == "Read(.env*)"));
+        assert!(rules.deny.iter().any(|r| r == "Bash(rm -rf *)"));
+        assert!(matches!(
+            crate::governor::evaluate_permission_rules(&rules, "read_file", &json!({"path": ".env.local"})),
+            Some(crate::governor::RuleVerdict::Deny(_))
+        ));
     }
 }
