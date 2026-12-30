@@ -120,6 +120,7 @@ pub fn run() {
         .manage(workspaces::WorkspaceLock::default())
         .manage(secrets::SecretVaultLock::default())
         .manage(webhooks::WebhookServerState::default())
+        .manage(messaging_gateway::TelegramPollingState::default())
         .manage(db_state)
         .manage(comms_state)
         .manage(usage_state)
@@ -405,6 +406,9 @@ pub fn run() {
             messaging_gateway::gateway_config_set,
             messaging_gateway::gateway_credential_set,
             messaging_gateway::gateway_ingest_webhook,
+            messaging_gateway::gateway_telegram_poll_start,
+            messaging_gateway::gateway_telegram_poll_stop,
+            messaging_gateway::gateway_telegram_poll_status,
         ])
         .setup(|app| {
             browser::init_app_handle(app.handle().clone());
@@ -438,6 +442,9 @@ pub fn run() {
                 }
                 if let Some(wh) = app_handle.try_state::<webhooks::WebhookServerState>() {
                     wh.stop();
+                }
+                if let Some(tg) = app_handle.try_state::<messaging_gateway::TelegramPollingState>() {
+                    tg.stop();
                 }
                 if let Some(rl) = app_handle.try_state::<relay::RelayState>() {
                     rl.stop();

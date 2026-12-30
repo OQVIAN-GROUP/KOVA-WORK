@@ -28,9 +28,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::State;
 
 const MAX_BODY_CHARS: usize = 16_000;
@@ -271,6 +272,98 @@ fn verify_hmac_header(
     Ok(())
 }
 
+const SLACK_REPLAY_WINDOW_SECS: i64 = 300;
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Slack v0 request signature: HMAC-SHA256(secret, `v0:{timestamp}:{body}`) with
+/// a strict 5-minute replay window (Issue #454).
+fn verify_slack_signature(
+    headers: &HashMap<String, String>,
+    body: &str,
+    secret: Option<&str>,
+    now_secs: i64,
+) -> Result<(), String> {
+    let secret = secret
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "slack signing secret is not configured".to_string())?;
+    let ts = header_lookup(headers, "x-slack-request-timestamp")
+        .ok_or_else(|| "missing X-Slack-Request-Timestamp header".to_string())?;
+    let ts_num: i64 = ts
+        .trim()
+        .parse()
+        .map_err(|_| "invalid X-Slack-Request-Timestamp header".to_string())?;
+    if (now_secs - ts_num).abs() > SLACK_REPLAY_WINDOW_SECS {
+        return Err("slack webhook timestamp is outside the 5-minute replay window".into());
+    }
+    let provided = header_lookup(headers, "x-slack-signature")
+        .ok_or_else(|| "missing X-Slack-Signature header".to_string())?;
+    let provided = provided.strip_prefix("v0=").unwrap_or(provided);
+    let base = format!("v0:{ts}:{body}");
+    let expected = hmac_sha256_hex(secret.as_bytes(), base.as_bytes());
+    if !constant_time_eq(provided.trim(), &expected) {
+        return Err("slack webhook signature verification failed".into());
+    }
+    Ok(())
+}
+
+fn hex_decode(input: &str) -> Option<Vec<u8>> {
+    let s = input.trim();
+    if s.len() % 2 != 0 {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks(2) {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Some(out)
+}
+
+/// Discord interaction signature: Ed25519(`timestamp + body`, `X-Signature-Ed25519`)
+/// using the configured application public key (Issue #454).
+fn verify_discord_signature(
+    headers: &HashMap<String, String>,
+    body: &str,
+    public_key_hex: Option<&str>,
+) -> Result<(), String> {
+    let key_hex = public_key_hex
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "discord public key is not configured".to_string())?;
+    let key = hex_decode(key_hex)
+        .filter(|k| k.len() == 32)
+        .ok_or_else(|| "discord public key must be 32-byte hex".to_string())?;
+    let sig_hex = header_lookup(headers, "x-signature-ed25519")
+        .ok_or_else(|| "missing X-Signature-Ed25519 header".to_string())?;
+    let ts = header_lookup(headers, "x-signature-timestamp")
+        .ok_or_else(|| "missing X-Signature-Timestamp header".to_string())?;
+    let sig = hex_decode(sig_hex)
+        .filter(|s| s.len() == 64)
+        .ok_or_else(|| "invalid X-Signature-Ed25519 header".to_string())?;
+    let mut message = Vec::with_capacity(ts.len() + body.len());
+    message.extend_from_slice(ts.as_bytes());
+    message.extend_from_slice(body.as_bytes());
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &key)
+        .verify(&message, &sig)
+        .map_err(|_| "discord interaction signature verification failed".to_string())
+}
+
+fn discord_is_ping_body(body: &str) -> bool {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("type").and_then(Value::as_u64))
+        == Some(1)
+}
+
 pub trait GatewayAdapter: Send + Sync {
     fn platform(&self) -> &'static str;
     fn parse_inbound(
@@ -397,7 +490,19 @@ impl GatewayAdapter for DiscordAdapter {
         credential: &GatewayCredential,
     ) -> Result<Vec<InboundMessage>, String> {
         let value: Value = serde_json::from_str(body).map_err(|e| format!("invalid discord JSON: {e}"))?;
-        let _ = (headers, credential);
+        let has_public_key = credential
+            .signing_secret
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+        if has_public_key || header_lookup(headers, "x-signature-ed25519").is_some() {
+            verify_discord_signature(headers, body, credential.signing_secret.as_deref())?;
+        }
+        if value.get("type").and_then(Value::as_u64) == Some(1) {
+            // Interaction PING is answered by the HTTP dispatcher with PONG.
+            return Ok(Vec::new());
+        }
         // Discord gateway relays often forward message objects; accept a single
         // message object or `{ messages: [...] }`.
         let items: Vec<&Value> = if let Some(arr) = value.get("messages").and_then(Value::as_array) {
@@ -465,12 +570,11 @@ impl GatewayAdapter for SlackAdapter {
         _config: &GatewayConfig,
         credential: &GatewayCredential,
     ) -> Result<Vec<InboundMessage>, String> {
-        verify_hmac_header(
+        verify_slack_signature(
             headers,
             body,
             credential.signing_secret.as_deref(),
-            "x-slack-signature",
-            "v0=",
+            now_unix_secs(),
         )?;
         let value: Value = serde_json::from_str(body).map_err(|e| format!("invalid slack JSON: {e}"))?;
         if value.get("type").and_then(Value::as_str) == Some("url_verification") {
@@ -1131,6 +1235,407 @@ pub fn gateway_ingest_webhook(
     )
 }
 
+/// HTTP-facing gateway dispatch used by the local webhook server (Issue #454).
+pub struct GatewayHttpReply {
+    pub status: u16,
+    pub content_type: &'static str,
+    pub body: String,
+}
+
+pub fn dispatch_gateway_http(
+    config: &GatewayConfig,
+    adapter: Arc<dyn GatewayAdapter>,
+    credential: &GatewayCredential,
+    jobs: JobQueueState,
+    engine: AgentEngineState,
+    store: AgentStoreState,
+    headers: &HashMap<String, String>,
+    body: &str,
+) -> Result<GatewayHttpReply, String> {
+    validate_config(config)?;
+    if !config.enabled {
+        return Err("gateway is disabled".into());
+    }
+    if config.platform.eq_ignore_ascii_case("discord") && discord_is_ping_body(body) {
+        // Discord PING interactions must be signature-verified before PONG.
+        verify_discord_signature(headers, body, credential.signing_secret.as_deref())?;
+        return Ok(GatewayHttpReply {
+            status: 200,
+            content_type: "application/json",
+            body: r#"{"type":1}"#.to_string(),
+        });
+    }
+    let summary = ingest_payload(
+        jobs, engine, store, config.clone(), adapter, credential.clone(), headers, body,
+    )?;
+    Ok(GatewayHttpReply {
+        status: 200,
+        content_type: "application/json",
+        body: serde_json::to_string(&summary)
+            .map_err(|e| format!("gateway response encode failed: {e}"))?,
+    })
+}
+
+/// Loads the platform config + credential from the Secret Vault and dispatches
+/// one inbound HTTP webhook payload.
+pub fn gateway_http_ingest(
+    platform: &str,
+    jobs: JobQueueState,
+    engine: AgentEngineState,
+    store: AgentStoreState,
+    headers: &HashMap<String, String>,
+    body: &str,
+) -> Result<GatewayHttpReply, String> {
+    let normalized = platform.trim().to_ascii_lowercase();
+    if !GATEWAY_PLATFORMS.contains(&normalized.as_str()) {
+        return Err(format!("unsupported gateway platform '{platform}'"));
+    }
+    let config = load_config_from_vault(&normalized)?
+        .ok_or_else(|| format!("gateway '{normalized}' is not configured"))?;
+    let adapter = adapter_for(&config.platform)?;
+    let credential = load_credential(&config)?;
+    dispatch_gateway_http(
+        &config, adapter, &credential, jobs, engine, store, headers, body,
+    )
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if i + 2 < bytes.len() => {
+                let hi = (bytes[i + 1] as char).to_digit(16);
+                let lo = (bytes[i + 2] as char).to_digit(16);
+                if let (Some(hi), Some(lo)) = (hi, lo) {
+                    out.push(((hi << 4) | lo) as u8);
+                    i += 3;
+                } else {
+                    out.push(bytes[i]);
+                    i += 1;
+                }
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn parse_query_pairs(query: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+        out.insert(percent_decode(k), percent_decode(v));
+    }
+    out
+}
+
+pub fn verify_whatsapp_challenge(query: &str, expected_token: &str) -> Result<String, String> {
+    let params = parse_query_pairs(query);
+    let mode = params.get("hub.mode").map(String::as_str).unwrap_or("");
+    let token = params.get("hub.verify_token").map(String::as_str).unwrap_or("");
+    let challenge = params.get("hub.challenge").map(String::as_str).unwrap_or("");
+    if mode != "subscribe" {
+        return Err("whatsapp challenge mode must be subscribe".into());
+    }
+    if challenge.is_empty() || challenge.len() > 1024 {
+        return Err("whatsapp challenge is missing or too long".into());
+    }
+    let expected = expected_token.trim();
+    if expected.is_empty() {
+        return Err("whatsapp webhook verification token is not configured".into());
+    }
+    if !constant_time_eq(token, expected) {
+        return Err("whatsapp challenge verification token mismatch".into());
+    }
+    Ok(challenge.to_string())
+}
+
+/// WhatsApp Cloud API GET webhook challenge verification. Fails closed unless
+/// the configured webhook verification token matches `hub.verify_token`.
+pub fn whatsapp_verify_challenge(query: &str) -> Result<String, String> {
+    let config = load_config_from_vault("whatsapp")?
+        .ok_or_else(|| "gateway 'whatsapp' is not configured".to_string())?;
+    if !config.enabled {
+        return Err("gateway is disabled".into());
+    }
+    let credential = load_credential(&config)?;
+    let expected = credential
+        .signing_secret
+        .as_deref()
+        .ok_or_else(|| "whatsapp webhook verification token is not configured".to_string())?;
+    verify_whatsapp_challenge(query, expected)
+}
+
+/// Persisted Telegram `last_update_id` offset (Issue #454).
+pub fn load_telegram_offset(conn: &Connection) -> Result<i64, String> {
+    conn.query_row(
+        "SELECT last_update_id FROM gateway_telegram_state WHERE id = 1",
+        [],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(|v| v.unwrap_or(0))
+    .map_err(|e| format!("telegram offset load failed: {e}"))
+}
+
+pub fn save_telegram_offset(conn: &Connection, update_id: i64) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO gateway_telegram_state (id, last_update_id, updated_at)
+         VALUES (1, ?1, ?2)
+         ON CONFLICT(id) DO UPDATE SET
+            last_update_id = excluded.last_update_id,
+            updated_at = excluded.updated_at",
+        params![update_id, now_epoch_ms_i64()],
+    )
+    .map(|_| ())
+    .map_err(|e| format!("telegram offset save failed: {e}"))
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelegramPollingStatus {
+    pub running: bool,
+    pub last_update_id: i64,
+    pub last_error: Option<String>,
+}
+
+pub struct TelegramPollingState {
+    stop: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
+    thread: Mutex<Option<thread::JoinHandle<()>>>,
+    last_error: Arc<Mutex<Option<String>>>,
+    last_update_id: Arc<AtomicI64>,
+}
+
+impl Default for TelegramPollingState {
+    fn default() -> Self {
+        Self {
+            stop: Arc::new(AtomicBool::new(false)),
+            running: Arc::new(AtomicBool::new(false)),
+            thread: Mutex::new(None),
+            last_error: Arc::new(Mutex::new(None)),
+            last_update_id: Arc::new(AtomicI64::new(0)),
+        }
+    }
+}
+
+impl TelegramPollingState {
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let taken = self.thread.lock().ok().and_then(|mut g| g.take());
+        if let Some(t) = taken {
+            let _ = t.join();
+        }
+        self.running.store(false, Ordering::Relaxed);
+    }
+
+    fn status(&self) -> TelegramPollingStatus {
+        TelegramPollingStatus {
+            running: self.running.load(Ordering::Relaxed),
+            last_update_id: self.last_update_id.load(Ordering::Relaxed),
+            last_error: self.last_error.lock().ok().and_then(|g| g.clone()),
+        }
+    }
+}
+
+fn set_poll_error(slot: &Arc<Mutex<Option<String>>>, err: Option<String>) {
+    if let Ok(mut g) = slot.lock() {
+        *g = err;
+    }
+}
+
+fn run_telegram_poll_loop(
+    stop: Arc<AtomicBool>,
+    running: Arc<AtomicBool>,
+    last_error: Arc<Mutex<Option<String>>>,
+    last_update_id: Arc<AtomicI64>,
+    jobs: JobQueueState,
+    engine: AgentEngineState,
+    store: AgentStoreState,
+    config: GatewayConfig,
+    credential: GatewayCredential,
+    adapter: Arc<dyn GatewayAdapter>,
+) {
+    let client = match Client::builder().timeout(Duration::from_secs(15)).build() {
+        Ok(c) => c,
+        Err(e) => {
+            set_poll_error(&last_error, Some(format!("telegram HTTP client failed: {e}")));
+            running.store(false, Ordering::Relaxed);
+            return;
+        }
+    };
+    let token = credential.token.trim().to_string();
+    while !stop.load(Ordering::Relaxed) {
+        let offset = last_update_id.load(Ordering::Relaxed) + 1;
+        let url = format!(
+            "https://api.telegram.org/bot{token}/getUpdates?timeout=5&offset={offset}&allowed_updates=%5B%22message%22%5D"
+        );
+        let resp = match client.get(&url).send() {
+            Ok(r) => r,
+            Err(e) => {
+                set_poll_error(&last_error, Some(format!("telegram getUpdates failed: {e}")));
+                thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+        if !resp.status().is_success() {
+            set_poll_error(
+                &last_error,
+                Some(format!("telegram getUpdates returned {}", resp.status())),
+            );
+            thread::sleep(Duration::from_secs(2));
+            continue;
+        }
+        let resp_text = match resp.text() {
+            Ok(t) => t,
+            Err(e) => {
+                set_poll_error(&last_error, Some(format!("telegram response read failed: {e}")));
+                thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+        let value: Value = match serde_json::from_str(&resp_text) {
+            Ok(v) => v,
+            Err(e) => {
+                set_poll_error(&last_error, Some(format!("telegram response invalid: {e}")));
+                thread::sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+        if value.get("ok").and_then(Value::as_bool) != Some(true) {
+            let desc = value
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown error");
+            set_poll_error(&last_error, Some(format!("telegram API error: {desc}")));
+            thread::sleep(Duration::from_secs(2));
+            continue;
+        }
+        set_poll_error(&last_error, None);
+        let updates = value
+            .get("result")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut highest: Option<i64> = None;
+        for update in &updates {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let Some(update_id) = update.get("update_id").and_then(Value::as_i64) else {
+                continue;
+            };
+            if update_id < offset {
+                highest = Some(highest.map_or(update_id, |h| h.max(update_id)));
+                continue;
+            }
+            let Ok(body) = serde_json::to_string(update) else {
+                continue;
+            };
+            if let Err(e) = ingest_payload(
+                jobs.clone(),
+                engine.clone(),
+                store.clone(),
+                config.clone(),
+                Arc::clone(&adapter),
+                credential.clone(),
+                &HashMap::new(),
+                &body,
+            ) {
+                set_poll_error(&last_error, Some(format!("telegram update {update_id}: {e}")));
+            }
+            highest = Some(highest.map_or(update_id, |h| h.max(update_id)));
+        }
+        if let Some(uid) = highest {
+            last_update_id.store(uid, Ordering::Relaxed);
+            if let Ok(conn) = jobs.0.lock() {
+                let _ = save_telegram_offset(&conn, uid);
+            }
+        }
+        if updates.is_empty() {
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+    running.store(false, Ordering::Relaxed);
+}
+
+#[tauri::command]
+pub fn gateway_telegram_poll_status(state: State<'_, TelegramPollingState>) -> TelegramPollingStatus {
+    state.status()
+}
+
+#[tauri::command]
+pub fn gateway_telegram_poll_start(
+    jobs: State<'_, JobQueueState>,
+    engine: State<'_, AgentEngineState>,
+    store: State<'_, AgentStoreState>,
+    state: State<'_, TelegramPollingState>,
+) -> Result<TelegramPollingStatus, String> {
+    if state.running.load(Ordering::Relaxed) {
+        return Ok(state.status());
+    }
+    let config = load_config_from_vault("telegram")?
+        .ok_or_else(|| "gateway 'telegram' is not configured".to_string())?;
+    if !config.enabled {
+        return Err("telegram gateway is disabled".into());
+    }
+    validate_config(&config)?;
+    let credential = load_credential(&config)?;
+    if credential.token.trim().is_empty() {
+        return Err("telegram bot token is missing from Secret Vault".into());
+    }
+    let initial_offset = {
+        let conn = jobs.0.lock().map_err(|_| "jobs lock poisoned")?;
+        load_telegram_offset(&conn)?
+    };
+    state.last_update_id.store(initial_offset, Ordering::Relaxed);
+    set_poll_error(&state.last_error, None);
+    state.stop.store(false, Ordering::Relaxed);
+    state.running.store(true, Ordering::Relaxed);
+
+    let adapter = adapter_for("telegram")?;
+    let stop = state.stop.clone();
+    let running = state.running.clone();
+    let last_error = state.last_error.clone();
+    let last_update_id = state.last_update_id.clone();
+    let jobs_inner = jobs.inner().clone();
+    let engine_inner = engine.inner().clone();
+    let store_inner = store.inner().clone();
+    let thread = thread::spawn(move || {
+        run_telegram_poll_loop(
+            stop,
+            running,
+            last_error,
+            last_update_id,
+            jobs_inner,
+            engine_inner,
+            store_inner,
+            config,
+            credential,
+            adapter,
+        );
+    });
+    if let Ok(mut slot) = state.thread.lock() {
+        *slot = Some(thread);
+    }
+    Ok(state.status())
+}
+
+#[tauri::command]
+pub fn gateway_telegram_poll_stop(state: State<'_, TelegramPollingState>) -> TelegramPollingStatus {
+    state.stop();
+    state.status()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1282,8 +1787,11 @@ mod tests {
 
         let slack_body = r#"{"type":"event_callback","event":{"type":"message","user":"U2","channel":"C1","text":"deploy","ts":"1.2","thread_ts":"1.0"}}"#;
         let secret = "slack-secret";
-        let sig = hmac_sha256_hex(secret.as_bytes(), slack_body.as_bytes());
+        let ts = now_unix_secs().to_string();
+        let base = format!("v0:{ts}:{slack_body}");
+        let sig = hmac_sha256_hex(secret.as_bytes(), base.as_bytes());
         let mut headers = HashMap::new();
+        headers.insert("X-Slack-Request-Timestamp".to_string(), ts.clone());
         headers.insert("X-Slack-Signature".to_string(), format!("v0={sig}"));
         let slack_cred = GatewayCredential {
             token: "x".into(),
@@ -1295,6 +1803,30 @@ mod tests {
         let mut bad = headers.clone();
         bad.insert("X-Slack-Signature".into(), "v0=deadbeef".into());
         assert!(SlackAdapter.parse_inbound(&bad, slack_body, &cfg, &slack_cred).is_err());
+
+        // Stale timestamp (> 5 minutes) is rejected even with a valid signature.
+        let stale_ts = (now_unix_secs() - 301).to_string();
+        let stale_base = format!("v0:{stale_ts}:{slack_body}");
+        let stale_sig = hmac_sha256_hex(secret.as_bytes(), stale_base.as_bytes());
+        let mut stale = HashMap::new();
+        stale.insert("X-Slack-Request-Timestamp".to_string(), stale_ts.clone());
+        stale.insert("X-Slack-Signature".to_string(), format!("v0={stale_sig}"));
+        assert!(verify_slack_signature(&stale, slack_body, Some(secret), now_unix_secs()).is_err());
+        let fixed_now: i64 = 1_700_000_000;
+        let old_ts = fixed_now - 301;
+        let old_base = format!("v0:{old_ts}:{slack_body}");
+        let old_sig = hmac_sha256_hex(secret.as_bytes(), old_base.as_bytes());
+        let mut old_headers = HashMap::new();
+        old_headers.insert("x-slack-request-timestamp".into(), old_ts.to_string());
+        old_headers.insert("x-slack-signature".into(), format!("v0={old_sig}"));
+        assert!(verify_slack_signature(&old_headers, slack_body, Some(secret), fixed_now).is_err());
+        let fresh_ts = fixed_now - 10;
+        let fresh_base = format!("v0:{fresh_ts}:{slack_body}");
+        let fresh_sig = hmac_sha256_hex(secret.as_bytes(), fresh_base.as_bytes());
+        let mut fresh_headers = HashMap::new();
+        fresh_headers.insert("x-slack-request-timestamp".into(), fresh_ts.to_string());
+        fresh_headers.insert("x-slack-signature".into(), format!("v0={fresh_sig}"));
+        assert!(verify_slack_signature(&fresh_headers, slack_body, Some(secret), fixed_now).is_ok());
 
         let wa_body = r#"{"entry":[{"changes":[{"value":{"messages":[{"from":"15551234567","id":"wamid.1","text":{"body":"ping"}}]}}]}]}"#;
         let wa_secret = "wa-secret";
@@ -1340,6 +1872,159 @@ mod tests {
         assert_eq!(summary.accepted, 0);
         assert_eq!(summary.rejected, 1);
         assert!(summary.jobs.is_empty());
+        let _ = fs::remove_dir_all(jobs_path.parent().unwrap());
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn whatsapp_challenge_handshake_verifies_token_and_returns_challenge() {
+        let query = "hub.mode=subscribe&hub.verify_token=wa-verify&hub.challenge=challenge%20123";
+        assert_eq!(
+            verify_whatsapp_challenge(query, "wa-verify").unwrap(),
+            "challenge 123"
+        );
+        assert!(verify_whatsapp_challenge(query, "wrong-token").is_err());
+        assert!(verify_whatsapp_challenge(
+            "hub.mode=subscribe&hub.verify_token=&hub.challenge=x",
+            "wa-verify"
+        )
+        .is_err());
+        assert!(verify_whatsapp_challenge(
+            "hub.mode=other&hub.verify_token=wa-verify&hub.challenge=x",
+            "wa-verify"
+        )
+        .is_err());
+        assert!(verify_whatsapp_challenge(query, "").is_err());
+    }
+
+    #[test]
+    fn telegram_offset_tracking_persists_last_update_id() {
+        let (jobs_path, _) = temp_paths("telegram-offset");
+        let conn = crate::job_queue::open_jobs_db(&jobs_path).unwrap();
+        assert_eq!(load_telegram_offset(&conn).unwrap(), 0);
+        save_telegram_offset(&conn, 41).unwrap();
+        assert_eq!(load_telegram_offset(&conn).unwrap(), 41);
+        save_telegram_offset(&conn, 42).unwrap();
+        assert_eq!(load_telegram_offset(&conn).unwrap(), 42);
+        // Reopen from disk to prove persistence.
+        drop(conn);
+        let reopened = crate::job_queue::open_jobs_db(&jobs_path).unwrap();
+        assert_eq!(load_telegram_offset(&reopened).unwrap(), 42);
+        let _ = fs::remove_dir_all(jobs_path.parent().unwrap());
+    }
+
+    #[test]
+    fn discord_interaction_signature_and_ping_pong_dispatch() {
+        use ring::signature::KeyPair;
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let keypair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let public_hex = hex(keypair.public_key().as_ref());
+        let body = r#"{"type":1}"#;
+        let ts = "1700000000";
+        let sig = hex(keypair.sign(format!("{ts}{body}").as_bytes()).as_ref());
+        let mut headers = HashMap::new();
+        headers.insert("x-signature-ed25519".into(), sig.clone());
+        headers.insert("x-signature-timestamp".into(), ts.into());
+
+        let (jobs_path, store_path) = temp_paths("discord-ping");
+        let jobs = JobQueueState(Arc::new(std::sync::Mutex::new(
+            crate::job_queue::open_jobs_db(&jobs_path).unwrap(),
+        )));
+        let store = AgentStoreState::open(&store_path).unwrap();
+        let engine = AgentEngineState::default();
+        let mut cfg = test_config();
+        cfg.platform = "discord".into();
+        let cred = GatewayCredential {
+            token: "token".into(),
+            signing_secret: Some(public_hex.clone()),
+        };
+        let reply = dispatch_gateway_http(
+            &cfg,
+            adapter_for("discord").unwrap(),
+            &cred,
+            jobs.clone(),
+            engine.clone(),
+            store.clone(),
+            &headers,
+            body,
+        )
+        .unwrap();
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.body, r#"{"type":1}"#);
+
+        let mut bad = headers.clone();
+        bad.insert("x-signature-ed25519".into(), hex(&[0u8; 64]));
+        assert!(dispatch_gateway_http(
+            &cfg,
+            adapter_for("discord").unwrap(),
+            &cred,
+            jobs.clone(),
+            engine.clone(),
+            store.clone(),
+            &bad,
+            body,
+        )
+        .is_err());
+
+        let missing = HashMap::new();
+        assert!(dispatch_gateway_http(
+            &cfg,
+            adapter_for("discord").unwrap(),
+            &cred,
+            jobs,
+            engine,
+            store,
+            &missing,
+            body,
+        )
+        .is_err());
+        let _ = fs::remove_dir_all(jobs_path.parent().unwrap());
+    }
+
+    #[test]
+    fn http_dispatch_rejects_unknown_platform_and_denied_senders() {
+        let (jobs_path, store_path) = temp_paths("http-dispatch");
+        let jobs = JobQueueState(Arc::new(std::sync::Mutex::new(
+            crate::job_queue::open_jobs_db(&jobs_path).unwrap(),
+        )));
+        let store = AgentStoreState::open(&store_path).unwrap();
+        let engine = AgentEngineState::default();
+        assert!(gateway_http_ingest(
+            "carrier-pigeon",
+            jobs.clone(),
+            engine.clone(),
+            store.clone(),
+            &HashMap::new(),
+            "{}",
+        )
+        .is_err());
+
+        let mut cfg = test_config();
+        cfg.allowed_senders = vec![];
+        let cred = GatewayCredential {
+            token: "t".into(),
+            signing_secret: None,
+        };
+        let body = r#"{"message":{"message_id":1,"from":{"id":1001},"chat":{"id":5},"text":"hi"}}"#;
+        let reply = dispatch_gateway_http(
+            &cfg,
+            adapter_for("telegram").unwrap(),
+            &cred,
+            jobs,
+            engine,
+            store,
+            &HashMap::new(),
+            body,
+        )
+        .unwrap();
+        assert_eq!(reply.status, 200);
+        let summary: GatewayIngestSummary = serde_json::from_str(&reply.body).unwrap();
+        assert_eq!(summary.accepted, 0);
+        assert_eq!(summary.rejected, 1);
         let _ = fs::remove_dir_all(jobs_path.parent().unwrap());
     }
 }
