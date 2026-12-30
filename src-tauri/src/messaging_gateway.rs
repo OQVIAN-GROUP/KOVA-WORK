@@ -690,7 +690,7 @@ pub fn route_message(
     if !config.enabled {
         return Err("gateway is disabled".into());
     }
-    if inbound.platform.trim().to_ascii_lowercase() != config.platform.trim().to_ascii_lowercase() {
+    if !inbound.platform.trim().eq_ignore_ascii_case(config.platform.trim()) {
         return Err("inbound platform does not match gateway config".into());
     }
     authorize_sender(config, &inbound.sender_id)?;
@@ -976,6 +976,7 @@ fn err_is_none_marker(status: &EngineRunStatus) -> bool {
 /// Handles one webhook/update payload from a platform: verifies/parses it,
 /// enforces the deny-by-default allowlist, routes accepted messages through
 /// `jobs.db` + `agent_engine`, and streams replies back to the originating chat.
+#[allow(clippy::too_many_arguments)]
 pub fn ingest_payload(
     jobs: JobQueueState,
     engine: AgentEngineState,
