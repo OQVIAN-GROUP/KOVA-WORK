@@ -4,6 +4,8 @@ import {
   extensionKindLabel,
   formatManifestForDisplay,
   parseMcpArgLine,
+  parseMcpPrompts,
+  parseMcpResources,
   parseMcpServer,
   parseMcpServers,
   parseMcpTools,
@@ -12,6 +14,8 @@ import {
   parsePluginInspection,
   validateBundlePath,
   validateMcpServerInput,
+  type McpPromptMeta,
+  type McpResourceMeta,
   type McpServer,
   type McpToolMeta,
   type McpTransport,
@@ -106,6 +110,10 @@ export default function Extensions({
   const [toolsByServer, setToolsByServer] = useState<Record<string, McpToolMeta[]>>({});
   const [toolsErrors, setToolsErrors] = useState<Record<string, string>>({});
   const [toolsBusyId, setToolsBusyId] = useState<string | null>(null);
+  const [resourcesByServer, setResourcesByServer] = useState<Record<string, McpResourceMeta[]>>({});
+  const [promptsByServer, setPromptsByServer] = useState<Record<string, McpPromptMeta[]>>({});
+  const [inspectBusyKey, setInspectBusyKey] = useState<string | null>(null);
+  const [inspectErrors, setInspectErrors] = useState<Record<string, string>>({});
   const [mcpForm, setMcpForm] = useState(INITIAL_MCP_FORM);
   const [mcpFieldError, setMcpFieldError] = useState('');
   const [mcpPool, setMcpPool] = useState<McpPoolSession[] | null>(null);
@@ -343,6 +351,46 @@ export default function Extensions({
     }
   }
 
+  async function handleInspectResources(server: McpServer) {
+    if (!available) return;
+    const key = `res:${server.id}`;
+    setInspectBusyKey(key);
+    setInspectErrors((prev) => ({ ...prev, [server.id]: '' }));
+    setError('');
+    try {
+      const raw = await invoke<unknown>('mcp_server_resources', { id: server.id });
+      if (!mountedRef.current) return;
+      const list = parseMcpResources(raw);
+      setResourcesByServer((prev) => ({ ...prev, [server.id]: list }));
+      setNotice(`Found ${list.length} resource${list.length === 1 ? '' : 's'} on ${server.name}.`);
+    } catch (reason) {
+      if (!mountedRef.current) return;
+      setInspectErrors((prev) => ({ ...prev, [server.id]: errorMessage(reason) }));
+    } finally {
+      if (mountedRef.current) setInspectBusyKey(null);
+    }
+  }
+
+  async function handleInspectPrompts(server: McpServer) {
+    if (!available) return;
+    const key = `prompt:${server.id}`;
+    setInspectBusyKey(key);
+    setInspectErrors((prev) => ({ ...prev, [server.id]: '' }));
+    setError('');
+    try {
+      const raw = await invoke<unknown>('mcp_server_prompts', { id: server.id });
+      if (!mountedRef.current) return;
+      const list = parseMcpPrompts(raw);
+      setPromptsByServer((prev) => ({ ...prev, [server.id]: list }));
+      setNotice(`Found ${list.length} prompt${list.length === 1 ? '' : 's'} on ${server.name}.`);
+    } catch (reason) {
+      if (!mountedRef.current) return;
+      setInspectErrors((prev) => ({ ...prev, [server.id]: errorMessage(reason) }));
+    } finally {
+      if (mountedRef.current) setInspectBusyKey(null);
+    }
+  }
+
   async function handleEvictMcpPool(serverId?: string) {
     if (!available || busyKey) return;
     setBusyKey(serverId ? `mcp-evict:${serverId}` : 'mcp-evict');
@@ -478,6 +526,16 @@ export default function Extensions({
           return next;
         });
         setToolsErrors((prev) => {
+          const next = { ...prev };
+          delete next[target.id];
+          return next;
+        });
+        setResourcesByServer((prev) => {
+          const next = { ...prev };
+          delete next[target.id];
+          return next;
+        });
+        setPromptsByServer((prev) => {
           const next = { ...prev };
           delete next[target.id];
           return next;
@@ -862,6 +920,22 @@ export default function Extensions({
                             </button>
                             <button
                               type="button"
+                              className="ops-btn ops-btn--sm"
+                              disabled={inspectBusyKey === `res:${server.id}`}
+                              onClick={() => void handleInspectResources(server)}
+                            >
+                              {inspectBusyKey === `res:${server.id}` ? 'Loading…' : 'Resources'}
+                            </button>
+                            <button
+                              type="button"
+                              className="ops-btn ops-btn--sm"
+                              disabled={inspectBusyKey === `prompt:${server.id}`}
+                              onClick={() => void handleInspectPrompts(server)}
+                            >
+                              {inspectBusyKey === `prompt:${server.id}` ? 'Loading…' : 'Prompts'}
+                            </button>
+                            <button
+                              type="button"
                               className="ops-btn ops-btn--sm extensions-danger"
                               disabled={Boolean(busyKey)}
                               onClick={() => setPendingRemoval({ kind: 'mcp', id: server.id, label: `MCP server ${server.name}` })}
@@ -870,6 +944,48 @@ export default function Extensions({
                             </button>
                           </div>
                           {toolsError && <p className="extensions-inline-error" role="alert">Tool discovery failed: {toolsError}</p>}
+                          {inspectErrors[server.id] && (
+                            <p className="extensions-inline-error" role="alert">Inspection failed: {inspectErrors[server.id]}</p>
+                          )}
+                          {resourcesByServer[server.id] && (
+                            <div className="extensions-tools">
+                              <p className="kova-ops-meta">{resourcesByServer[server.id].length} resource{resourcesByServer[server.id].length === 1 ? '' : 's'}</p>
+                              {resourcesByServer[server.id].length === 0 ? (
+                                <p>The server reported no resources.</p>
+                              ) : (
+                                <ul>
+                                  {resourcesByServer[server.id].map((res) => (
+                                    <li key={res.uri}>
+                                      <code>{res.name}</code>
+                                      {' '}
+                                      <span className="kova-ops-meta">({res.uri}{res.mimeType ? ` · ${res.mimeType}` : ''})</span>
+                                      {res.description ? <span> — {res.description}</span> : null}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          )}
+                          {promptsByServer[server.id] && (
+                            <div className="extensions-tools">
+                              <p className="kova-ops-meta">{promptsByServer[server.id].length} prompt{promptsByServer[server.id].length === 1 ? '' : 's'}</p>
+                              {promptsByServer[server.id].length === 0 ? (
+                                <p>The server reported no prompts.</p>
+                              ) : (
+                                <ul>
+                                  {promptsByServer[server.id].map((prompt) => (
+                                    <li key={prompt.name}>
+                                      <code>{prompt.name}</code>
+                                      {prompt.arguments.length > 0 ? (
+                                        <span className="kova-ops-meta"> ({prompt.arguments.join(', ')})</span>
+                                      ) : null}
+                                      {prompt.description ? <span> — {prompt.description}</span> : null}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                          )}
                           {tools && (
                             <div className="extensions-tools">
                               <p className="kova-ops-meta">{tools.length} discovered tool{tools.length === 1 ? '' : 's'}</p>

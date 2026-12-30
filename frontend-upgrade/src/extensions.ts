@@ -450,3 +450,70 @@ export function formatManifestForDisplay(inspection: PluginInspection): string {
 export function extensionKindLabel(kind: PluginKind): string {
   return kind === 'plugin' ? 'Plugin' : 'Skill';
 }
+
+export type McpResourceMeta = {
+  uri: string;
+  name: string;
+  description: string;
+  mimeType: string | null;
+};
+
+export type McpPromptMeta = {
+  name: string;
+  description: string;
+  arguments: string[];
+};
+
+export function parseMcpResources(raw: unknown): McpResourceMeta[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : isRecord(raw) && Array.isArray(raw.resources)
+      ? raw.resources
+      : null;
+  if (!list) return [];
+  const out: McpResourceMeta[] = [];
+  for (const item of list.slice(0, EXTENSION_MAX_TOOLS)) {
+    if (!isRecord(item) || typeof item.uri !== 'string' || !item.uri.trim()) continue;
+    const uri = item.uri.trim().slice(0, EXTENSION_MAX_URL_CHARS);
+    const name = typeof item.name === 'string' && item.name.trim()
+      ? item.name.trim().slice(0, EXTENSION_MAX_TOOL_NAME_CHARS)
+      : uri;
+    const description = typeof item.description === 'string'
+      ? item.description.trim().slice(0, EXTENSION_MAX_TOOL_DESCRIPTION_CHARS)
+      : '';
+    const mimeType = typeof item.mimeType === 'string' && item.mimeType.trim()
+      ? item.mimeType.trim().slice(0, 128)
+      : null;
+    out.push({ uri, name, description, mimeType });
+  }
+  return out;
+}
+
+export function parseMcpPrompts(raw: unknown): McpPromptMeta[] {
+  const list = Array.isArray(raw)
+    ? raw
+    : isRecord(raw) && Array.isArray(raw.prompts)
+      ? raw.prompts
+      : null;
+  if (!list) return [];
+  const out: McpPromptMeta[] = [];
+  for (const item of list.slice(0, EXTENSION_MAX_TOOLS)) {
+    if (!isRecord(item) || typeof item.name !== 'string' || !item.name.trim()) continue;
+    const name = item.name.trim().slice(0, EXTENSION_MAX_TOOL_NAME_CHARS);
+    const description = typeof item.description === 'string'
+      ? item.description.trim().slice(0, EXTENSION_MAX_TOOL_DESCRIPTION_CHARS)
+      : '';
+    const args: string[] = [];
+    if (Array.isArray(item.arguments)) {
+      for (const a of item.arguments.slice(0, 32)) {
+        if (typeof a === 'string' && a.trim()) {
+          args.push(a.trim());
+        } else if (isRecord(a) && typeof a.name === 'string' && a.name.trim()) {
+          args.push(a.name.trim());
+        }
+      }
+    }
+    out.push({ name, description, arguments: args });
+  }
+  return out;
+}

@@ -8,6 +8,8 @@ import {
   formatManifestForDisplay,
   isLoopbackHost,
   parseMcpArgLine,
+  parseMcpPrompts,
+  parseMcpResources,
   parseMcpServer,
   parseMcpServers,
   parseMcpTools,
@@ -193,4 +195,30 @@ test('Extensions is linked from the sidebar, Settings, and command palette', () 
   assert.match(mainSource, /'Extensions': 'cube'/);
   assert.match(mainSource, /section === 'Extensions' && <Extensions/);
   assert.match(settingsSource, /activeSection === 'extensions' && <ExtensionsSettingsPanel/);
+});
+
+test('parseMcpResources and parseMcpPrompts handle wrapped RPC responses safely', () => {
+  const resources = parseMcpResources({
+    resources: [
+      { uri: 'file:///docs/guide.md', name: 'Guide', description: 'Main guide', mimeType: 'text/markdown' },
+      { name: 'missing-uri' },
+    ],
+  });
+  assert.deepEqual(resources, [
+    { uri: 'file:///docs/guide.md', name: 'Guide', description: 'Main guide', mimeType: 'text/markdown' },
+  ]);
+  assert.deepEqual(parseMcpResources(null), []);
+
+  const prompts = parseMcpPrompts({
+    prompts: [
+      { name: 'summarize', description: 'Summarize file', arguments: [{ name: 'path' }, 'style'] },
+      { description: 'missing-name' },
+    ],
+  });
+  assert.deepEqual(prompts, [
+    { name: 'summarize', description: 'Summarize file', arguments: ['path', 'style'] },
+  ]);
+  assert.deepEqual(parseMcpPrompts({}), []);
+  assert.match(screenSource, /mcp_server_resources/);
+  assert.match(screenSource, /mcp_server_prompts/);
 });

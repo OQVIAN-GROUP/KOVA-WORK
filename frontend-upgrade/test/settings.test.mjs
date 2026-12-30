@@ -11,8 +11,12 @@ import {
   diffSettingsPatch,
   filterSettingsSections,
   formatBytes,
+  formatEnvLines,
+  formatFallbackProvidersInput,
   formatSettingsHash,
   normalizeAppSettings,
+  parseEnvLines,
+  parseFallbackProvidersInput,
   parseSettingsMeta,
   parseSettingsSectionFromHash,
   readBrowserSettings,
@@ -177,6 +181,85 @@ test('settings-page.css preserves Hallmark floor (no literal colors, no transiti
   assert.doesNotMatch(css, /font-family\s*:\s*["']/);
   assert.match(css, /\.sp-btn:disabled\s*\{[^}]*cursor:\s*not-allowed/);
   assert.match(css, /text-wrap:\s*balance/);
+});
+
+test('new engine parity settings normalize, validate, diff, and reset cleanly', () => {
+  const defaults = defaultAppSettings();
+  assert.equal(defaults.defaultPermissionMode, 'bypass');
+  assert.equal(defaults.commandTimeoutSecs, 120);
+  assert.equal(defaults.inlineOutputCapBytes, 30_720);
+  assert.equal(defaults.auxiliaryModel, null);
+  assert.deepEqual(defaults.fallbackProviders, []);
+  assert.deepEqual(defaults.env, {});
+  assert.deepEqual(defaults.customProviders, []);
+
+  const parsedEnv = parseEnvLines('# comment\nNODE_ENV=development\nLOG_LEVEL=info\n');
+  assert.equal(parsedEnv.error, undefined);
+  assert.deepEqual(parsedEnv.env, { NODE_ENV: 'development', LOG_LEVEL: 'info' });
+  assert.equal(formatEnvLines(parsedEnv.env), 'LOG_LEVEL=info\nNODE_ENV=development');
+  assert.match(parseEnvLines('LD_PRELOAD=/tmp/evil.so').error ?? '', /blocked/);
+  assert.match(parseEnvLines('TOKEN=sk-proj-secret123').error ?? '', /secret/i);
+
+  assert.deepEqual(
+    parseFallbackProvidersInput('openrouter-api, gemini-api:gemini-2.5-flash, openrouter-api'),
+    ['openrouter-api', 'gemini-api:gemini-2.5-flash'],
+  );
+  assert.equal(
+    formatFallbackProvidersInput(['openrouter-api', 'gemini-api:gemini-2.5-flash']),
+    'openrouter-api, gemini-api:gemini-2.5-flash',
+  );
+
+  const normalized = normalizeAppSettings({
+    defaultPermissionMode: 'invalid',
+    commandTimeoutSecs: 1,
+    inlineOutputCapBytes: 99_999_999,
+    auxiliaryModel: '  gpt-4o-mini  ',
+    fallbackProviders: ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'],
+    customProviders: [{ id: 'litellm', baseUrl: 'https://proxy.example/v1', protocol: 'openai' }],
+  });
+  assert.equal(normalized.defaultPermissionMode, 'bypass');
+  assert.equal(normalized.commandTimeoutSecs, 5);
+  assert.equal(normalized.inlineOutputCapBytes, 1_048_576);
+  assert.equal(normalized.auxiliaryModel, 'gpt-4o-mini');
+  assert.equal(normalized.fallbackProviders.length, 8);
+  assert.equal(normalized.customProviders.length, 1);
+
+  const bad = defaultAppSettings();
+  bad.fallbackProviders = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i'];
+  bad.env = { LD_PRELOAD: '/x.so' };
+  bad.customProviders = [{
+    id: 'bad',
+    label: 'bad',
+    baseUrl: 'https://proxy.example/v1',
+    protocol: 'openai',
+    vaultKeyRef: 'sk-proj-leaked',
+    defaultModel: null,
+    models: [],
+    headers: {},
+  }];
+  const errs = validateAppSettings(bad);
+  assert.ok(errs.fallbackProviders);
+  assert.ok(errs.env);
+  assert.ok(errs.customProviders);
+
+  const draft = defaultAppSettings();
+  draft.defaultPermissionMode = 'ask';
+  draft.commandTimeoutSecs = 180;
+  draft.env = { NODE_ENV: 'test' };
+  const diff = diffSettingsPatch(defaults, draft);
+  assert.equal(diff.count, 3);
+  assert.deepEqual(diff.patch, {
+    defaultPermissionMode: 'ask',
+    commandTimeoutSecs: 180,
+    env: { NODE_ENV: 'test' },
+  });
+
+  const resetGeneral = resetSettingsSection(draft, 'general');
+  assert.equal(resetGeneral.defaultPermissionMode, 'bypass');
+  assert.equal(resetGeneral.commandTimeoutSecs, 180);
+  const resetHarness = resetSettingsSection(resetGeneral, 'harness');
+  assert.equal(resetHarness.commandTimeoutSecs, 120);
+  assert.deepEqual(resetHarness.env, {});
 });
 
 test('reading preferences ignore unsupported stored values', () => {

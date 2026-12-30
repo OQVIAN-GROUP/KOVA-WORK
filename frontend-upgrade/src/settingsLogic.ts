@@ -5,6 +5,19 @@ export type ThemeMode = 'system' | 'light' | 'dark';
 export type NotificationSeverity = 'info' | 'warn' | 'critical';
 export type ReasoningEffort = 'auto' | 'low' | 'medium' | 'high';
 export type SearchProvider = 'auto' | 'exa-mcp' | 'brave' | 'tavily' | 'exa';
+export type PermissionModeSetting = 'plan' | 'ask' | 'manual' | 'accept_edits' | 'bypass';
+export type CustomProviderProtocol = 'openai' | 'anthropic' | 'gemini';
+
+export interface CustomProviderConfig {
+  id: string;
+  label: string;
+  baseUrl: string;
+  protocol: CustomProviderProtocol | null;
+  vaultKeyRef: string | null;
+  defaultModel: string | null;
+  models: string[];
+  headers: Record<string, string>;
+}
 
 export type SettingsSectionId =
   | 'general'
@@ -78,6 +91,13 @@ export interface AppSettings {
   autoCompactThresholdPct: number;
   defaultReasoningEffort: ReasoningEffort;
   preferredSearchProvider: SearchProvider;
+  defaultPermissionMode: PermissionModeSetting;
+  commandTimeoutSecs: number;
+  inlineOutputCapBytes: number;
+  auxiliaryModel: string | null;
+  fallbackProviders: string[];
+  env: Record<string, string>;
+  customProviders: CustomProviderConfig[];
   harness: HarnessSettings;
   notifications: NotificationSettings;
   privacy: PrivacySettings;
@@ -328,6 +348,29 @@ const THEME_MODES = new Set<ThemeMode>(['system', 'light', 'dark']);
 const SEVERITIES = new Set<NotificationSeverity>(['info', 'warn', 'critical']);
 const REASONING_EFFORTS = new Set<ReasoningEffort>(['auto', 'low', 'medium', 'high']);
 const SEARCH_PROVIDERS = new Set<SearchProvider>(['auto', 'exa-mcp', 'brave', 'tavily', 'exa']);
+const PERMISSION_MODES = new Set<PermissionModeSetting>(['plan', 'ask', 'manual', 'accept_edits', 'bypass']);
+const CUSTOM_PROTOCOLS = new Set<CustomProviderProtocol>(['openai', 'anthropic', 'gemini']);
+const CUSTOM_PROVIDER_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
+const BLOCKED_ENV_KEYS = new Set<string>([
+  'LD_PRELOAD',
+  'DYLD_INSERT_LIBRARIES',
+  'PATH',
+  'NODE_OPTIONS',
+  'BASH_ENV',
+  'PYTHONSTARTUP',
+  'LD_LIBRARY_PATH',
+  'DYLD_LIBRARY_PATH',
+  'PYTHONPATH',
+  'ENV',
+  'ZDOTDIR',
+  'PERL5OPT',
+  'RUBYOPT',
+  'IFS',
+]);
+const MAX_FALLBACK_PROVIDERS = 8;
+const MAX_ENV_ENTRIES = 64;
+const MAX_CUSTOM_PROVIDERS = 32;
 const SECTION_IDS = new Set<SettingsSectionId>(SETTINGS_SECTIONS.map((s) => s.id));
 
 export function defaultAppSettings(): AppSettings {
@@ -341,6 +384,13 @@ export function defaultAppSettings(): AppSettings {
     autoCompactThresholdPct: 85,
     defaultReasoningEffort: 'auto',
     preferredSearchProvider: 'auto',
+    defaultPermissionMode: 'bypass',
+    commandTimeoutSecs: 120,
+    inlineOutputCapBytes: 30_720,
+    auxiliaryModel: null,
+    fallbackProviders: [],
+    env: {},
+    customProviders: [],
     harness: {
       maxTurns: 40,
       maxMinutes: 30,
@@ -363,10 +413,109 @@ export function defaultAppSettings(): AppSettings {
 export function cloneSettings(settings: AppSettings): AppSettings {
   return {
     ...settings,
+    fallbackProviders: [...settings.fallbackProviders],
+    env: { ...settings.env },
+    customProviders: settings.customProviders.map((cp) => ({
+      ...cp,
+      models: [...cp.models],
+      headers: { ...cp.headers },
+    })),
     harness: { ...settings.harness },
     notifications: { ...settings.notifications },
     privacy: { ...settings.privacy },
   };
+}
+
+export function isBlockedEnvKey(key: string): boolean {
+  return BLOCKED_ENV_KEYS.has(key.trim().toUpperCase());
+}
+
+export function formatEnvLines(env: Record<string, string>): string {
+  return Object.keys(env)
+    .sort()
+    .map((k) => `${k}=${env[k]}`)
+    .join('\n');
+}
+
+export function parseEnvLines(raw: string): { env: Record<string, string>; error?: string } {
+  const env: Record<string, string> = {};
+  const lines = raw.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) {
+      return { env, error: `Line ${i + 1}: use KEY=VALUE format` };
+    }
+    const key = line.slice(0, eq).trim();
+    const val = line.slice(eq + 1);
+    if (!ENV_KEY_RE.test(key)) {
+      return { env, error: `Line ${i + 1}: invalid environment variable name '${key}'` };
+    }
+    if (isBlockedEnvKey(key)) {
+      return { env, error: `Line ${i + 1}: '${key}' is blocked for security reasons` };
+    }
+    if (CONTROL_OR_BIDI_RE.test(key) || CONTROL_OR_BIDI_RE.test(val)) {
+      return { env, error: `Line ${i + 1}: control characters are not allowed` };
+    }
+    if (containsSecretMarker(val)) {
+      return { env, error: `Line ${i + 1}: value for '${key}' looks like a secret. Use Secret vault instead` };
+    }
+    env[key] = val;
+    if (Object.keys(env).length > MAX_ENV_ENTRIES) {
+      return { env, error: `At most ${MAX_ENV_ENTRIES} environment variables are allowed` };
+    }
+  }
+  return { env };
+}
+
+export function parseFallbackProvidersInput(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+export function formatFallbackProvidersInput(list: string[]): string {
+  return list.join(', ');
+}
+
+function stableStringMapKey(map: Record<string, string>): string {
+  return JSON.stringify(
+    Object.keys(map)
+      .sort()
+      .map((k) => [k, map[k]]),
+  );
+}
+
+function normalizeCustomProvider(raw: unknown): CustomProviderConfig | null {
+  const obj = asRecord(raw);
+  if (!obj) return null;
+  const id = typeof obj.id === 'string' ? obj.id.trim() : '';
+  const baseUrl = typeof obj.baseUrl === 'string' ? obj.baseUrl.trim() : '';
+  if (!id || !baseUrl) return null;
+  const label = typeof obj.label === 'string' && obj.label.trim() ? obj.label.trim() : id;
+  const protocol = typeof obj.protocol === 'string' && CUSTOM_PROTOCOLS.has(obj.protocol as CustomProviderProtocol)
+    ? (obj.protocol as CustomProviderProtocol)
+    : null;
+  const vaultKeyRef = typeof obj.vaultKeyRef === 'string' && obj.vaultKeyRef.trim() ? obj.vaultKeyRef.trim() : null;
+  const defaultModel = typeof obj.defaultModel === 'string' && obj.defaultModel.trim() ? obj.defaultModel.trim() : null;
+  const models = Array.isArray(obj.models)
+    ? obj.models.filter((m): m is string => typeof m === 'string' && Boolean(m.trim())).map((m) => m.trim())
+    : [];
+  const headers: Record<string, string> = {};
+  const rawHeaders = asRecord(obj.headers);
+  if (rawHeaders) {
+    for (const [k, v] of Object.entries(rawHeaders)) {
+      if (typeof v === 'string' && k.trim()) headers[k.trim()] = v;
+    }
+  }
+  return { id, label, baseUrl, protocol, vaultKeyRef, defaultModel, models, headers };
 }
 
 export function isSettingsSectionId(value: string): value is SettingsSectionId {
@@ -442,6 +591,39 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
   if (typeof obj.preferredSearchProvider === 'string' && SEARCH_PROVIDERS.has(obj.preferredSearchProvider as SearchProvider)) {
     base.preferredSearchProvider = obj.preferredSearchProvider as SearchProvider;
   }
+  if (typeof obj.defaultPermissionMode === 'string' && PERMISSION_MODES.has(obj.defaultPermissionMode as PermissionModeSetting)) {
+    base.defaultPermissionMode = obj.defaultPermissionMode as PermissionModeSetting;
+  }
+  base.commandTimeoutSecs = Math.round(readFiniteNumber(obj.commandTimeoutSecs, base.commandTimeoutSecs, 5, 3600));
+  base.inlineOutputCapBytes = Math.round(readFiniteNumber(obj.inlineOutputCapBytes, base.inlineOutputCapBytes, 4096, 1_048_576));
+  if (obj.auxiliaryModel === null) {
+    base.auxiliaryModel = null;
+  } else if (typeof obj.auxiliaryModel === 'string') {
+    const trimmed = obj.auxiliaryModel.trim();
+    base.auxiliaryModel = trimmed ? trimmed : null;
+  }
+  if (Array.isArray(obj.fallbackProviders)) {
+    base.fallbackProviders = obj.fallbackProviders
+      .filter((x): x is string => typeof x === 'string' && Boolean(x.trim()))
+      .map((x) => x.trim())
+      .slice(0, MAX_FALLBACK_PROVIDERS);
+  }
+  const rawEnv = asRecord(obj.env);
+  if (rawEnv) {
+    const env: Record<string, string> = {};
+    for (const [k, v] of Object.entries(rawEnv)) {
+      if (typeof v === 'string' && k.trim() && Object.keys(env).length < MAX_ENV_ENTRIES) {
+        env[k.trim()] = v;
+      }
+    }
+    base.env = env;
+  }
+  if (Array.isArray(obj.customProviders)) {
+    base.customProviders = obj.customProviders
+      .map(normalizeCustomProvider)
+      .filter((cp): cp is CustomProviderConfig => cp !== null)
+      .slice(0, MAX_CUSTOM_PROVIDERS);
+  }
 
   const harness = asRecord(obj.harness);
   if (harness) {
@@ -471,7 +653,18 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
 }
 
 export type SettingsValidationErrors = Partial<Record<
-  'defaultRelaySender' | 'defaultWorkspaceId' | 'autoCompactThresholdPct' | 'harness.maxTurns' | 'harness.maxMinutes' | 'harness.maxCostUsd',
+  | 'defaultRelaySender'
+  | 'defaultWorkspaceId'
+  | 'autoCompactThresholdPct'
+  | 'commandTimeoutSecs'
+  | 'inlineOutputCapBytes'
+  | 'auxiliaryModel'
+  | 'fallbackProviders'
+  | 'env'
+  | 'customProviders'
+  | 'harness.maxTurns'
+  | 'harness.maxMinutes'
+  | 'harness.maxCostUsd',
   string
 >>;
 
@@ -498,6 +691,64 @@ export function validateAppSettings(settings: AppSettings): SettingsValidationEr
 
   if (!Number.isInteger(settings.autoCompactThresholdPct) || settings.autoCompactThresholdPct < 50 || settings.autoCompactThresholdPct > 95) {
     errors.autoCompactThresholdPct = 'Enter a whole number from 50 to 95';
+  }
+  if (!Number.isInteger(settings.commandTimeoutSecs) || settings.commandTimeoutSecs < 5 || settings.commandTimeoutSecs > 3600) {
+    errors.commandTimeoutSecs = 'Enter a whole number from 5 to 3600 seconds';
+  }
+  if (!Number.isInteger(settings.inlineOutputCapBytes) || settings.inlineOutputCapBytes < 4096 || settings.inlineOutputCapBytes > 1_048_576) {
+    errors.inlineOutputCapBytes = 'Enter a whole number from 4096 to 1048576 bytes';
+  }
+  if (settings.auxiliaryModel !== null && settings.auxiliaryModel.trim() !== '') {
+    const aux = settings.auxiliaryModel.trim();
+    if (aux.length > 160) {
+      errors.auxiliaryModel = 'Model ID must be 160 characters or fewer';
+    } else if (CONTROL_OR_BIDI_RE.test(aux)) {
+      errors.auxiliaryModel = 'Model ID cannot contain control characters';
+    } else if (containsSecretMarker(aux)) {
+      errors.auxiliaryModel = 'Model ID cannot contain a secret marker';
+    }
+  }
+  if (settings.fallbackProviders.length > MAX_FALLBACK_PROVIDERS) {
+    errors.fallbackProviders = `At most ${MAX_FALLBACK_PROVIDERS} fallback providers are allowed`;
+  } else if (settings.fallbackProviders.some((p) => CONTROL_OR_BIDI_RE.test(p) || containsSecretMarker(p))) {
+    errors.fallbackProviders = 'Fallback providers must be provider IDs, not secrets';
+  }
+  const envEntries = Object.entries(settings.env);
+  if (envEntries.length > MAX_ENV_ENTRIES) {
+    errors.env = `At most ${MAX_ENV_ENTRIES} environment variables are allowed`;
+  } else {
+    for (const [k, v] of envEntries) {
+      if (!ENV_KEY_RE.test(k) || isBlockedEnvKey(k)) {
+        errors.env = `Environment variable '${k}' is invalid or blocked`;
+        break;
+      }
+      if (CONTROL_OR_BIDI_RE.test(k) || CONTROL_OR_BIDI_RE.test(v)) {
+        errors.env = `Environment variable '${k}' contains invalid control characters`;
+        break;
+      }
+      if (containsSecretMarker(v)) {
+        errors.env = `Value for '${k}' looks like a secret. Store credentials in Secret vault instead`;
+        break;
+      }
+    }
+  }
+  if (settings.customProviders.length > MAX_CUSTOM_PROVIDERS) {
+    errors.customProviders = `At most ${MAX_CUSTOM_PROVIDERS} custom providers are allowed`;
+  } else {
+    for (const cp of settings.customProviders) {
+      if (!CUSTOM_PROVIDER_ID_RE.test(cp.id)) {
+        errors.customProviders = `Custom provider ID '${cp.id}' must be 1–64 letters, numbers, ., _, or -`;
+        break;
+      }
+      if (!/^https?:\/\/\S+$/i.test(cp.baseUrl)) {
+        errors.customProviders = `Custom provider '${cp.id}' base URL must start with http:// or https://`;
+        break;
+      }
+      if (cp.vaultKeyRef && containsSecretMarker(cp.vaultKeyRef)) {
+        errors.customProviders = `Custom provider '${cp.id}' vaultKeyRef must be a Vault key ID, not a raw secret`;
+        break;
+      }
+    }
   }
   if (!Number.isInteger(settings.harness.maxTurns) || settings.harness.maxTurns < 1 || settings.harness.maxTurns > 10_000) {
     errors['harness.maxTurns'] = 'Enter a whole number from 1 to 10000';
@@ -556,6 +807,40 @@ export function diffSettingsPatch(saved: AppSettings, draft: AppSettings): { pat
   }
   if (draft.preferredSearchProvider !== saved.preferredSearchProvider) {
     patch.preferredSearchProvider = draft.preferredSearchProvider;
+    count += 1;
+  }
+  if (draft.defaultPermissionMode !== saved.defaultPermissionMode) {
+    patch.defaultPermissionMode = draft.defaultPermissionMode;
+    count += 1;
+  }
+  if (draft.commandTimeoutSecs !== saved.commandTimeoutSecs) {
+    patch.commandTimeoutSecs = draft.commandTimeoutSecs;
+    count += 1;
+  }
+  if (draft.inlineOutputCapBytes !== saved.inlineOutputCapBytes) {
+    patch.inlineOutputCapBytes = draft.inlineOutputCapBytes;
+    count += 1;
+  }
+  const savedAux = saved.auxiliaryModel?.trim() || null;
+  const draftAux = draft.auxiliaryModel?.trim() || null;
+  if (draftAux !== savedAux) {
+    patch.auxiliaryModel = draftAux;
+    count += 1;
+  }
+  if (JSON.stringify(draft.fallbackProviders) !== JSON.stringify(saved.fallbackProviders)) {
+    patch.fallbackProviders = [...draft.fallbackProviders];
+    count += 1;
+  }
+  if (stableStringMapKey(draft.env) !== stableStringMapKey(saved.env)) {
+    patch.env = { ...draft.env };
+    count += 1;
+  }
+  if (JSON.stringify(draft.customProviders) !== JSON.stringify(saved.customProviders)) {
+    patch.customProviders = draft.customProviders.map((cp) => ({
+      ...cp,
+      models: [...cp.models],
+      headers: { ...cp.headers },
+    }));
     count += 1;
   }
 
@@ -622,6 +907,9 @@ export function resetSettingsSection(current: AppSettings, section: ResettableSe
       next.autoCompactThresholdPct = defaults.autoCompactThresholdPct;
       next.defaultReasoningEffort = defaults.defaultReasoningEffort;
       next.preferredSearchProvider = defaults.preferredSearchProvider;
+      next.defaultPermissionMode = defaults.defaultPermissionMode;
+      next.auxiliaryModel = defaults.auxiliaryModel;
+      next.fallbackProviders = defaults.fallbackProviders;
       break;
     case 'appearance':
       next.theme = defaults.theme;
@@ -633,6 +921,10 @@ export function resetSettingsSection(current: AppSettings, section: ResettableSe
       break;
     case 'harness':
       next.harness = defaults.harness;
+      next.commandTimeoutSecs = defaults.commandTimeoutSecs;
+      next.inlineOutputCapBytes = defaults.inlineOutputCapBytes;
+      next.env = defaults.env;
+      next.customProviders = defaults.customProviders;
       break;
     case 'notifications':
       next.notifications = defaults.notifications;

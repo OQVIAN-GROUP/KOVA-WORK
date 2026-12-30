@@ -22,9 +22,13 @@ import {
   diffSettingsPatch,
   filterSettingsSections,
   formatBytes,
+  formatEnvLines,
+  formatFallbackProvidersInput,
   formatSettingsHash,
   formatUpdatedTimestamp,
   normalizeAppSettings,
+  parseEnvLines,
+  parseFallbackProvidersInput,
   parseSettingsMeta,
   parseSettingsSectionFromHash,
   persistBrowserPreferences,
@@ -32,7 +36,10 @@ import {
   resetSettingsSection,
   validateAppSettings,
   type AppSettings,
+  type CustomProviderConfig,
+  type CustomProviderProtocol,
   type NotificationSeverity,
+  type PermissionModeSetting,
   type ReasoningEffort,
   type ResettableSectionId,
   type SearchProvider,
@@ -619,6 +626,17 @@ export default function Settings({
 
   const [saved, setSaved] = useState<AppSettings>(() => readBrowserSettings());
   const [draft, setDraft] = useState<AppSettings>(() => readBrowserSettings());
+  const [fallbackText, setFallbackText] = useState(() => formatFallbackProvidersInput(readBrowserSettings().fallbackProviders));
+  const [envText, setEnvText] = useState(() => formatEnvLines(readBrowserSettings().env));
+  const [envParseError, setEnvParseError] = useState('');
+  const [newProvider, setNewProvider] = useState<{
+    id: string;
+    baseUrl: string;
+    protocol: CustomProviderProtocol;
+    vaultKeyRef: string;
+    defaultModel: string;
+  }>({ id: '', baseUrl: '', protocol: 'openai', vaultKeyRef: '', defaultModel: '' });
+  const [customProviderError, setCustomProviderError] = useState('');
 
   const [meta, setMeta] = useState<SettingsMeta | null>(null);
   const [auditStats, setAuditStats] = useState<AuditStatsSummary | null>(null);
@@ -639,6 +657,9 @@ export default function Settings({
   const navBtnRefs = useRef<Partial<Record<SettingsSectionId, HTMLButtonElement | null>>>({});
 
   const syncNumericInputs = useCallback((next: AppSettings) => {
+    setFallbackText(formatFallbackProvidersInput(next.fallbackProviders));
+    setEnvText(formatEnvLines(next.env));
+    setEnvParseError('');
   }, []);
 
   const refreshMeta = useCallback(() => {
@@ -1256,6 +1277,86 @@ export default function Settings({
                     </li>
                     <li className="sp-row">
                       <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-permission-mode">Default permission mode</label>
+                        <p className="sp-row-desc">Initial tool approval policy for new runs when no override is selected</p>
+                      </div>
+                      <div className="sp-row-control">
+                        <select
+                          id="sp-permission-mode"
+                          className="sp-select"
+                          value={draft.defaultPermissionMode}
+                          disabled={saving}
+                          onChange={(event) => updateDraft((prev) => ({
+                            ...prev,
+                            defaultPermissionMode: event.target.value as PermissionModeSetting,
+                          }))}
+                        >
+                          <option value="bypass">Bypass (full execution)</option>
+                          <option value="accept_edits">Accept edits</option>
+                          <option value="ask">Ask before edits/commands</option>
+                          <option value="manual">Manual</option>
+                          <option value="plan">Plan (read-only)</option>
+                        </select>
+                      </div>
+                    </li>
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-auxiliary-model">Auxiliary model</label>
+                        <p className="sp-row-desc">Optional lighter model for planning and compaction (leave blank to use active model)</p>
+                      </div>
+                      <div className="sp-row-control">
+                        <input
+                          id="sp-auxiliary-model"
+                          className="sp-input"
+                          type="text"
+                          value={draft.auxiliaryModel ?? ''}
+                          maxLength={160}
+                          placeholder="Leave blank to use active model"
+                          disabled={saving}
+                          aria-invalid={Boolean(errors.auxiliaryModel)}
+                          onChange={(event) => {
+                            const val = event.target.value;
+                            updateDraft((prev) => ({
+                              ...prev,
+                              auxiliaryModel: val.trim() ? val : null,
+                            }));
+                          }}
+                        />
+                        {errors.auxiliaryModel && (
+                          <p className="sp-field-error" role="alert">{errors.auxiliaryModel}</p>
+                        )}
+                      </div>
+                    </li>
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-fallback-providers">Fallback providers</label>
+                        <p className="sp-row-desc">Comma-separated fallback order (supports <code>provider</code> or <code>provider:model</code>, max 8)</p>
+                      </div>
+                      <div className="sp-row-control">
+                        <input
+                          id="sp-fallback-providers"
+                          className="sp-input"
+                          type="text"
+                          value={fallbackText}
+                          placeholder="openrouter-api, gemini-api:gemini-2.5-flash"
+                          disabled={saving}
+                          aria-invalid={Boolean(errors.fallbackProviders)}
+                          onChange={(event) => {
+                            const raw = event.target.value;
+                            setFallbackText(raw);
+                            updateDraft((prev) => ({
+                              ...prev,
+                              fallbackProviders: parseFallbackProvidersInput(raw),
+                            }));
+                          }}
+                        />
+                        {errors.fallbackProviders && (
+                          <p className="sp-field-error" role="alert">{errors.fallbackProviders}</p>
+                        )}
+                      </div>
+                    </li>
+                    <li className="sp-row">
+                      <div className="sp-row-label">
                         <label className="sp-row-title" htmlFor="sp-relay-sender">Default relay sender name</label>
                         <p className="sp-row-desc">Pre-filled author name when composing messages in Shared Office Relay chat</p>
                       </div>
@@ -1546,6 +1647,203 @@ export default function Settings({
                             harness: { ...prev.harness, worktreeNonForceDefault: next },
                           }))}
                         />
+                      </div>
+                    </li>
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-cmd-timeout">Command timeout</label>
+                        <p className="sp-row-desc">Default timeout for shell commands (5–3600 seconds)</p>
+                      </div>
+                      <div className="sp-row-control">
+                        <div className="sp-control-inline">
+                          <input
+                            id="sp-cmd-timeout"
+                            className="sp-input sp-input--num"
+                            type="number"
+                            min={5}
+                            max={3600}
+                            value={draft.commandTimeoutSecs}
+                            disabled={saving}
+                            aria-invalid={Boolean(errors.commandTimeoutSecs)}
+                            onChange={(event) => {
+                              const parsed = Number(event.target.value);
+                              if (Number.isFinite(parsed)) {
+                                updateDraft((prev) => ({ ...prev, commandTimeoutSecs: Math.round(parsed) }));
+                              }
+                            }}
+                          />
+                          <span className="sp-unit">s</span>
+                        </div>
+                        {errors.commandTimeoutSecs && (
+                          <p className="sp-field-error" role="alert">{errors.commandTimeoutSecs}</p>
+                        )}
+                      </div>
+                    </li>
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-output-cap">Inline tool output cap</label>
+                        <p className="sp-row-desc">Outputs larger than {formatBytes(draft.inlineOutputCapBytes)} spill to disk with a read pointer</p>
+                      </div>
+                      <div className="sp-row-control">
+                        <div className="sp-control-inline">
+                          <input
+                            id="sp-output-cap"
+                            className="sp-input sp-input--num"
+                            type="number"
+                            min={4096}
+                            max={1048576}
+                            step={1024}
+                            value={draft.inlineOutputCapBytes}
+                            disabled={saving}
+                            aria-invalid={Boolean(errors.inlineOutputCapBytes)}
+                            onChange={(event) => {
+                              const parsed = Number(event.target.value);
+                              if (Number.isFinite(parsed)) {
+                                updateDraft((prev) => ({ ...prev, inlineOutputCapBytes: Math.round(parsed) }));
+                              }
+                            }}
+                          />
+                          <span className="sp-unit">bytes</span>
+                        </div>
+                        {errors.inlineOutputCapBytes && (
+                          <p className="sp-field-error" role="alert">{errors.inlineOutputCapBytes}</p>
+                        )}
+                      </div>
+                    </li>
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-env-vars">Command environment variables</label>
+                        <p className="sp-row-desc">One <code>KEY=VALUE</code> per line. Blocked loader keys and raw secrets are rejected.</p>
+                      </div>
+                      <div className="sp-row-control">
+                        <textarea
+                          id="sp-env-vars"
+                          className="sp-input"
+                          rows={3}
+                          value={envText}
+                          placeholder={'NODE_ENV=development\nLOG_LEVEL=info'}
+                          disabled={saving}
+                          aria-invalid={Boolean(envParseError || errors.env)}
+                          onChange={(event) => {
+                            const raw = event.target.value;
+                            setEnvText(raw);
+                            const parsed = parseEnvLines(raw);
+                            setEnvParseError(parsed.error ?? '');
+                            if (!parsed.error) {
+                              updateDraft((prev) => ({ ...prev, env: parsed.env }));
+                            }
+                          }}
+                        />
+                        {(envParseError || errors.env) && (
+                          <p className="sp-field-error" role="alert">{envParseError || errors.env}</p>
+                        )}
+                      </div>
+                    </li>
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <span className="sp-row-title">Custom providers</span>
+                        <p className="sp-row-desc">Override or add OpenAI, Anthropic, or Gemini compatible endpoints using Vault key references.</p>
+                      </div>
+                      <div className="sp-row-control">
+                        {draft.customProviders.map((cp) => (
+                          <div key={cp.id} className="sp-control-inline" style={{ marginBottom: 6 }}>
+                            <span><code>{cp.id}</code> · {cp.baseUrl}</span>
+                            <button
+                              type="button"
+                              className="sp-btn"
+                              disabled={saving}
+                              onClick={() => updateDraft((prev) => ({
+                                ...prev,
+                                customProviders: prev.customProviders.filter((item) => item.id !== cp.id),
+                              }))}
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        ))}
+                        <div className="sp-control-inline" style={{ flexWrap: 'wrap', gap: 6 }}>
+                          <input
+                            className="sp-input"
+                            type="text"
+                            placeholder="id (e.g. litellm)"
+                            aria-label="Custom provider ID"
+                            value={newProvider.id}
+                            disabled={saving}
+                            onChange={(e) => setNewProvider((p) => ({ ...p, id: e.target.value }))}
+                          />
+                          <input
+                            className="sp-input"
+                            type="text"
+                            placeholder="https://proxy.example/v1"
+                            aria-label="Custom provider base URL"
+                            value={newProvider.baseUrl}
+                            disabled={saving}
+                            onChange={(e) => setNewProvider((p) => ({ ...p, baseUrl: e.target.value }))}
+                          />
+                          <select
+                            className="sp-select"
+                            aria-label="Custom provider protocol"
+                            value={newProvider.protocol}
+                            disabled={saving}
+                            onChange={(e) => setNewProvider((p) => ({ ...p, protocol: e.target.value as CustomProviderProtocol }))}
+                          >
+                            <option value="openai">OpenAI-compat</option>
+                            <option value="anthropic">Anthropic</option>
+                            <option value="gemini">Gemini</option>
+                          </select>
+                          <input
+                            className="sp-input"
+                            type="text"
+                            placeholder="vault key ref (optional)"
+                            aria-label="Custom provider vault key reference"
+                            value={newProvider.vaultKeyRef}
+                            disabled={saving}
+                            onChange={(e) => setNewProvider((p) => ({ ...p, vaultKeyRef: e.target.value }))}
+                          />
+                          <input
+                            className="sp-input"
+                            type="text"
+                            placeholder="default model (optional)"
+                            aria-label="Custom provider default model"
+                            value={newProvider.defaultModel}
+                            disabled={saving}
+                            onChange={(e) => setNewProvider((p) => ({ ...p, defaultModel: e.target.value }))}
+                          />
+                          <button
+                            type="button"
+                            className="sp-btn"
+                            disabled={saving}
+                            onClick={() => {
+                              const id = newProvider.id.trim();
+                              const baseUrl = newProvider.baseUrl.trim();
+                              if (!id || !baseUrl) {
+                                setCustomProviderError('Enter both a provider ID and base URL.');
+                                return;
+                              }
+                              const entry: CustomProviderConfig = {
+                                id,
+                                label: id,
+                                baseUrl,
+                                protocol: newProvider.protocol,
+                                vaultKeyRef: newProvider.vaultKeyRef.trim() || null,
+                                defaultModel: newProvider.defaultModel.trim() || null,
+                                models: newProvider.defaultModel.trim() ? [newProvider.defaultModel.trim()] : [],
+                                headers: {},
+                              };
+                              setCustomProviderError('');
+                              updateDraft((prev) => ({
+                                ...prev,
+                                customProviders: [...prev.customProviders.filter((x) => x.id !== id), entry],
+                              }));
+                              setNewProvider({ id: '', baseUrl: '', protocol: 'openai', vaultKeyRef: '', defaultModel: '' });
+                            }}
+                          >
+                            Add
+                          </button>
+                        </div>
+                        {(customProviderError || errors.customProviders) && (
+                          <p className="sp-field-error" role="alert">{customProviderError || errors.customProviders}</p>
+                        )}
                       </div>
                     </li>
                   </ul>
