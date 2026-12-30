@@ -1633,6 +1633,25 @@ export default function Settings({
 
                     <li className="sp-row">
                       <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-post-task-distill">Post-task skill &amp; memory distillation</label>
+                        <p className="sp-row-desc">After complex completed runs, review verified workflows and save reusable skills to <code>~/.kova/skills</code> plus deduplicated notes to <code>USER.md</code> / <code>MEMORY.md</code></p>
+                      </div>
+                      <div className="sp-row-control">
+                        <SwitchControl
+                          id="sp-post-task-distill"
+                          checked={draft.postTaskDistillation}
+                          label="Post-task skill and memory distillation"
+                          disabled={saving}
+                          onChange={(next) => updateDraft((prev) => ({
+                            ...prev,
+                            postTaskDistillation: next,
+                          }))}
+                        />
+                      </div>
+                    </li>
+
+                    <li className="sp-row">
+                      <div className="sp-row-label">
                         <label className="sp-row-title" htmlFor="sp-wt-safe">Safe worktree removal default</label>
                         <p className="sp-row-desc">Refuse to delete dirty or ignored-file worktrees unless force is confirmed</p>
                       </div>

@@ -26,6 +26,7 @@ pub mod lsp_diag;
 pub mod messaging_gateway;
 mod pty;
 pub mod pipeline;
+pub mod post_task;
 pub mod project_config;
 pub mod providers;
 mod relay;
@@ -397,6 +398,7 @@ pub fn run() {
             relay::relay_e2e_safety_number,
             relay::relay_e2e_encrypt,
             relay::relay_e2e_decrypt,
+            post_task::post_task_distillations_recent,
             messaging_gateway::gateway_configs_list,
             messaging_gateway::gateway_config_get,
             messaging_gateway::gateway_config_set,
@@ -405,6 +407,7 @@ pub fn run() {
         ])
         .setup(|app| {
             browser::init_app_handle(app.handle().clone());
+            post_task::init_app_handle(app.handle().clone());
             harness::spawn_routine_scheduler(app.handle().clone());
             Ok(())
         })
