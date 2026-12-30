@@ -241,6 +241,9 @@ pub struct AppSettings {
     pub reduced_motion: bool,
     pub sidebar_default_hidden: bool,
     pub show_floating_agent: bool,
+    /// Opt-in automatic post-task skill/memory distillation (Issue #446).
+    #[serde(default)]
+    pub post_task_distillation: bool,
     pub default_relay_sender: String,
     pub default_workspace_id: Option<String>,
     #[serde(default = "default_auto_compact_threshold_pct")]
@@ -275,6 +278,7 @@ impl Default for AppSettings {
             reduced_motion: false,
             sidebar_default_hidden: false,
             show_floating_agent: false,
+            post_task_distillation: false,
             default_relay_sender: String::new(),
             default_workspace_id: None,
             auto_compact_threshold_pct: default_auto_compact_threshold_pct(),
@@ -774,6 +778,9 @@ fn apply_settings_patch(current: &mut AppSettings, patch: &Value) -> Result<(), 
             }
             "showFloatingAgent" => {
                 current.show_floating_agent = expect_bool("showFloatingAgent", value)?;
+            }
+            "postTaskDistillation" => {
+                current.post_task_distillation = expect_bool("postTaskDistillation", value)?;
             }
             "defaultRelaySender" => {
                 let s = value

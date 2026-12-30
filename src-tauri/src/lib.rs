@@ -23,6 +23,7 @@ pub mod job_queue;
 pub mod lsp_diag;
 mod pty;
 pub mod pipeline;
+pub mod post_task;
 pub mod providers;
 mod relay;
 pub mod router;
@@ -391,9 +392,11 @@ pub fn run() {
             relay::relay_e2e_safety_number,
             relay::relay_e2e_encrypt,
             relay::relay_e2e_decrypt,
+            post_task::post_task_distillations_recent,
         ])
         .setup(|app| {
             browser::init_app_handle(app.handle().clone());
+            post_task::init_app_handle(app.handle().clone());
             harness::spawn_routine_scheduler(app.handle().clone());
             Ok(())
         })

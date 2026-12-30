@@ -10820,6 +10820,36 @@ where
                         &final_text,
                         write_global_reflection,
                     );
+                    // Issue #446: opt-in, non-blocking post-task distillation.
+                    if write_global_reflection {
+                        let enabled = crate::config::get_settings_for_repo(Some(repo_root))
+                            .map(|s| s.post_task_distillation)
+                            .unwrap_or(false);
+                        if enabled {
+                            let saw_untrusted = opts
+                                .saw_untrusted_flag
+                                .map(|f| f.load(Ordering::Relaxed))
+                                .unwrap_or(false);
+                            if let Some(home) = dirs::home_dir() {
+                                let req = crate::post_task::DistillRequest {
+                                    base_dir: home.join(".kova"),
+                                    enabled,
+                                    completed: true,
+                                    untrusted_content_seen: saw_untrusted,
+                                    workspace_id: workspace_id.to_string(),
+                                    session_id: session_id.to_string(),
+                                    prompt: prompt.to_string(),
+                                    final_text: final_text.clone(),
+                                    outcomes: outcomes
+                                        .iter()
+                                        .map(|o| (o.name.clone(), o.ok))
+                                        .collect(),
+                                    turns: turn,
+                                };
+                                crate::post_task::maybe_schedule_distillation(req);
+                            }
+                        }
+                    }
                     if let Ok(conn) = st.0.lock() {
                         if let Ok(sess) = get_session(&conn, session_id) {
                             if sess.head_seq > 0 {

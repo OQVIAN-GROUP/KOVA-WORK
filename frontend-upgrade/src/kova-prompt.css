@@ -424,6 +424,35 @@
   max-height: 260px;
   overflow-y: auto;
 }
+.kova-distill-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0 8px;
+  padding: 6px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--sp-hairline, var(--line));
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  color: var(--sp-ink-secondary, var(--muted));
+  font-size: 12px;
+}
+.kova-distill-pill > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kova-distill-action {
+  border: 0;
+  background: transparent;
+  color: var(--sp-accent, inherit);
+  font: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+}
+.kova-distill-dismiss {
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  padding: 0 2px;
+}
 .kova-memory-pill {
   display: inline-flex;
   align-items: center;
