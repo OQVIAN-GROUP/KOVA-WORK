@@ -1470,3 +1470,30 @@
   list-style: none;
 }
 .provider-card-more > summary[aria-label]:hover { background: var(--sp-hairline); }
+
+.sp-custom-providers {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+
+.sp-custom-providers .sp-row-control {
+  align-items: stretch;
+  gap: 8px;
+}
+
+.sp-custom-providers .sp-control-inline {
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+
+.sp-provider-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 10px;
+}
+
+.sp-provider-form > :is(.sp-input, .sp-select, .sp-btn) {
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+}

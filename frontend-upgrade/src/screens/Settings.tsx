@@ -1747,14 +1747,14 @@ export default function Settings({
                         )}
                       </div>
                     </li>
-                    <li className="sp-row">
+                    <li className="sp-row sp-custom-providers">
                       <div className="sp-row-label">
                         <span className="sp-row-title">Custom providers</span>
                         <p className="sp-row-desc">Override or add OpenAI, Anthropic, or Gemini compatible endpoints using Vault key references.</p>
                       </div>
                       <div className="sp-row-control">
                         {draft.customProviders.map((cp) => (
-                          <div key={cp.id} className="sp-control-inline" style={{ marginBottom: 6 }}>
+                          <div key={cp.id} className="sp-control-inline">
                             <span><code>{cp.id}</code> · {cp.baseUrl}</span>
                             <button
                               type="button"
@@ -1769,7 +1769,7 @@ export default function Settings({
                             </button>
                           </div>
                         ))}
-                        <div className="sp-control-inline" style={{ flexWrap: 'wrap', gap: 6 }}>
+                        <div className="sp-provider-form">
                           <input
                             className="sp-input"
                             type="text"
