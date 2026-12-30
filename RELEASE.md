@@ -1,7 +1,17 @@
-# KOVA AGENT v0.10.1
+# KOVA AGENT v0.10.2
 
-Current release: **`v0.10.1`**
+Current release: **`v0.10.2`**
 Repository: https://github.com/OQVIAN-GROUP/KOVA-WORK
+
+## What Improved in v0.10.2 (Linux & Windows)
+
+- **Nested Instructions & Custom Subagent Personas (#449):** Auto-loads nested `AGENTS.md` files for touched subdirectories and discovers custom subagent persona definitions (`instruction_files.rs`).
+- **Project JSON Configuration (#450):** Parses and merges workspace/user JSON project config files for provider overrides, agent definitions, and permission rules (`project_config.rs`) without mutating global config.
+- **Headless `kova run` CLI (#451):** Adds standalone `kova` binary (`src-tauri/src/bin/kova.rs`) with piped stdin, `--json` NDJSON event output, and zero Tauri/WebKit startup overhead (`docs/CLI.md`).
+- **Opt-In Post-Task Skill & Memory Distillation (#452):** Opt-in post-run review that saves reusable skills and deduplicated preference notes with secret scrubbing and matching `harness` section reset parity.
+- **Allowlisted Messaging Gateway Bridge (#453):** Deny-by-default allowlisted routing for Telegram, Discord, Slack, and WhatsApp with signature verification, per-chat/thread session continuity, and Vault key references.
+- **Adaptive Desktop Effects & Backend Controls (#448):** Reduces startup work, adapts visual effects to frame time, adds provider filters, MCP resource/prompt preview dialog, and repository settings controls.
+- **Verification:** `522` Rust lib + `3` `ox-ctx` tests, `cargo clippy -- -D warnings` (0 warnings), `518/518` frontend tests, and `vite build` passing.
 
 ## What Improved in v0.10.1 (Linux & Windows)
 
