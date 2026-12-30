@@ -9,11 +9,15 @@ use crate::agent_engine::{
     start_engine_run_inner, AgentEngineState, ApprovalDecision, EngineRunSnapshot,
     EngineRunStatus, PermissionMode,
 };
-use crate::agent_store::AgentStoreState;
+use crate::agent_store::{
+    get_session, list_events, list_sessions, AgentStoreState, SessionSummary,
+};
+use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Value};
+use std::fs;
 use std::io::{IsTerminal, Read, Write};
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_STDIN_BYTES: usize = 1024 * 1024;
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
@@ -28,13 +32,22 @@ pub const USAGE: &str = r#"KOVA headless CLI
 USAGE:
     kova run [OPTIONS] [PROMPT...]
     echo "prompt or context" | kova run [OPTIONS]
+    kova sessions list [--cwd <DIR>] [--json]
+    kova sessions show <id> [--json]
+    kova doctor [--cwd <DIR>] [--json]
 
-OPTIONS:
+RUN OPTIONS:
     --cwd <DIR>                 Working directory / repository root (default: current directory)
     --model <MODEL>             Model id (default: provider default model)
     --provider <PROVIDER>       Provider id (default: openai-api)
     --permission-mode <MODE>    plan | ask | manual | accept_edits | bypass
                                (default: saved workspace setting)
+    --session <ID>              Resume a specific SQLite session id
+    --continue                  Resume the most recent session for --cwd
+    --agent <NAME>              Apply a discovered or project-defined agent persona
+    --effort <LEVEL>            auto | low | medium | high
+    --max-turns <N>             Maximum agent turns for this run (positive integer)
+    --output <PATH>             Atomically write final agent output to PATH
     --json                      Emit one JSON event per line (NDJSON)
     -h, --help                  Print this help
 
@@ -46,6 +59,11 @@ EXAMPLES:
     kova run "summarize this repository"
     git diff | kova run "review this patch"
     echo "fix the failing test" | kova run --cwd . --model gpt-5 --json
+    kova run --continue --cwd . "and now add tests"
+    kova run --agent reviewer --effort high --output /tmp/review.md "review this diff"
+    kova sessions list --cwd . --json
+    kova sessions show <id>
+    kova doctor --json
 "#;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -56,6 +74,12 @@ pub struct CliOptions {
     pub provider: Option<String>,
     pub permission_mode: Option<PermissionMode>,
     pub json: bool,
+    pub session: Option<String>,
+    pub continue_latest: bool,
+    pub agent: Option<String>,
+    pub effort: Option<String>,
+    pub max_turns: Option<usize>,
+    pub output: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,6 +104,26 @@ pub fn parse_permission_mode(raw: &str) -> Result<PermissionMode, CliError> {
         "bypass" => Ok(PermissionMode::Bypass),
         other => Err(CliError::Usage(format!(
             "invalid --permission-mode '{other}' (expected plan, ask, manual, accept_edits, or bypass)"
+        ))),
+    }
+}
+
+pub fn parse_effort(raw: &str) -> Result<String, CliError> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok("auto".into()),
+        "low" | "medium" | "high" => Ok(raw.trim().to_ascii_lowercase()),
+        other => Err(CliError::Usage(format!(
+            "invalid --effort '{other}' (expected auto, low, medium, or high)"
+        ))),
+    }
+}
+
+pub fn parse_max_turns(raw: &str) -> Result<usize, CliError> {
+    match raw.trim().parse::<usize>() {
+        Ok(n) if n >= 1 && n <= 10_000 => Ok(n),
+        _ => Err(CliError::Usage(format!(
+            "invalid --max-turns '{}' (expected a positive integer)",
+            raw.trim()
         ))),
     }
 }
@@ -131,50 +175,51 @@ pub fn parse_run_args(args: &[String]) -> Result<CliOptions, CliError> {
             i += 1;
             continue;
         }
+        if token == "--continue" {
+            opts.continue_latest = true;
+            i += 1;
+            continue;
+        }
         if token == "-h" || token == "--help" {
             return Err(CliError::Usage(USAGE.to_string()));
         }
-        if let Some((flag, inline)) = token.split_once('=') {
-            match flag {
-                "--cwd" => {
-                    let v = take_option_value(args, &mut i, flag, Some(inline))?;
-                    opts.cwd = Some(PathBuf::from(v));
-                    i += 1;
-                    continue;
-                }
-                "--model" => {
-                    opts.model = Some(take_option_value(args, &mut i, flag, Some(inline))?);
-                    i += 1;
-                    continue;
-                }
-                "--provider" => {
-                    opts.provider = Some(take_option_value(args, &mut i, flag, Some(inline))?);
-                    i += 1;
-                    continue;
-                }
-                "--permission-mode" => {
-                    let raw = take_option_value(args, &mut i, flag, Some(inline))?;
-                    opts.permission_mode = Some(parse_permission_mode(&raw)?);
-                    i += 1;
-                    continue;
-                }
-                _ => {}
-            }
-        }
-        match token.as_str() {
+        let (flag, inline) = match token.split_once('=') {
+            Some((f, v)) => (Some(f), Some(v)),
+            None => (None, None),
+        };
+        let option_name = flag.unwrap_or(token.as_str());
+        match option_name {
             "--cwd" => {
-                let v = take_option_value(args, &mut i, "--cwd", None)?;
+                let v = take_option_value(args, &mut i, "--cwd", inline)?;
                 opts.cwd = Some(PathBuf::from(v));
             }
             "--model" => {
-                opts.model = Some(take_option_value(args, &mut i, "--model", None)?);
+                opts.model = Some(take_option_value(args, &mut i, "--model", inline)?);
             }
             "--provider" => {
-                opts.provider = Some(take_option_value(args, &mut i, "--provider", None)?);
+                opts.provider = Some(take_option_value(args, &mut i, "--provider", inline)?);
             }
             "--permission-mode" => {
-                let raw = take_option_value(args, &mut i, "--permission-mode", None)?;
+                let raw = take_option_value(args, &mut i, "--permission-mode", inline)?;
                 opts.permission_mode = Some(parse_permission_mode(&raw)?);
+            }
+            "--session" => {
+                opts.session = Some(take_option_value(args, &mut i, "--session", inline)?);
+            }
+            "--agent" => {
+                opts.agent = Some(take_option_value(args, &mut i, "--agent", inline)?);
+            }
+            "--effort" => {
+                let raw = take_option_value(args, &mut i, "--effort", inline)?;
+                opts.effort = Some(parse_effort(&raw)?);
+            }
+            "--max-turns" => {
+                let raw = take_option_value(args, &mut i, "--max-turns", inline)?;
+                opts.max_turns = Some(parse_max_turns(&raw)?);
+            }
+            "--output" => {
+                let v = take_option_value(args, &mut i, "--output", inline)?;
+                opts.output = Some(PathBuf::from(v));
             }
             other if other.starts_with('-') => {
                 return Err(CliError::Usage(format!(
@@ -184,6 +229,11 @@ pub fn parse_run_args(args: &[String]) -> Result<CliOptions, CliError> {
             other => positional.push(other.to_string()),
         }
         i += 1;
+    }
+    if opts.session.is_some() && opts.continue_latest {
+        return Err(CliError::Usage(
+            "--session and --continue are mutually exclusive".into(),
+        ));
     }
     if !positional.is_empty() {
         opts.prompt = Some(positional.join(" "));
@@ -310,6 +360,369 @@ fn emit_runtime_error(message: &str, json_mode: bool) -> i32 {
     EXIT_RUNTIME_ERROR
 }
 
+/// Resolves `--session` (must exist) or `--continue` (latest CLI session for
+/// this repository cwd) against the shared SQLite agent store (Issue #455).
+pub fn resolve_run_session(
+    store: &AgentStoreState,
+    session: Option<&str>,
+    continue_latest: bool,
+    cwd: &Path,
+) -> Result<Option<String>, String> {
+    if let Some(id) = session.map(str::trim).filter(|s| !s.is_empty()) {
+        let conn = store.0.lock().map_err(|_| "agent store lock poisoned")?;
+        get_session(&conn, id)?;
+        return Ok(Some(id.to_string()));
+    }
+    if !continue_latest {
+        return Ok(None);
+    }
+    let raw_cwd = cwd.to_string_lossy().to_string();
+    let canon_cwd = fs::canonicalize(cwd)
+        .ok()
+        .map(|p| p.to_string_lossy().to_string());
+    let conn = store.0.lock().map_err(|_| "agent store lock poisoned")?;
+    let found: Option<String> = conn
+        .query_row(
+            "SELECT id FROM agent_sessions
+             WHERE workspace_id = 'cli'
+               AND (repo_cwd = ?1 OR (?2 IS NOT NULL AND repo_cwd = ?2))
+             ORDER BY updated_at_ms DESC LIMIT 1",
+            params![raw_cwd, canon_cwd],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("failed resolving latest session: {e}"))?;
+    match found {
+        Some(id) => Ok(Some(id)),
+        None => Err(format!(
+            "no previous CLI session found for {} (run without --continue first)",
+            cwd.display()
+        )),
+    }
+}
+
+/// Resolves a named persona/project agent for `--agent` (Issue #455). Full
+/// runtime enforcement of persona tool/model overrides lives in the engine.
+pub fn resolve_cli_agent(repo: &Path, name: &str) -> Result<(Option<String>, Option<String>), CliError> {
+    let wanted = name.trim();
+    let personas = crate::instruction_files::discover_agent_personas(
+        Some(repo),
+        dirs::home_dir().as_deref(),
+    );
+    if let Some(persona) = personas
+        .iter()
+        .find(|p| p.name.eq_ignore_ascii_case(wanted))
+    {
+        return Ok((Some(persona.prompt.clone()), persona.model.clone()));
+    }
+    let project = crate::project_config::load_effective_project_config(Some(repo));
+    if let Some(agent) = project.agents.get(wanted) {
+        return Ok((
+            (!agent.prompt.trim().is_empty()).then(|| agent.prompt.clone()),
+            agent.model.clone(),
+        ));
+    }
+    Err(CliError::Usage(format!(
+        "unknown --agent '{wanted}' (no matching persona or project agent found)"
+    )))
+}
+
+/// Atomically writes the final agent output to `path` (same-directory temp file
+/// + rename), creating parent directories when needed (Issue #455).
+pub fn write_output_atomic(path: &Path, text: &str) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("failed creating output directory {}: {e}", parent.display()))?;
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| "output path has no file name".to_string())?;
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(".{file_name}.tmp-{}-{nonce}", std::process::id()));
+    let result = (|| -> Result<(), String> {
+        fs::write(&tmp, text).map_err(|e| format!("write {} failed: {e}", tmp.display()))?;
+        fs::rename(&tmp, path).map_err(|e| {
+            format!(
+                "rename {} -> {} failed: {e}",
+                tmp.display(),
+                path.display()
+            )
+        })?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+pub fn filter_sessions_by_cwd(sessions: Vec<SessionSummary>, cwd: Option<&Path>) -> Vec<SessionSummary> {
+    let Some(cwd) = cwd else { return sessions };
+    let raw = cwd.to_string_lossy().to_string();
+    let canon = fs::canonicalize(cwd)
+        .ok()
+        .map(|p| p.to_string_lossy().to_string());
+    sessions
+        .into_iter()
+        .filter(|s| {
+            s.repo_cwd == raw || canon.as_deref().is_some_and(|c| s.repo_cwd == c)
+        })
+        .collect()
+}
+
+pub fn format_sessions_list(sessions: &[SessionSummary], json_mode: bool) -> String {
+    if json_mode {
+        return serde_json::to_string_pretty(sessions).unwrap_or_else(|_| "[]".to_string());
+    }
+    if sessions.is_empty() {
+        return "No sessions found.".to_string();
+    }
+    sessions
+        .iter()
+        .map(|s| {
+            format!(
+                "{}\t{}\t{}\t{}",
+                s.id, s.updated_at_ms, s.workspace_id, s.title
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub fn format_session_show(
+    session: &SessionSummary,
+    events: &[crate::agent_store::SessionEvent],
+    json_mode: bool,
+) -> String {
+    if json_mode {
+        return serde_json::to_string_pretty(&json!({
+            "session": session,
+            "events": events,
+        }))
+        .unwrap_or_else(|_| "{}".to_string());
+    }
+    let mut lines = vec![
+        format!("id: {}", session.id),
+        format!("title: {}", session.title),
+        format!("workspace: {}", session.workspace_id),
+        format!("repo: {}", session.repo_cwd),
+        format!("provider: {}", session.provider_id),
+        format!("model: {}", session.model),
+        format!("head: {}", session.head_seq),
+        format!("events: {}", events.len()),
+    ];
+    for event in events {
+        lines.push(format!("  #{} {}", event.seq, event.event_type));
+    }
+    lines.join("\n")
+}
+
+pub fn format_doctor_report(report: &Value, json_mode: bool) -> String {
+    if json_mode {
+        return serde_json::to_string_pretty(report).unwrap_or_else(|_| "{}".to_string());
+    }
+    let mut lines = Vec::new();
+    if let Some(v) = report.get("platform").and_then(Value::as_str) {
+        lines.push(format!("platform: {v}"));
+    }
+    if let Some(v) = report.get("activeRuns") {
+        lines.push(format!("activeRuns: {v}"));
+    }
+    if let Some(v) = report.get("warmMcpSessions") {
+        lines.push(format!("warmMcpSessions: {v}"));
+    }
+    if let Some(repo) = report.get("repo") {
+        let exists = repo.get("exists").and_then(Value::as_bool).unwrap_or(false);
+        let git = repo.get("isGitRepo").and_then(Value::as_bool).unwrap_or(false);
+        let stack = repo.get("stack").and_then(Value::as_str).unwrap_or("");
+        lines.push(format!("repo: exists={exists} git={git} stack={stack}"));
+    }
+    if let Some(tools) = report.get("tools").and_then(Value::as_object) {
+        let entries: Vec<String> = tools
+            .iter()
+            .map(|(name, ok)| format!("{name}={}", ok.as_bool().unwrap_or(false)))
+            .collect();
+        lines.push(format!("tools: {}", entries.join(" ")));
+    }
+    lines.join("\n")
+}
+
+fn parse_simple_options(
+    args: &[String],
+    allowed: &[&str],
+) -> Result<(Vec<String>, std::collections::BTreeMap<String, String>, bool), CliError> {
+    let mut positional = Vec::new();
+    let mut values = std::collections::BTreeMap::new();
+    let mut json_mode = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        let token = &args[i];
+        if token == "--json" {
+            json_mode = true;
+        } else if token == "-h" || token == "--help" {
+            return Err(CliError::Usage(USAGE.to_string()));
+        } else if let Some((flag, inline)) = token.split_once('=') {
+            if !allowed.contains(&flag) {
+                return Err(CliError::Usage(format!("unknown option '{flag}'")));
+            }
+            let v = take_option_value(args, &mut i, flag, Some(inline))?;
+            values.insert(flag.to_string(), v);
+        } else if allowed.contains(&token.as_str()) {
+            let v = take_option_value(args, &mut i, token.as_str(), None)?;
+            values.insert(token.clone(), v);
+        } else if token.starts_with('-') {
+            return Err(CliError::Usage(format!("unknown option '{token}'")));
+        } else {
+            positional.push(token.clone());
+        }
+        i += 1;
+    }
+    Ok((positional, values, json_mode))
+}
+
+fn report_cli_usage_error(err: &CliError) -> i32 {
+    if err.message() == USAGE {
+        println!("{USAGE}");
+        EXIT_OK
+    } else {
+        eprintln!("error: {}", err.message());
+        eprintln!("\n{USAGE}");
+        EXIT_USAGE
+    }
+}
+
+pub fn run_sessions_command(args: &[String]) -> i32 {
+    let Some(sub) = args.first().map(String::as_str) else {
+        return report_cli_usage_error(&CliError::Usage(
+            "sessions requires a subcommand: list or show".into(),
+        ));
+    };
+    if sub == "-h" || sub == "--help" {
+        print!("{USAGE}");
+        return EXIT_OK;
+    }
+    let rest = &args[1..];
+    match sub {
+        "list" => {
+            let (positional, values, json_mode) =
+                match parse_simple_options(rest, &["--cwd"]) {
+                    Ok(v) => v,
+                    Err(e) => return report_cli_usage_error(&e),
+                };
+            if !positional.is_empty() {
+                return report_cli_usage_error(&CliError::Usage(
+                    "sessions list does not accept positional arguments".into(),
+                ));
+            }
+            let store = match AgentStoreState::init() {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return EXIT_RUNTIME_ERROR;
+                }
+            };
+            let sessions = {
+                let conn = match store.0.lock() {
+                    Ok(c) => c,
+                    Err(_) => {
+                        eprintln!("error: agent store lock poisoned");
+                        return EXIT_RUNTIME_ERROR;
+                    }
+                };
+                match list_sessions(&conn, "cli") {
+                    Ok(s) => s,
+                    Err(e) => {
+                        eprintln!("error: {e}");
+                        return EXIT_RUNTIME_ERROR;
+                    }
+                }
+            };
+            let cwd_path = values.get("--cwd").map(PathBuf::from);
+            let filtered = filter_sessions_by_cwd(sessions, cwd_path.as_deref());
+            println!("{}", format_sessions_list(&filtered, json_mode));
+            EXIT_OK
+        }
+        "show" => {
+            let (positional, _values, json_mode) =
+                match parse_simple_options(rest, &[]) {
+                    Ok(v) => v,
+                    Err(e) => return report_cli_usage_error(&e),
+                };
+            if positional.len() != 1 {
+                return report_cli_usage_error(&CliError::Usage(
+                    "sessions show requires exactly one <id>".into(),
+                ));
+            }
+            let id = positional[0].clone();
+            let store = match AgentStoreState::init() {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return EXIT_RUNTIME_ERROR;
+                }
+            };
+            let conn = match store.0.lock() {
+                Ok(c) => c,
+                Err(_) => {
+                    eprintln!("error: agent store lock poisoned");
+                    return EXIT_RUNTIME_ERROR;
+                }
+            };
+            let session = match get_session(&conn, &id) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return EXIT_RUNTIME_ERROR;
+                }
+            };
+            let events = match list_events(&conn, &id) {
+                Ok(e) => e,
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    return EXIT_RUNTIME_ERROR;
+                }
+            };
+            println!("{}", format_session_show(&session, &events, json_mode));
+            EXIT_OK
+        }
+        other => report_cli_usage_error(&CliError::Usage(format!(
+            "unknown sessions subcommand '{other}' (expected list or show)"
+        ))),
+    }
+}
+
+pub fn run_doctor_command(args: &[String]) -> i32 {
+    let (positional, values, json_mode) = match parse_simple_options(args, &["--cwd"]) {
+        Ok(v) => v,
+        Err(e) => return report_cli_usage_error(&e),
+    };
+    if !positional.is_empty() {
+        return report_cli_usage_error(&CliError::Usage(
+            "doctor does not accept positional arguments".into(),
+        ));
+    }
+    let cwd = match values.get("--cwd") {
+        Some(dir) => PathBuf::from(dir),
+        None => match std::env::current_dir() {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("error: failed resolving current directory: {e}");
+                return EXIT_RUNTIME_ERROR;
+            }
+        },
+    };
+    let report = crate::agent_engine::engine_doctor_report_inner(0, Some(&cwd));
+    println!("{}", format_doctor_report(&report, json_mode));
+    EXIT_OK
+}
+
 fn execute_run(opts: CliOptions) -> i32 {
     let (stdin_is_terminal, stdin_text) = match read_stdin_capped() {
         Ok(v) => v,
@@ -343,11 +756,26 @@ fn execute_run(opts: CliOptions) -> i32 {
     };
 
     let settings = crate::config::get_settings_for_repo(Some(std::path::Path::new(&cwd))).ok();
+    let agent = match opts.agent.as_deref() {
+        Some(name) => match resolve_cli_agent(Path::new(&cwd), name) {
+            Ok(a) => Some(a),
+            Err(e) => {
+                if opts.json {
+                    emit_ndjson("error", json!({ "message": e.message(), "exitCode": EXIT_USAGE }));
+                }
+                eprintln!("error: {}", e.message());
+                return EXIT_USAGE;
+            }
+        },
+        None => None,
+    };
+    let system_prompt_override = agent.as_ref().and_then(|(prompt, _)| prompt.clone());
+    let agent_model = agent.as_ref().and_then(|(_, model)| model.clone());
     let provider = opts
         .provider
         .clone()
         .unwrap_or_else(|| "openai-api".to_string());
-    let model = opts.model.clone().unwrap_or_else(|| {
+    let model = opts.model.clone().or(agent_model).unwrap_or_else(|| {
         crate::providers::lookup_provider_config(&provider)
             .and_then(|p| p.model_hint)
             .unwrap_or_else(|| "gpt-5".to_string())
@@ -364,6 +792,21 @@ fn execute_run(opts: CliOptions) -> i32 {
         Ok(s) => s,
         Err(e) => return emit_runtime_error(&e, opts.json),
     };
+    let session_id = match resolve_run_session(
+        &store,
+        opts.session.as_deref(),
+        opts.continue_latest,
+        Path::new(&cwd),
+    ) {
+        Ok(id) => id,
+        Err(e) => {
+            if opts.json {
+                emit_ndjson("error", json!({ "message": e, "exitCode": EXIT_USAGE }));
+            }
+            eprintln!("error: {e}");
+            return EXIT_USAGE;
+        }
+    };
     let engine = AgentEngineState::default();
     let handle = match start_engine_run_inner(
         &engine,
@@ -374,15 +817,15 @@ fn execute_run(opts: CliOptions) -> i32 {
         model.clone(),
         cwd.clone(),
         prompt,
+        session_id,
         None,
-        None,
-        None,
+        opts.max_turns,
         Some(permission_mode),
+        system_prompt_override,
         None,
         None,
         None,
-        None,
-        None,
+        opts.effort.clone(),
         None,
         None,
     ) {
@@ -471,17 +914,24 @@ fn execute_run(opts: CliOptions) -> i32 {
         std::thread::sleep(POLL_INTERVAL);
     }
 
+    if let Some(output_path) = opts.output.as_ref() {
+        if let Err(e) = write_output_atomic(output_path, &terminal_snapshot.text) {
+            return emit_runtime_error(&e, opts.json);
+        }
+    }
     finish_success(&terminal_snapshot, opts.json)
 }
 
-/// Runs the CLI when argv starts with `run`; returns `None` for normal desktop
-/// startup so the caller can launch the GUI as usual.
+/// Runs the CLI when argv starts with a headless subcommand; returns `None` for
+/// normal desktop startup so the caller can launch the GUI as usual.
 pub fn run_if_requested() -> Option<i32> {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) != Some("run") {
-        return None;
+    match args.get(1).map(String::as_str) {
+        Some("run") => Some(run_from_args(&args[2..])),
+        Some("sessions") => Some(run_sessions_command(&args[2..])),
+        Some("doctor") => Some(run_doctor_command(&args[2..])),
+        _ => None,
     }
-    Some(run_from_args(&args[2..]))
 }
 
 fn run_from_args(args: &[String]) -> i32 {
@@ -505,12 +955,14 @@ pub fn run_cli_binary() -> i32 {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
         Some("run") => run_from_args(&args[2..]),
+        Some("sessions") => run_sessions_command(&args[2..]),
+        Some("doctor") => run_doctor_command(&args[2..]),
         Some("-h") | Some("--help") | Some("help") | None => {
             print!("{USAGE}");
             EXIT_OK
         }
         Some(other) => {
-            eprintln!("error: unknown command '{other}'. Expected 'run'.");
+            eprintln!("error: unknown command '{other}'. Expected 'run', 'sessions', or 'doctor'.");
             eprintln!("\n{USAGE}");
             EXIT_USAGE
         }
@@ -609,5 +1061,145 @@ mod tests {
         assert_eq!(exit_code_for_status(&EngineRunStatus::Failed), 1);
         assert_eq!(exit_code_for_status(&EngineRunStatus::Incomplete), 1);
         assert_eq!(exit_code_for_status(&EngineRunStatus::Cancelled), 130);
+    }
+
+    #[test]
+    fn parses_extended_run_flags_and_rejects_invalid_values() {
+        let opts = parse_run_args(&strings(&[
+            "review",
+            "--session",
+            "esess_123",
+            "--agent=reviewer",
+            "--effort",
+            "High",
+            "--max-turns=7",
+            "--output",
+            "/tmp/out/result.md",
+            "--json",
+        ]))
+        .unwrap();
+        assert_eq!(opts.session.as_deref(), Some("esess_123"));
+        assert_eq!(opts.agent.as_deref(), Some("reviewer"));
+        assert_eq!(opts.effort.as_deref(), Some("high"));
+        assert_eq!(opts.max_turns, Some(7));
+        assert_eq!(opts.output, Some(PathBuf::from("/tmp/out/result.md")));
+        assert!(!opts.continue_latest);
+        assert_eq!(opts.prompt.as_deref(), Some("review"));
+
+        let cont = parse_run_args(&strings(&["--continue"])).unwrap();
+        assert!(cont.continue_latest);
+
+        assert!(parse_run_args(&strings(&["--session", "a", "--continue"])).is_err());
+        assert!(parse_run_args(&strings(&["--effort", "extreme"])).is_err());
+        assert!(parse_run_args(&strings(&["--max-turns", "0"])).is_err());
+        assert!(parse_run_args(&strings(&["--max-turns", "abc"])).is_err());
+        assert!(parse_run_args(&strings(&["--agent"])).is_err());
+        assert!(parse_run_args(&strings(&["--output", ""])).is_err());
+    }
+
+    #[test]
+    fn resolves_explicit_and_latest_session_for_cwd() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let cwd = "/tmp/kova-cli-session-test";
+        let (s1, s2, other) = {
+            let conn = store.0.lock().unwrap();
+            let s1 = crate::agent_store::create_session(&conn, "cli", "first", cwd, "openai-api", "gpt-5").unwrap();
+            let s2 = crate::agent_store::create_session(&conn, "cli", "second", cwd, "openai-api", "gpt-5").unwrap();
+            let other = crate::agent_store::create_session(&conn, "cli", "other repo", "/tmp/other", "openai-api", "gpt-5").unwrap();
+            conn.execute(
+                "UPDATE agent_sessions SET updated_at_ms = 100 WHERE id = ?1",
+                params![s1.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE agent_sessions SET updated_at_ms = 200 WHERE id = ?1",
+                params![s2.id],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE agent_sessions SET updated_at_ms = 300 WHERE id = ?1",
+                params![other.id],
+            )
+            .unwrap();
+            (s1, s2, other)
+        };
+        assert_eq!(
+            resolve_run_session(&store, Some(&s1.id), false, Path::new(cwd)).unwrap(),
+            Some(s1.id.clone())
+        );
+        assert_eq!(
+            resolve_run_session(&store, None, true, Path::new(cwd)).unwrap(),
+            Some(s2.id.clone())
+        );
+        assert!(resolve_run_session(&store, Some("missing"), false, Path::new(cwd)).is_err());
+        assert!(resolve_run_session(&store, None, true, Path::new("/tmp/nope")).is_err());
+        let _ = other;
+        assert_eq!(resolve_run_session(&store, None, false, Path::new(cwd)).unwrap(), None);
+    }
+
+    #[test]
+    fn output_writes_atomically_and_overwrites() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova-cli-output-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
+        ));
+        let path = dir.join("nested").join("result.md");
+        write_output_atomic(&path, "first").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first");
+        write_output_atomic(&path, "second").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second");
+        let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn formats_sessions_and_doctor_reports() {
+        let session = SessionSummary {
+            id: "esess_1".into(),
+            workspace_id: "cli".into(),
+            title: "demo".into(),
+            repo_cwd: "/tmp/demo".into(),
+            provider_id: "openai-api".into(),
+            model: "gpt-5".into(),
+            head_seq: 2,
+            forked_from_session_id: None,
+            forked_from_seq: None,
+            created_at_ms: 1,
+            updated_at_ms: 2,
+        };
+        let list = format_sessions_list(std::slice::from_ref(&session), false);
+        assert!(list.contains("esess_1"));
+        assert!(list.contains("demo"));
+        let json_list = format_sessions_list(std::slice::from_ref(&session), true);
+        assert!(serde_json::from_str::<Value>(&json_list).unwrap().is_array());
+        let show = format_session_show(&session, &[], false);
+        assert!(show.contains("id: esess_1"));
+        let show_json = format_session_show(&session, &[], true);
+        assert_eq!(
+            serde_json::from_str::<Value>(&show_json).unwrap()["session"]["id"],
+            "esess_1"
+        );
+
+        let report = json!({
+            "platform": "linux",
+            "activeRuns": 0,
+            "warmMcpSessions": 1,
+            "repo": { "exists": true, "isGitRepo": true, "stack": "Rust" },
+            "tools": { "git": true, "rg": false }
+        });
+        let human = format_doctor_report(&report, false);
+        assert!(human.contains("platform: linux"));
+        assert!(human.contains("git=true"));
+        let json_report = format_doctor_report(&report, true);
+        assert_eq!(
+            serde_json::from_str::<Value>(&json_report).unwrap()["platform"],
+            "linux"
+        );
     }
 }
