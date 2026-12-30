@@ -4655,6 +4655,45 @@ pub(crate) fn execute_tool_with_runtime(
                 .read_to_end(&mut raw)
                 .map_err(|e| format!("read failed: {e}"))?;
             if is_likely_binary_bytes(&raw) {
+                let is_pdf = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| e.eq_ignore_ascii_case("pdf"))
+                    .unwrap_or(false)
+                    || raw.starts_with(b"%PDF-");
+                if is_pdf {
+                    let mut cmd = Command::new("pdftotext");
+                    cmd.arg("-layout");
+                    if let Some(p) = call
+                        .args
+                        .get("startPage")
+                        .or_else(|| call.args.get("startLine"))
+                        .and_then(Value::as_u64)
+                    {
+                        cmd.args(["-f", &p.max(1).to_string()]);
+                    }
+                    if let Some(p) = call
+                        .args
+                        .get("endPage")
+                        .or_else(|| call.args.get("endLine"))
+                        .and_then(Value::as_u64)
+                    {
+                        cmd.args(["-l", &p.max(1).to_string()]);
+                    }
+                    cmd.arg(&path).arg("-");
+                    let out = crate::util::no_window(cmd)
+                        .output()
+                        .map_err(|e| format!("PDF extraction requires 'pdftotext' (poppler-utils): {e}"))?;
+                    if !out.status.success() {
+                        let err = String::from_utf8_lossy(&out.stderr);
+                        return Err(format!("pdftotext failed: {}", err.trim()));
+                    }
+                    let txt = String::from_utf8_lossy(&out.stdout);
+                    if txt.trim().is_empty() {
+                        return Ok(format!("[PDF {rel}: no extractable text found]"));
+                    }
+                    return Ok(cap_utf8(&format!("[PDF: {rel}]\n{txt}"), MAX_TOOL_OUTPUT_BYTES));
+                }
                 return Err(format!("Refusing to read binary file: {rel}"));
             }
             let text = String::from_utf8(raw)
@@ -7357,12 +7396,18 @@ fn resolve_engine_provider(provider: &str) -> Result<(ApiProtocol, String), Stri
         "kilo" | "kilo-code" | "kilo_code" => "kilocode",
         other => other,
     };
-    if let Some(cfg) = default_providers()
+    let provider_cfg = default_providers()
         .into_iter()
         .find(|p| p.id == canonical || p.id.starts_with(&format!("{canonical}-")))
-    {
+        .or_else(|| crate::providers::lookup_provider_config(canonical));
+    if let Some(cfg) = provider_cfg {
         if let Some(base) = cfg.base_url {
-            return Ok((ApiProtocol::OpenAiCompat, base));
+            let proto = match cfg.protocol.as_deref() {
+                Some("anthropic") => ApiProtocol::Anthropic,
+                Some("gemini") => ApiProtocol::Gemini,
+                _ => ApiProtocol::OpenAiCompat,
+            };
+            return Ok((proto, base));
         }
     }
     let base = lookup_provider_base_url(canonical)
