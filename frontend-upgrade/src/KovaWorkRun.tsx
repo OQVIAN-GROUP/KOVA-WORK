@@ -76,6 +76,7 @@ type EnginePoll = {
   steeredMessages?: string[];
   permissionMode: PermissionMode;
   fallbackFrom?: string | null;
+  retryNotice?: string | null;
   maxTokensBudget?: number;
   durationMs?: number | null;
   tokensPerSec?: number | null;
@@ -130,6 +131,7 @@ type MessageTurn = {
   sessionId?: string;
   endSeq?: number;
   fallbackFrom?: string;
+  retryNotice?: string;
   maxTokensBudget?: number;
   toolCalls?: EngineToolOutcome[];
   plan?: string;
@@ -1295,6 +1297,9 @@ function KovaWorkRun({
               fallbackFrom: typeof res.fallbackFrom === 'string' && res.fallbackFrom.trim()
                 ? res.fallbackFrom.trim()
                 : t.fallbackFrom,
+              retryNotice: !res.done && typeof res.retryNotice === 'string' && res.retryNotice.trim()
+                ? res.retryNotice.trim()
+                : undefined,
               permissionMode: res.permissionMode ?? t.permissionMode,
               maxTokensBudget: typeof res.maxTokensBudget === 'number' && Number.isFinite(res.maxTokensBudget) && res.maxTokensBudget > 0
                 ? res.maxTokensBudget
@@ -2266,6 +2271,12 @@ function KovaWorkRun({
                                 })}
                               </div>
                             )}
+                          </div>
+                        )}
+                        {turn.status === 'running' && turn.retryNotice && (
+                          <div className="kova-retry-notice" role="status" aria-live="polite">
+                            <span className="kova-retry-notice-dot" aria-hidden="true" />
+                            <span>{turn.retryNotice}</span>
                           </div>
                         )}
                         {turn.status === 'running' && !turn.contextCompacting && !currentDecision && !parsed.body && (

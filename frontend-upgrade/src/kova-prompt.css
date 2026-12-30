@@ -1985,3 +1985,32 @@
 .kova-prompt-queue-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kova-context-meter .kova-run-link { margin-inline-start: 8px; }
 .kova-approval-copy { min-width: 0; overflow-wrap: anywhere; }
+
+.kova-retry-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  margin: 4px 0 8px;
+  padding: 5px 10px;
+  border: 1px solid rgba(245, 158, 11, 0.32);
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.1);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.kova-retry-notice-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 999px;
+  background: #f59e0b;
+  animation: kova-retry-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes kova-retry-pulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.1); }
+}

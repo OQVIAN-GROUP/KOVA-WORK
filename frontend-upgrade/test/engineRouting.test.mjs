@@ -34,6 +34,11 @@ test('engineSnapshotKey detects text growth, tool changes, approvals, and done t
   assert.notEqual(k1, engineSnapshotKey({ ...base, pendingApproval: { callId: 'c1' } }));
   assert.notEqual(k1, engineSnapshotKey({ ...base, pendingQuestion: { callId: 'q1' } }));
   assert.notEqual(k1, engineSnapshotKey({ ...base, steeredMessages: ['focus on tests'] }));
+  assert.notEqual(k1, engineSnapshotKey({ ...base, retryNotice: 'Provider rate-limited — retrying in 2s (1/5)…' }));
+  assert.notEqual(
+    engineSnapshotKey({ ...base, retryNotice: 'Provider rate-limited — retrying in 2s (1/5)…' }),
+    engineSnapshotKey({ ...base, retryNotice: 'Provider rate-limited — retrying in 4s (2/5)…' }),
+  );
   assert.notEqual(k1, engineSnapshotKey({ ...base, done: true, status: 'completed' }));
   assert.notEqual(
     k1,

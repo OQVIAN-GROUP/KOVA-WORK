@@ -38,6 +38,7 @@ export function engineSnapshotKey(res: {
   contextCompactions?: number;
   durationMs?: number | null;
   tokensPerSec?: number | null;
+  retryNotice?: string | null;
   error?: string | null;
 }): string {
   const toolsKey = res.toolCalls
@@ -66,6 +67,7 @@ export function engineSnapshotKey(res: {
     res.contextCompactions ?? 0,
     res.durationMs ?? 0,
     res.tokensPerSec ?? 0,
+    res.retryNotice ?? '',
     res.error ?? '',
   ].join('|');
 }

@@ -609,6 +609,8 @@ pub struct EngineRunSnapshot {
     pub auto_compacted: bool,
     #[serde(default)]
     pub compaction_summary: Option<String>,
+    #[serde(default)]
+    pub retry_notice: Option<String>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -4287,6 +4289,7 @@ pub(crate) fn execute_tool_with_mcp(
 }
 
 type ToolChunkCallback = Arc<dyn Fn(&str, &str) + Send + Sync>;
+type RetryNoticeCallback = Arc<dyn Fn(Option<String>) + Send + Sync>;
 
 fn diag_lang_for_path(rel: &str) -> Option<&'static str> {
     let ext = Path::new(rel).extension()?.to_str()?.to_ascii_lowercase();
@@ -6497,6 +6500,46 @@ pub(crate) fn compute_transient_retry_delay_ms(attempt_idx: usize, is_open_weigh
     } else {
         1000 * (1u64 << attempt_idx.min(5))
     }
+}
+
+pub(crate) fn format_transient_retry_notice(
+    err: &str,
+    attempt: usize,
+    max_attempts: usize,
+    delay_ms: u64,
+) -> String {
+    let secs = (delay_ms.saturating_add(500) / 1000).max(1);
+    let lower = err.to_ascii_lowercase();
+    let label = if lower.contains("429")
+        || lower.contains("rate limit")
+        || lower.contains("rate-limit")
+        || lower.contains("too many requests")
+        || lower.contains("requests per minute")
+        || lower.contains("quota")
+    {
+        "Provider rate-limited (high traffic)"
+    } else if lower.contains("503")
+        || lower.contains("529")
+        || lower.contains("502")
+        || lower.contains("504")
+        || lower.contains("overloaded")
+        || lower.contains("temporarily unavailable")
+        || lower.contains("capacity")
+        || lower.contains("high demand")
+        || lower.contains("busy")
+    {
+        "Provider busy / high traffic"
+    } else if lower.contains("stalled")
+        || lower.contains("timed out")
+        || lower.contains("connection reset")
+        || lower.contains("broken pipe")
+        || lower.contains("unexpected eof")
+    {
+        "Connection interrupted"
+    } else {
+        "Provider request limited"
+    };
+    format!("{label} — retrying in {secs}s ({attempt}/{max_attempts})…")
 }
 
 pub(crate) fn parse_retry_after_ms(header_val: Option<&str>) -> Option<u64> {
@@ -9038,6 +9081,7 @@ struct LoopOptions<'a> {
     ask_user: Option<AskUserCallback<'a>>,
     pricing: Option<(&'a str, &'a str)>,
     effort_override: Option<&'a AtomicU8>,
+    on_retry_notice: Option<RetryNoticeCallback>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9321,6 +9365,7 @@ where
         ask_user: None,
         pricing: None,
         effort_override: None,
+        on_retry_notice: None,
     };
     run_agent_loop_with_options(
         protocol,
@@ -9515,6 +9560,7 @@ where
                 compacting: false,
                 auto_compacted: false,
                 compaction_summary: None,
+                retry_notice: None,
             });
         }
 
@@ -9576,6 +9622,9 @@ where
                         if let Some(ov) = opts.effort_override {
                             ov.store(0, Ordering::Relaxed);
                         }
+                        if let Some(ref cb) = opts.on_retry_notice {
+                            cb(None);
+                        }
                         break r;
                     }
                     Err(err) => {
@@ -9593,6 +9642,14 @@ where
                             output_limit_retries += 1;
                             if let Some(ov) = opts.effort_override {
                                 ov.store(output_limit_retries.min(2) as u8, Ordering::Relaxed);
+                            }
+                            if let Some(ref cb) = opts.on_retry_notice {
+                                let msg = if is_truncated_tool_args_error(&err) {
+                                    format!("Response hit output limit — splitting into smaller steps ({output_limit_retries}/{MAX_OUTPUT_LIMIT_RETRIES})…")
+                                } else {
+                                    format!("Model hit thinking limit — retrying with lower effort ({output_limit_retries}/{MAX_OUTPUT_LIMIT_RETRIES})…")
+                                };
+                                cb(Some(msg));
                             }
                             retry_nudge = Some(if is_truncated_tool_args_error(&err) {
                                 "Your previous tool call was cut off at the output token limit. Split the work into smaller tool calls — write one file or one section at a time instead of outputting everything in a single call.".to_string()
@@ -9620,9 +9677,20 @@ where
                                 is_open_weight,
                                 &err,
                             ));
+                            if let Some(ref cb) = opts.on_retry_notice {
+                                cb(Some(format_transient_retry_notice(
+                                    &err,
+                                    transient_retries,
+                                    MAX_TRANSIENT_TURN_RETRIES,
+                                    delay.as_millis() as u64,
+                                )));
+                            }
                             if !sleep_cancellable(delay, cancelled) {
                                 if let Some(ov) = opts.effort_override {
                                     ov.store(0, Ordering::Relaxed);
+                                }
+                                if let Some(ref cb) = opts.on_retry_notice {
+                                    cb(None);
                                 }
                                 return Err("Run cancelled".into());
                             }
@@ -9630,6 +9698,9 @@ where
                         }
                         if let Some(ov) = opts.effort_override {
                             ov.store(0, Ordering::Relaxed);
+                        }
+                        if let Some(ref cb) = opts.on_retry_notice {
+                            cb(None);
                         }
                         return Err(err);
                     }
@@ -9728,6 +9799,7 @@ where
                 compacting: false,
                 auto_compacted: false,
                 compaction_summary: None,
+                retry_notice: None,
             });
         }
 
@@ -9860,6 +9932,7 @@ where
                 compacting: false,
                 auto_compacted: false,
                 compaction_summary: None,
+                retry_notice: None,
             });
         }
 
@@ -9978,6 +10051,7 @@ where
                     compacting: false,
                     auto_compacted: false,
                     compaction_summary: None,
+                    retry_notice: None,
                 });
             }
 
@@ -10481,6 +10555,7 @@ where
         compacting: false,
         auto_compacted: false,
         compaction_summary: None,
+        retry_notice: None,
     })
 }
 
@@ -10539,6 +10614,9 @@ fn scrub_snapshot_for_ui(snap: &EngineRunSnapshot) -> EngineRunSnapshot {
     out.error = out
         .error
         .map(|e| crate::secrets::scrub_credential_patterns(&e));
+    out.retry_notice = out
+        .retry_notice
+        .map(|m| crate::secrets::scrub_credential_patterns(&m));
     out
 }
 
@@ -10822,6 +10900,7 @@ pub(crate) fn start_engine_run_inner(
         compacting: false,
         auto_compacted: false,
         compaction_summary: None,
+        retry_notice: None,
     }));
     let cancelled = Arc::new(AtomicBool::new(false));
     let gate = Arc::new(ApprovalGate::default());
@@ -11058,6 +11137,20 @@ pub(crate) fn start_engine_run_inner(
             };
             let effort_override_t = Arc::new(AtomicU8::new(0));
             let effort_override_call = Arc::clone(&effort_override_t);
+            let snap_retry = Arc::clone(&snap_t);
+            let emit_retry = emitter.clone();
+            let last_emit_retry = Arc::clone(&last_emit_ms);
+            let retry_notice_cb: RetryNoticeCallback = Arc::new(move |notice| {
+                let maybe_snap = if let Ok(mut g) = snap_retry.lock() {
+                    g.retry_notice = notice;
+                    Some(g.clone())
+                } else {
+                    None
+                };
+                if let Some(ref s) = maybe_snap {
+                    emit_run_snapshot(&emit_retry, s, &last_emit_retry, true);
+                }
+            });
             let opts = LoopOptions {
                 active_child: &child_t,
                 max_total_tokens: MAX_RUN_TOTAL_TOKENS.saturating_sub(plan_usage.total_tokens),
@@ -11071,6 +11164,7 @@ pub(crate) fn start_engine_run_inner(
                 ask_user: Some(&ask_user_cb),
                 pricing: Some((attempt_provider_label, attempt_model)),
                 effort_override: Some(&effort_override_t),
+                on_retry_notice: Some(retry_notice_cb),
             };
             run_agent_loop_with_options(
                 attempt_protocol,
@@ -13437,6 +13531,7 @@ mod tests {
             compacting: false,
             auto_compacted: false,
             compaction_summary: None,
+            retry_notice: None,
         };
         let ui_snap = scrub_snapshot_for_ui(&snap);
         assert!(!ui_snap.text.contains(&tok), "raw token leaked in UI text");
@@ -13557,6 +13652,7 @@ mod tests {
                 ask_user: None,
                 pricing: None,
                 effort_override: None,
+                on_retry_notice: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -13654,6 +13750,7 @@ mod tests {
                 ask_user: None,
                 pricing: None,
                 effort_override: Some(&effort_ov),
+                on_retry_notice: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -13720,6 +13817,7 @@ mod tests {
                 ask_user: None,
                 pricing: None,
                 effort_override: Some(&effort_ov),
+                on_retry_notice: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -14867,6 +14965,7 @@ mod tests {
                 ask_user: None,
                 pricing: None,
                 effort_override: None,
+                on_retry_notice: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -15503,6 +15602,7 @@ mod tests {
                 ask_user: None,
                 pricing: None,
                 effort_override: None,
+                on_retry_notice: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -16155,6 +16255,7 @@ mod tests {
                 ask_user: None,
                 pricing: None,
                 effort_override: None,
+                on_retry_notice: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -16227,6 +16328,7 @@ mod tests {
                 ask_user: Some(&ask_cb),
                 pricing: None,
                 effort_override: None,
+                on_retry_notice: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_msgs| {
@@ -16471,6 +16573,7 @@ mod tests {
                 ask_user: None,
                 pricing: None,
                 effort_override: None,
+                on_retry_notice: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -16756,6 +16859,7 @@ mod tests {
                 ask_user: None,
                 pricing: None,
                 effort_override: None,
+                on_retry_notice: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| Ok(plain_turn_response("hi".into(), vec![], 12, 8)),
@@ -17371,6 +17475,7 @@ mod tests {
                 ask_user: None,
                 pricing: Some(("kilocode-api", "kilo-auto/free")),
                 effort_override: None,
+                on_retry_notice: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -17648,6 +17753,7 @@ mod tests {
                 ask_user: None,
                 pricing: None,
                 effort_override: None,
+                on_retry_notice: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -17767,6 +17873,7 @@ mod tests {
                 ask_user: None,
                 pricing: None,
                 effort_override: None,
+                on_retry_notice: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
