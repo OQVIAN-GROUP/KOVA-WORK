@@ -999,6 +999,12 @@ fn reset_settings_at(path: &Path, section: Option<&str>) -> Result<AppSettings, 
                 "general" => {
                     dst.insert("showFloatingAgent".to_string(), def["showFloatingAgent"].clone());
                     dst.insert("defaultRelaySender".to_string(), def["defaultRelaySender"].clone());
+                    dst.insert("autoCompactThresholdPct".to_string(), def["autoCompactThresholdPct"].clone());
+                    dst.insert("defaultReasoningEffort".to_string(), def["defaultReasoningEffort"].clone());
+                    dst.insert("preferredSearchProvider".to_string(), def["preferredSearchProvider"].clone());
+                    dst.insert("defaultPermissionMode".to_string(), def["defaultPermissionMode"].clone());
+                    dst.insert("auxiliaryModel".to_string(), def["auxiliaryModel"].clone());
+                    dst.insert("fallbackProviders".to_string(), def["fallbackProviders"].clone());
                 }
                 "appearance" => {
                     dst.insert("theme".to_string(), def["theme"].clone());
@@ -1016,6 +1022,10 @@ fn reset_settings_at(path: &Path, section: Option<&str>) -> Result<AppSettings, 
                 }
                 "harness" => {
                     dst.insert("harness".to_string(), def["harness"].clone());
+                    dst.insert("commandTimeoutSecs".to_string(), def["commandTimeoutSecs"].clone());
+                    dst.insert("inlineOutputCapBytes".to_string(), def["inlineOutputCapBytes"].clone());
+                    dst.insert("env".to_string(), def["env"].clone());
+                    dst.insert("customProviders".to_string(), def["customProviders"].clone());
                 }
                 "notifications" => {
                     dst.insert("notifications".to_string(), def["notifications"].clone());

@@ -801,7 +801,7 @@ export default function Settings({
   }
 
   const errors = useMemo(() => validateAppSettings(draft), [draft]);
-  const hasValidationError = Object.keys(errors).length > 0;
+  const hasValidationError = Object.keys(errors).length > 0 || Boolean(envParseError);
   const { patch, count: configCount } = useMemo(() => diffSettingsPatch(saved, draft), [saved, draft]);
   const dirtyCount = configCount + Number(reading.size !== savedReading.size) + Number(reading.spacing !== savedReading.spacing);
   const isDirty = dirtyCount > 0;
