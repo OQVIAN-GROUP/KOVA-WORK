@@ -74,7 +74,8 @@ src-tauri/
     bin/ox-ctx.rs          Standalone MCP stdio server exposing context tools
     lsp_diag.rs            Normalized rustc / tsc / ruff / pyright diagnostics
     scheduler.rs           Natural-language UTC scheduler & due-mission runner
-    job_queue.rs           SQLite-backed async worker job queue
+    job_queue.rs           SQLite-backed async worker job queue (jobs.db, mission_id link)
+    job_worker.rs          Bounded background job worker: claims jobs, runs them via agent_engine, updates schedules.json (Issue #427)
     usage.rs               Bounded JSONL ingest, runaway-loop detection & cost summary
     bundle.rs              Zero-secret strict-allowlist workspace bundle export/import
     relay.rs / webhooks.rs Loopback Shared Office relay & webhook listener

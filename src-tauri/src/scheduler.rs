@@ -8,7 +8,7 @@
 use crate::util::{hive_root, now_epoch_ms, read_json_capped, write_json_atomic};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::State;
 
@@ -286,9 +286,13 @@ fn schedules_path() -> Result<PathBuf, String> {
     Ok(hive_root()?.join("schedules.json"))
 }
 
-fn read_schedules() -> Result<Vec<ScheduledMission>, String> {
-    let path = schedules_path()?;
-    let val = read_json_capped(&path, MAX_SCHEDULES_BYTES, json!({ "schedules": [] }))?;
+/// Default `schedules.json` path (`<hive>/schedules.json`), for background workers.
+pub(crate) fn default_schedules_path() -> Result<PathBuf, String> {
+    schedules_path()
+}
+
+fn read_schedules_from(path: &Path) -> Result<Vec<ScheduledMission>, String> {
+    let val = read_json_capped(path, MAX_SCHEDULES_BYTES, json!({ "schedules": [] }))?;
     let arr = val
         .get("schedules")
         .cloned()
@@ -296,10 +300,57 @@ fn read_schedules() -> Result<Vec<ScheduledMission>, String> {
     serde_json::from_value(arr).map_err(|e| format!("corrupt schedules.json: {e}"))
 }
 
-fn write_schedules(items: &[ScheduledMission]) -> Result<(), String> {
-    let path = schedules_path()?;
+fn write_schedules_to(path: &Path, items: &[ScheduledMission]) -> Result<(), String> {
     let val: Value = json!({ "schedules": items });
-    write_json_atomic(&path, &val, MAX_SCHEDULES_BYTES)
+    write_json_atomic(path, &val, MAX_SCHEDULES_BYTES)
+}
+
+fn read_schedules() -> Result<Vec<ScheduledMission>, String> {
+    read_schedules_from(&schedules_path()?)
+}
+
+fn write_schedules(items: &[ScheduledMission]) -> Result<(), String> {
+    write_schedules_to(&schedules_path()?, items)
+}
+
+/// Serializes read/modify/write cycles on `schedules.json` for background
+/// writers (the job worker finishing a mission's job).
+static SCHEDULES_IO_LOCK: Mutex<()> = Mutex::new(());
+
+/// Updates `last_status` / `last_run_summary` for the mission that enqueued
+/// `job_id` after the background worker finishes (Issue #427). Returns
+/// `Ok(false)` when the mission no longer exists or the file is missing;
+/// a corrupt `schedules.json` is reported as an error and left untouched.
+pub(crate) fn record_job_result_for_mission(
+    schedules_path: &Path,
+    mission_id: &str,
+    job_id: i64,
+    status: &str,
+    summary: &str,
+) -> Result<bool, String> {
+    if !schedules_path.exists() {
+        return Ok(false);
+    }
+    let _g = SCHEDULES_IO_LOCK
+        .lock()
+        .map_err(|_| "schedules lock poisoned".to_string())?;
+    let mut list = read_schedules_from(schedules_path)?;
+    let Some(item) = list.iter_mut().find(|m| m.id == mission_id) else {
+        return Ok(false);
+    };
+    let clean_status: String = status.trim().chars().take(32).collect();
+    let clean_summary: String = summary
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(600)
+        .collect();
+    item.last_status = Some(clean_status);
+    item.last_run_summary = Some(format!("Job #{job_id}: {clean_summary}"));
+    item.updated_at = now_epoch_ms();
+    write_schedules_to(schedules_path, &list)?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -482,13 +533,17 @@ pub fn dispatch_due_missions(app: &tauri::AppHandle) {
         let mut summary: Option<String> = None;
         let mut job_id: Option<i64> = None;
         if let Some(ref jq) = jq_state {
-            match crate::job_queue::job_enqueue(
-                jq.clone(),
-                "default".to_string(),
-                mission.name.clone(),
-                mission.prompt.clone(),
-                Some(50),
-                Some(2),
+            match crate::job_queue::enqueue_job_internal(
+                jq.inner(),
+                crate::job_queue::NewJob {
+                    workspace_id: "default",
+                    title: &mission.name,
+                    prompt: &mission.prompt,
+                    priority: 50,
+                    max_retries: 2,
+                    mission_id: Some(&mission.id),
+                    actor: "scheduler",
+                },
             ) {
                 Ok(job) => {
                     status = "queued".to_string();
@@ -551,13 +606,17 @@ pub fn scheduler_run_now(app: tauri::AppHandle, id: String) -> Result<Value, Str
     let mut summary: Option<String> = Some("Triggered manually".to_string());
     let mut job_id: Option<i64> = None;
     if let Some(jq) = app.try_state::<crate::job_queue::JobQueueState>() {
-        match crate::job_queue::job_enqueue(
-            jq.clone(),
-            "default".to_string(),
-            mission.name.clone(),
-            mission.prompt.clone(),
-            Some(50),
-            Some(2),
+        match crate::job_queue::enqueue_job_internal(
+            jq.inner(),
+            crate::job_queue::NewJob {
+                workspace_id: "default",
+                title: &mission.name,
+                prompt: &mission.prompt,
+                priority: 50,
+                max_retries: 2,
+                mission_id: Some(&mission.id),
+                actor: "scheduler",
+            },
         ) {
             Ok(job) => {
                 status = "queued".to_string();
@@ -812,5 +871,50 @@ mod tests {
                 "invalid target '{target}' for {id}"
             );
         }
+    }
+
+    #[test]
+    fn job_result_update_sets_last_status_and_summary_only_for_target_mission() {
+        let dir = std::env::temp_dir().join(format!("kova-sched-jobresult-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("schedules.json");
+        let mk = |id: &str| ScheduledMission {
+            id: id.to_string(),
+            name: format!("Mission {id}"),
+            prompt: "do work".into(),
+            schedule: parse_natural_schedule("every 15m").unwrap(),
+            target: "job_queue".into(),
+            paused: false,
+            next_run_ms: 1_000,
+            updated_at: 5,
+            last_status: Some("queued".into()),
+            last_run_summary: Some("Enqueued job #1".into()),
+        };
+        write_schedules_to(&path, &[mk("m1"), mk("m2")]).unwrap();
+
+        assert!(record_job_result_for_mission(&path, "m1", 7, "completed", "  fixed   the thing\n").unwrap());
+        let list = read_schedules_from(&path).unwrap();
+        assert_eq!(list[0].last_status.as_deref(), Some("completed"));
+        assert_eq!(list[0].last_run_summary.as_deref(), Some("Job #7: fixed the thing"));
+        assert!(list[0].updated_at >= 5);
+        assert_eq!(list[1].last_status.as_deref(), Some("queued"), "other mission must stay untouched");
+        assert_eq!(list[1].last_run_summary.as_deref(), Some("Enqueued job #1"));
+
+        assert!(record_job_result_for_mission(&path, "m2", 8, "queued", "attempt 1 failed, requeued: boom").unwrap());
+        let list = read_schedules_from(&path).unwrap();
+        assert_eq!(list[1].last_status.as_deref(), Some("queued"));
+        assert_eq!(list[1].last_run_summary.as_deref(), Some("Job #8: attempt 1 failed, requeued: boom"));
+        assert!(record_job_result_for_mission(&path, "m2", 8, "failed", "boom").unwrap());
+        assert_eq!(read_schedules_from(&path).unwrap()[1].last_status.as_deref(), Some("failed"));
+
+        assert!(!record_job_result_for_mission(&path, "missing", 9, "completed", "x").unwrap());
+        assert!(!record_job_result_for_mission(&dir.join("nope.json"), "m1", 1, "completed", "x").unwrap());
+
+        let corrupt = dir.join("corrupt.json");
+        std::fs::write(&corrupt, "{ not json").unwrap();
+        assert!(record_job_result_for_mission(&corrupt, "m1", 1, "completed", "x").is_err());
+        assert_eq!(std::fs::read_to_string(&corrupt).unwrap(), "{ not json");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

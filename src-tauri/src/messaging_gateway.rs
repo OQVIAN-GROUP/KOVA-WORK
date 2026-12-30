@@ -759,6 +759,7 @@ pub fn route_message(
         60,
         0,
         routed_model,
+        None,
     )?;
     let claimed = claim_in_conn(
         jobs_conn,

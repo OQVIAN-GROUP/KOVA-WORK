@@ -8,7 +8,7 @@
 use crate::util::now_epoch_ms_i64;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -84,6 +84,9 @@ pub struct WorkerJob {
     pub last_error: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Scheduled mission that enqueued this job (None for manual/webhook jobs).
+    #[serde(default)]
+    pub mission_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -122,7 +125,8 @@ pub(crate) fn open_jobs_db(path: &Path) -> Result<Connection, String> {
             routed_model TEXT,
             last_error TEXT,
             created_at INTEGER NOT NULL,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            mission_id TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_jobs_ws_status ON jobs(workspace_id, status, priority, id);
         CREATE TABLE IF NOT EXISTS gateway_threads (
@@ -137,7 +141,31 @@ pub(crate) fn open_jobs_db(path: &Path) -> Result<Connection, String> {
         );",
     )
     .map_err(|e| format!("jobs schema init failed: {e}"))?;
+    // Older jobs.db files predate the mission_id column (Issue #427): add it in place.
+    let has_mission_id = {
+        let mut stmt = conn
+            .prepare("PRAGMA table_info(jobs)")
+            .map_err(|e| format!("jobs schema inspect failed: {e}"))?;
+        let cols = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| format!("jobs schema inspect failed: {e}"))?;
+        let mut found = false;
+        for c in cols {
+            if c.map_err(|e| format!("jobs schema inspect failed: {e}"))? == "mission_id" {
+                found = true;
+            }
+        }
+        found
+    };
+    if !has_mission_id {
+        conn.execute_batch("ALTER TABLE jobs ADD COLUMN mission_id TEXT")
+            .map_err(|e| format!("jobs schema migrate failed: {e}"))?;
+    }
     Ok(conn)
+}
+
+pub(crate) fn is_valid_workspace_id(id: &str) -> bool {
+    valid_ws_id(id)
 }
 
 pub(crate) fn valid_ws_id(id: &str) -> bool {
@@ -163,6 +191,7 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerJob> {
         last_error: row.get(10)?,
         created_at: row.get(11)?,
         updated_at: row.get(12)?,
+        mission_id: row.get(13)?,
     })
 }
 
@@ -172,7 +201,7 @@ fn row_to_job(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkerJob> {
 fn fetch_job(conn: &Connection, workspace_id: &str, id: i64) -> Result<WorkerJob, String> {
     conn.query_row(
         "SELECT id, workspace_id, title, prompt, status, priority, attempts, max_retries,
-                assigned_agent, routed_model, last_error, created_at, updated_at
+                assigned_agent, routed_model, last_error, created_at, updated_at, mission_id
          FROM jobs WHERE id = ?1 AND workspace_id = ?2",
         params![id, workspace_id],
         row_to_job,
@@ -180,6 +209,7 @@ fn fetch_job(conn: &Connection, workspace_id: &str, id: i64) -> Result<WorkerJob
     .map_err(|e| format!("job {id} not found: {e}"))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn enqueue_in_conn(
     conn: &Connection,
     workspace_id: &str,
@@ -188,6 +218,7 @@ pub(crate) fn enqueue_in_conn(
     priority: i32,
     max_retries: i32,
     routed_model: Option<&str>,
+    mission_id: Option<&str>,
 ) -> Result<WorkerJob, String> {
     if !valid_ws_id(workspace_id) {
         return Err("invalid workspace_id".to_string());
@@ -197,12 +228,16 @@ pub(crate) fn enqueue_in_conn(
     if clean_title.is_empty() || clean_prompt.is_empty() {
         return Err("title and prompt are required".to_string());
     }
+    let clean_mission: Option<String> = mission_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+        .map(str::to_string);
     let now = now_epoch_ms_i64();
     let retries = max_retries.clamp(0, 20);
     conn.execute(
-        "INSERT INTO jobs (workspace_id, title, prompt, status, priority, attempts, max_retries, routed_model, created_at, updated_at)
-         VALUES (?1, ?2, ?3, 'queued', ?4, 0, ?5, ?6, ?7, ?7)",
-        params![workspace_id, clean_title, clean_prompt, priority, retries, routed_model, now],
+        "INSERT INTO jobs (workspace_id, title, prompt, status, priority, attempts, max_retries, routed_model, created_at, updated_at, mission_id)
+         VALUES (?1, ?2, ?3, 'queued', ?4, 0, ?5, ?6, ?7, ?7, ?8)",
+        params![workspace_id, clean_title, clean_prompt, priority, retries, routed_model, now, clean_mission],
     )
     .map_err(|e| format!("job enqueue failed: {e}"))?;
     fetch_job(conn, workspace_id, conn.last_insert_rowid())
@@ -360,6 +395,273 @@ impl JobQueueState {
     }
 }
 
+/// Internal job creation shared by the IPC commands, the scheduler bridge and webhooks.
+pub(crate) struct NewJob<'a> {
+    pub workspace_id: &'a str,
+    pub title: &'a str,
+    pub prompt: &'a str,
+    pub priority: i32,
+    pub max_retries: i32,
+    pub mission_id: Option<&'a str>,
+    pub actor: &'a str,
+}
+
+fn route_model_for_prompt(prompt: &str) -> Option<String> {
+    crate::router::route_task_internal(crate::router::RouteRequest {
+        prompt: prompt.to_string(),
+        file_count: 2,
+        estimated_tokens: 6_000,
+        previous_failures: 0,
+        preferred_tier: None,
+        exclude_providers: vec![],
+    })
+    .ok()
+    .map(|d| d.selected.id)
+}
+
+/// Enqueues a job, publishes `job_enqueued`, and writes an audit entry. The
+/// background worker (or the Jobs screen) picks it up later.
+pub(crate) fn enqueue_job_internal(
+    queue: &JobQueueState,
+    new: NewJob<'_>,
+) -> Result<WorkerJob, String> {
+    let routed = route_model_for_prompt(new.prompt);
+    let conn = queue.0.lock().map_err(|_| "jobs lock poisoned")?;
+    let job = enqueue_in_conn(
+        &conn,
+        new.workspace_id,
+        new.title,
+        new.prompt,
+        new.priority,
+        new.max_retries,
+        routed.as_deref(),
+        new.mission_id,
+    )?;
+    drop(conn);
+    crate::events::publish(
+        "job_enqueued",
+        new.actor,
+        json!({
+            "jobId": job.id,
+            "workspaceId": job.workspace_id,
+            "routedModel": job.routed_model,
+            "missionId": job.mission_id,
+        }),
+    );
+    crate::audit::record_event(
+        "jobs",
+        "enqueued",
+        new.actor,
+        json!({
+            "jobId": job.id,
+            "workspaceId": job.workspace_id,
+            "title": job.title,
+            "priority": job.priority,
+            "maxRetries": job.max_retries,
+            "missionId": job.mission_id,
+        }),
+    );
+    Ok(job)
+}
+
+/// Claims the next queued job in `workspace_id` (or a specific `job_id`), publishing
+/// `job_claimed` and auditing the claim.
+pub(crate) fn claim_next_job_for(
+    queue: &JobQueueState,
+    workspace_id: &str,
+    agent_id: &str,
+    job_id: Option<i64>,
+    actor: &str,
+) -> Result<Option<WorkerJob>, String> {
+    let conn = queue.0.lock().map_err(|_| "jobs lock poisoned")?;
+    let job = claim_in_conn(&conn, workspace_id, agent_id, job_id)?;
+    drop(conn);
+    if let Some(ref j) = job {
+        crate::events::publish(
+            "job_claimed",
+            actor,
+            json!({
+                "jobId": j.id,
+                "workspaceId": j.workspace_id,
+                "agentId": j.assigned_agent,
+                "attempts": j.attempts,
+                "maxRetries": j.max_retries,
+                "missionId": j.mission_id,
+            }),
+        );
+        crate::audit::record_event(
+            "jobs",
+            "claimed",
+            actor,
+            json!({
+                "jobId": j.id,
+                "workspaceId": j.workspace_id,
+                "agentId": j.assigned_agent,
+                "attempts": j.attempts,
+                "missionId": j.mission_id,
+            }),
+        );
+    }
+    Ok(job)
+}
+
+/// Merges optional extra fields (session id, run id, ...) into an event/audit payload.
+fn merge_extra(payload: &mut Value, extra: Option<&Value>) {
+    if let (Some(dst), Some(Value::Object(src))) = (payload.as_object_mut(), extra) {
+        for (k, v) in src {
+            dst.insert(k.clone(), v.clone());
+        }
+    }
+}
+
+/// Marks a running job completed, publishes `job_completed`, and audits it.
+pub(crate) fn complete_job_for(
+    queue: &JobQueueState,
+    workspace_id: &str,
+    id: i64,
+    actor: &str,
+    summary: Option<&str>,
+    extra: Option<&Value>,
+) -> Result<WorkerJob, String> {
+    let conn = queue.0.lock().map_err(|_| "jobs lock poisoned")?;
+    let job = complete_in_conn(&conn, workspace_id, id)?;
+    drop(conn);
+    let summary_clean: Option<String> = summary
+        .map(|s| s.trim().chars().take(400).collect::<String>())
+        .filter(|s| !s.is_empty());
+    let mut payload = json!({
+        "jobId": job.id,
+        "workspaceId": job.workspace_id,
+        "attempts": job.attempts,
+        "missionId": job.mission_id,
+        "summary": summary_clean,
+    });
+    merge_extra(&mut payload, extra);
+    crate::events::publish("job_completed", actor, payload.clone());
+    crate::audit::record_event("jobs", "completed", actor, payload);
+    Ok(job)
+}
+
+/// Marks a running job failed (or re-queued when retries remain), publishes
+/// `job_failed`, and audits the attempt.
+pub(crate) fn fail_job_for(
+    queue: &JobQueueState,
+    workspace_id: &str,
+    id: i64,
+    error: &str,
+    actor: &str,
+    extra: Option<&Value>,
+) -> Result<WorkerJob, String> {
+    if !valid_ws_id(workspace_id) {
+        return Err("invalid workspace_id".to_string());
+    }
+    let conn = queue.0.lock().map_err(|_| "jobs lock poisoned")?;
+    let job = fail_in_conn(&conn, workspace_id, id, error)?;
+    drop(conn);
+    let err_text: Option<String> = job
+        .last_error
+        .as_deref()
+        .map(|e| e.chars().take(400).collect::<String>());
+    let mut payload = json!({
+        "jobId": job.id,
+        "workspaceId": job.workspace_id,
+        "status": job.status,
+        "attempts": job.attempts,
+        "maxRetries": job.max_retries,
+        "missionId": job.mission_id,
+        "error": err_text,
+    });
+    merge_extra(&mut payload, extra);
+    crate::events::publish("job_failed", actor, payload.clone());
+    crate::audit::record_event(
+        "jobs",
+        if job.status == "queued" { "requeued" } else { "failed" },
+        actor,
+        payload,
+    );
+    Ok(job)
+}
+
+/// Workspace ids that currently have queued jobs (for the background worker).
+pub(crate) fn queued_workspaces(queue: &JobQueueState) -> Result<Vec<String>, String> {
+    let conn = queue.0.lock().map_err(|_| "jobs lock poisoned")?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT DISTINCT workspace_id FROM jobs WHERE status = 'queued' ORDER BY workspace_id LIMIT 64",
+        )
+        .map_err(|e| format!("jobs prepare failed: {e}"))?;
+    let rows = stmt
+        .query_map([], |row| row.get::<_, String>(0))
+        .map_err(|e| format!("jobs query failed: {e}"))?;
+    let mut out = Vec::new();
+    for r in rows {
+        let ws = r.map_err(|e| e.to_string())?;
+        if valid_ws_id(&ws) {
+            out.push(ws);
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+impl JobQueueState {
+    pub(crate) fn in_memory() -> Self {
+        let conn = open_jobs_db(Path::new(":memory:")).expect("in-memory jobs db");
+        Self(Arc::new(Mutex::new(conn)))
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_cancel_job(queue: &JobQueueState, workspace_id: &str, id: i64) -> WorkerJob {
+    let conn = queue.0.lock().expect("jobs lock");
+    cancel_in_conn(&conn, workspace_id, id).expect("cancel test job")
+}
+
+#[cfg(test)]
+pub(crate) fn test_job(queue: &JobQueueState, workspace_id: &str, id: i64) -> WorkerJob {
+    let conn = queue.0.lock().expect("jobs lock");
+    fetch_job(&conn, workspace_id, id).expect("test job")
+}
+
+#[cfg(test)]
+pub(crate) fn test_list_jobs(queue: &JobQueueState, workspace_id: &str) -> Vec<WorkerJob> {
+    let conn = queue.0.lock().expect("jobs lock");
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, workspace_id, title, prompt, status, priority, attempts, max_retries,
+                    assigned_agent, routed_model, last_error, created_at, updated_at, mission_id
+             FROM jobs WHERE workspace_id = ?1 ORDER BY id ASC",
+        )
+        .expect("prepare test list");
+    let rows = stmt
+        .query_map(params![workspace_id], row_to_job)
+        .expect("query test list");
+    rows.filter_map(Result::ok).collect()
+}
+
+#[cfg(test)]
+pub(crate) fn enqueue_test_job(
+    queue: &JobQueueState,
+    workspace_id: &str,
+    title: &str,
+    prompt: &str,
+    max_retries: i32,
+    mission_id: Option<&str>,
+) -> WorkerJob {
+    let conn = queue.0.lock().expect("jobs lock");
+    enqueue_in_conn(
+        &conn,
+        workspace_id,
+        title,
+        prompt,
+        100,
+        max_retries,
+        None,
+        mission_id,
+    )
+    .expect("enqueue test job")
+}
+
 #[tauri::command]
 pub fn job_enqueue(
     state: State<'_, JobQueueState>,
@@ -369,33 +671,18 @@ pub fn job_enqueue(
     priority: Option<i32>,
     max_retries: Option<i32>,
 ) -> Result<WorkerJob, String> {
-    let routed = crate::router::route_task_internal(crate::router::RouteRequest {
-        prompt: prompt.clone(),
-        file_count: 2,
-        estimated_tokens: 6_000,
-        previous_failures: 0,
-        preferred_tier: None,
-        exclude_providers: vec![],
-    })
-    .ok()
-    .map(|d| d.selected.id);
-
-    let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
-    let job = enqueue_in_conn(
-        &conn,
-        &workspace_id,
-        &title,
-        &prompt,
-        priority.unwrap_or(100),
-        max_retries.unwrap_or(2),
-        routed.as_deref(),
-    )?;
-    crate::events::publish(
-        "job_enqueued",
-        "router",
-        json!({ "jobId": job.id, "workspaceId": job.workspace_id, "routedModel": job.routed_model }),
-    );
-    Ok(job)
+    enqueue_job_internal(
+        state.inner(),
+        NewJob {
+            workspace_id: &workspace_id,
+            title: &title,
+            prompt: &prompt,
+            priority: priority.unwrap_or(100),
+            max_retries: max_retries.unwrap_or(2),
+            mission_id: None,
+            actor: "router",
+        },
+    )
 }
 
 #[tauri::command]
@@ -419,7 +706,7 @@ pub fn job_list(
         let mut stmt = conn
             .prepare(
                 "SELECT id, workspace_id, title, prompt, status, priority, attempts, max_retries,
-                        assigned_agent, routed_model, last_error, created_at, updated_at
+                        assigned_agent, routed_model, last_error, created_at, updated_at, mission_id
                  FROM jobs WHERE workspace_id = ?1 AND status = ?2
                  ORDER BY priority ASC, id ASC LIMIT ?3",
             )
@@ -434,7 +721,7 @@ pub fn job_list(
         let mut stmt = conn
             .prepare(
                 "SELECT id, workspace_id, title, prompt, status, priority, attempts, max_retries,
-                        assigned_agent, routed_model, last_error, created_at, updated_at
+                        assigned_agent, routed_model, last_error, created_at, updated_at, mission_id
                  FROM jobs WHERE workspace_id = ?1
                  ORDER BY CASE status WHEN 'queued' THEN 0 WHEN 'running' THEN 1 WHEN 'failed' THEN 2 WHEN 'completed' THEN 3 ELSE 4 END ASC,
                           priority ASC, id ASC LIMIT ?2",
@@ -457,16 +744,7 @@ pub fn job_claim_next(
     agent_id: String,
     job_id: Option<i64>,
 ) -> Result<Option<WorkerJob>, String> {
-    let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
-    let job = claim_in_conn(&conn, &workspace_id, &agent_id, job_id)?;
-    if let Some(ref j) = job {
-        crate::events::publish(
-            "job_claimed",
-            "router",
-            json!({ "jobId": j.id, "workspaceId": j.workspace_id, "agentId": j.assigned_agent }),
-        );
-    }
-    Ok(job)
+    claim_next_job_for(state.inner(), &workspace_id, &agent_id, job_id, "router")
 }
 
 #[tauri::command]
@@ -475,14 +753,7 @@ pub fn job_complete(
     workspace_id: String,
     id: i64,
 ) -> Result<WorkerJob, String> {
-    let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
-    let job = complete_in_conn(&conn, &workspace_id, id)?;
-    crate::events::publish(
-        "job_completed",
-        "router",
-        json!({ "jobId": job.id, "workspaceId": job.workspace_id }),
-    );
-    Ok(job)
+    complete_job_for(state.inner(), &workspace_id, id, "router", None, None)
 }
 
 #[tauri::command]
@@ -492,17 +763,7 @@ pub fn job_fail(
     id: i64,
     error: String,
 ) -> Result<WorkerJob, String> {
-    if !valid_ws_id(&workspace_id) {
-        return Err("invalid workspace_id".to_string());
-    }
-    let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
-    let job = fail_in_conn(&conn, &workspace_id, id, &error)?;
-    crate::events::publish(
-        "job_failed",
-        "router",
-        json!({ "jobId": job.id, "workspaceId": job.workspace_id, "status": job.status }),
-    );
-    Ok(job)
+    fail_job_for(state.inner(), &workspace_id, id, &error, "router", None)
 }
 
 /// Maps a GitHub issue webhook payload into a prioritized worker job inside
@@ -529,31 +790,18 @@ pub fn job_enqueue_from_webhook(
     else {
         return Ok(None);
     };
-    let routed = crate::router::route_task_internal(crate::router::RouteRequest {
-        prompt: format!("{job_title}\n{bounded_body}"),
-        file_count: 2,
-        estimated_tokens: 6_000,
-        previous_failures: 0,
-        preferred_tier: None,
-        exclude_providers: vec![],
-    })
-    .ok()
-    .map(|d| d.selected.id);
-    let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
-    let job = enqueue_in_conn(
-        &conn,
-        &workspace_id,
-        &job_title,
-        &bounded_body,
-        priority,
-        2,
-        routed.as_deref(),
+    let job = enqueue_job_internal(
+        state.inner(),
+        NewJob {
+            workspace_id: &workspace_id,
+            title: &job_title,
+            prompt: &bounded_body,
+            priority,
+            max_retries: 2,
+            mission_id: None,
+            actor: "webhook",
+        },
     )?;
-    crate::events::publish(
-        "job_enqueued",
-        "webhook",
-        json!({ "jobId": job.id, "workspaceId": job.workspace_id, "routedModel": job.routed_model }),
-    );
     Ok(Some(job))
 }
 
@@ -565,10 +813,11 @@ pub fn job_cancel(
 ) -> Result<WorkerJob, String> {
     let conn = state.0.lock().map_err(|_| "jobs lock poisoned")?;
     let job = cancel_in_conn(&conn, &workspace_id, id)?;
+    drop(conn);
     crate::events::publish(
         "job_cancelled",
         "router",
-        json!({ "jobId": job.id, "workspaceId": job.workspace_id }),
+        json!({ "jobId": job.id, "workspaceId": job.workspace_id, "missionId": job.mission_id }),
     );
     Ok(job)
 }
@@ -580,11 +829,11 @@ mod tests {
     #[test]
     fn queue_orders_by_priority_isolates_workspaces_and_requeues_until_max() {
         let conn = open_jobs_db(Path::new(":memory:")).expect("mem db");
-        let low = enqueue_in_conn(&conn, "company", "low", "do low", 50, 1, None).expect("low");
+        let low = enqueue_in_conn(&conn, "company", "low", "do low", 50, 1, None, None).expect("low");
         let high =
-            enqueue_in_conn(&conn, "company", "high", "do high", 10, 1, Some("chutes-fast"))
+            enqueue_in_conn(&conn, "company", "high", "do high", 10, 1, Some("chutes-fast"), None)
                 .expect("high");
-        enqueue_in_conn(&conn, "personal", "other", "private", 1, 1, None).expect("other");
+        enqueue_in_conn(&conn, "personal", "other", "private", 1, 1, None, None).expect("other");
 
         let claimed = claim_next_in_conn(&conn, "company", "kova-worker")
             .expect("claim")
@@ -617,7 +866,7 @@ mod tests {
     fn mutations_reject_cross_workspace_ids() {
         let conn = open_jobs_db(Path::new(":memory:")).expect("mem db");
         let job =
-            enqueue_in_conn(&conn, "company", "secret", "prompt with a secret", 100, 2, None)
+            enqueue_in_conn(&conn, "company", "secret", "prompt with a secret", 100, 2, None, None)
                 .expect("enqueue");
 
         // Another workspace must not be able to read, complete, fail or cancel it.
@@ -693,9 +942,9 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let conn = open_jobs_db(&dir.join("jobs.db")).unwrap();
 
-        let low = enqueue_in_conn(&conn, "company", "low", "p", 50, 1, None).unwrap();
-        let hi1 = enqueue_in_conn(&conn, "company", "hi1", "p", 10, 1, None).unwrap();
-        let hi2 = enqueue_in_conn(&conn, "company", "hi2", "p", 10, 1, None).unwrap();
+        let low = enqueue_in_conn(&conn, "company", "low", "p", 50, 1, None, None).unwrap();
+        let hi1 = enqueue_in_conn(&conn, "company", "hi1", "p", 10, 1, None, None).unwrap();
+        let hi2 = enqueue_in_conn(&conn, "company", "hi2", "p", 10, 1, None, None).unwrap();
 
         let c1 = claim_next_in_conn(&conn, "company", "a1").unwrap().unwrap();
         assert_eq!(c1.id, hi1.id);

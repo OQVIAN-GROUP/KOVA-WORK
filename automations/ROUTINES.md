@@ -18,6 +18,7 @@ From `src-tauri/src/harness.rs` (`spawn_routine_scheduler`), `src-tauri/src/feat
 - The background scheduler wakes every **60 seconds** and counts entries in `routines[]` whose `enabled` field is boolean `true`. If the active count is greater than 0 it emits the Tauri event **`routine:tick`** with `{ activeCount, checkedAt }`.
 - **The Rust backend does not run the steps itself.** It does not currently evaluate `schedule`, `steps`, `successCriteria`, or `reportTo`. Those fields are a stable, declarative contract for a host/agent automation that listens for `routine:tick`, checks which routines are due, and executes them. Do not assume a routine ran just because a tick fired.
 - The tick is a single global event; with all four example routines enabled, `activeCount` is `4` every minute. Set `enabled: false` on routines you do not want to count as active, or have a host filter on the schedule.
+- **Separate natural-language scheduler (`scheduler_*`, `schedules.json`, Governor → Routine scheduler):** due missions and the Settings → Schedules "Run now" button (`scheduler_run_now`) enqueue real jobs into `jobs.db` with a `mission_id` link. KOVA's background job worker (`src-tauri/src/job_worker.rs`, Issue #427) claims those jobs, executes the mission prompt through the agent engine within trusted-repo/permission/timeout bounds, and writes `last_status` / `last_run_summary` back to `schedules.json`. Disable it with `"enabled": false` in `<hive>/job-worker.json` or `KOVA_JOB_WORKER=0`; details in [`docs/JOB-WORKER.md`](../docs/JOB-WORKER.md).
 
 ## Install
 
