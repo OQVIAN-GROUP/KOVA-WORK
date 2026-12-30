@@ -933,6 +933,7 @@ export function resetSettingsSection(current: AppSettings, section: ResettableSe
       next.inlineOutputCapBytes = defaults.inlineOutputCapBytes;
       next.env = defaults.env;
       next.customProviders = defaults.customProviders;
+      next.postTaskDistillation = defaults.postTaskDistillation;
       break;
     case 'notifications':
       next.notifications = defaults.notifications;

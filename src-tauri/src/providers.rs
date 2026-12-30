@@ -3042,6 +3042,7 @@ mod tests {
                     default_model: Some("gw-model-1".into()),
                     models: vec!["gw-model-1".into()],
                     headers: BTreeMap::new(),
+                    ..Default::default()
                 },
             ],
         );

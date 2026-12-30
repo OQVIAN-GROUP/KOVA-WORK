@@ -35,6 +35,7 @@
 
 ## Core Capabilities (`v0.9.0`)
 
+- **Headless CLI (`kova run`)** — scriptable, window-free runs with `--cwd`, `--provider`, `--model`, `--permission-mode`, piped stdin prompt/context, and `--json` NDJSON streaming ([`docs/CLI.md`](docs/CLI.md)).
 - **Token-Saving `ox-ctx` MCP Server** — one-click install for **Claude Code, Codex, Cursor, Gemini CLI, and OpenCode** (`ox-ctx --install <host>`, creates `.ox-bak` backup).
 - **Closed-Loop Agent Harness** — git worktree isolation (`.ox-worktrees/<task>`), trusted-repo verification gates (60s timeout), normalized file-ownership leases, loop/thrashing detector, turn/cost budgets, typed handoff packets, checkpoints & instant rollback (`checkpoint.rs`), and auto-runner (`runner.rs`).
 - **Isolated Workspaces** — strict `Company` vs `Personal` separation across Hive, People, Messaging (with Vault-backed SMTP email), Meetings, and live token/cache-hit/cost tracking (`usage.db`).

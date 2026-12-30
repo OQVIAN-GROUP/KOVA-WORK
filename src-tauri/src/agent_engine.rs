@@ -1047,6 +1047,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
                 "taskId": { "type": "string", "description": "Optional short identifier for the worktree branch" },
                 "worktree": { "type": "boolean", "description": "Create an isolated git worktree for this subtask" },
                 "execute": { "type": "boolean", "description": "Execute a child agent loop on this subtask and return its result" },
+                "agent": { "type": "string", "description": "Optional custom subagent persona name from .kova/agents, .claude/agents, or global agent folders" },
                 "files": { "type": "array", "items": { "type": "string" }, "description": "Optional repo paths to outline into the packet (up to 6)" }
             }}
         }}),
@@ -4839,57 +4840,10 @@ fn tool_inline_output_cap(repo_root: &Path, default_cap: usize) -> usize {
 }
 
 fn load_repo_permission_rules(repo_root: &Path) -> crate::governor::PermissionRules {
-    let mut rules = crate::governor::PermissionRules::default();
-    if repo_root.as_os_str().is_empty() {
-        return rules;
-    }
-    let Ok(canon_root) = fs::canonicalize(repo_root) else {
-        return rules;
-    };
-    for rel in [
-        ".claude/settings.json",
-        ".claude/settings.local.json",
-        ".kova/settings.json",
-        ".kova/settings.local.json",
-    ] {
-        let candidate = canon_root.join(rel);
-        let Ok(canon_file) = fs::canonicalize(&candidate) else {
-            continue;
-        };
-        if !canon_file.starts_with(&canon_root) || !canon_file.is_file() {
-            continue;
-        }
-        let Ok(meta) = fs::metadata(&canon_file) else {
-            continue;
-        };
-        if meta.len() > 128 * 1024 {
-            continue;
-        }
-        let Ok(raw) = fs::read_to_string(&canon_file) else {
-            continue;
-        };
-        let Ok(val) = serde_json::from_str::<Value>(&raw) else {
-            continue;
-        };
-        let Some(perms) = val.get("permissions").and_then(Value::as_object) else {
-            continue;
-        };
-        for (field, target) in [
-            ("allow", &mut rules.allow),
-            ("ask", &mut rules.ask),
-            ("deny", &mut rules.deny),
-        ] {
-            if let Some(arr) = perms.get(field).and_then(Value::as_array) {
-                for item in arr.iter().filter_map(Value::as_str) {
-                    let trimmed = item.trim();
-                    if !trimmed.is_empty() && !target.iter().any(|existing| existing == trimmed) {
-                        target.push(trimmed.to_string());
-                    }
-                }
-            }
-        }
-    }
-    rules
+    let root = (!repo_root.as_os_str().is_empty()).then_some(repo_root);
+    crate::project_config::load_effective_project_config(root)
+        .permission
+        .to_rules()
 }
 
 fn shell_cwd_is_contained(repo_root: &Path, saved: &Path) -> bool {
@@ -7005,10 +6959,66 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 .get("worktree")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let requested_agent = call
+                .args
+                .get("agent")
+                .or_else(|| call.args.get("agentName"))
+                .or_else(|| call.args.get("persona"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let personas = crate::instruction_files::discover_agent_personas(
+                Some(repo_root),
+                dirs::home_dir().as_deref(),
+            );
+            let selected_persona = if let Some(requested) = requested_agent {
+                let found = personas
+                    .iter()
+                    .find(|p| p.name.eq_ignore_ascii_case(requested))
+                    .cloned();
+                if found.is_none() {
+                    let names: Vec<&str> = personas.iter().map(|p| p.name.as_str()).collect();
+                    let available = if names.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        names.join(", ")
+                    };
+                    return Err(format!(
+                        "Unknown custom agent '{requested}'. Available agents: {available}"
+                    ));
+                }
+                found
+            } else {
+                None
+            };
             let mut packet = json!({
                 "taskId": raw_id,
                 "task": task,
             });
+            if let Some(persona) = selected_persona {
+                packet["agent"] = serde_json::to_value(&persona)
+                    .map_err(|e| format!("Failed serializing subagent persona: {e}"))?;
+                packet["systemPrompt"] = json!(persona.prompt);
+                if let Some(model) = persona.model {
+                    packet["model"] = json!(model);
+                }
+                packet["allowedTools"] = json!(persona.tools);
+            }
+            if !personas.is_empty() {
+                let available: Vec<Value> = personas
+                    .iter()
+                    .map(|p| {
+                        json!({
+                            "name": p.name,
+                            "description": p.description,
+                            "tools": p.tools,
+                            "model": p.model,
+                            "source": p.source,
+                        })
+                    })
+                    .collect();
+                packet["availableAgents"] = json!(available);
+            }
             if want_worktree {
                 let wt = crate::harness::harness_worktree_create_blocking(
                     raw_id.clone(),
@@ -7898,8 +7908,30 @@ fn has_git_internal_component(raw: &str) -> bool {
         .any(|c| matches!(c, Component::Normal(n) if n.eq_ignore_ascii_case(".git")))
 }
 
-fn resolve_engine_provider(provider: &str) -> Result<(ApiProtocol, String), String> {
+fn resolve_engine_provider(
+    provider: &str,
+    repo_root: Option<&Path>,
+) -> Result<(ApiProtocol, String), String> {
     let key = provider.trim().to_ascii_lowercase();
+    if let Some(project_provider) = crate::project_config::project_provider(repo_root, &key) {
+        if let Some(base) = project_provider
+            .base_url
+            .as_deref()
+            .and_then(|u| crate::providers::validate_base_url(u).ok())
+        {
+            let proto = match project_provider
+                .protocol
+                .as_deref()
+                .map(|p| p.trim().to_ascii_lowercase())
+                .as_deref()
+            {
+                Some("anthropic") => ApiProtocol::Anthropic,
+                Some("gemini") => ApiProtocol::Gemini,
+                _ => ApiProtocol::OpenAiCompat,
+            };
+            return Ok((proto, base));
+        }
+    }
     let canonical = match key.as_str() {
         "anthropic" | "anthropic-api" | "claude" => "anthropic-api",
         "gemini" | "gemini-api" | "google" => "gemini-api",
@@ -8457,6 +8489,7 @@ fn dispatch_turn_http(
     secret: Option<&str>,
     expected_key_label: &str,
     provider_label: &str,
+    extra_headers: &[(String, String)],
     effort: Option<&str>,
     session_id: &str,
     cancelled: &AtomicBool,
@@ -8474,6 +8507,7 @@ fn dispatch_turn_http(
         secret,
         expected_key_label,
         provider_label,
+        extra_headers,
         effort,
         session_id,
         cancelled,
@@ -8495,6 +8529,7 @@ fn dispatch_turn_http_with_reasoning(
     secret: Option<&str>,
     expected_key_label: &str,
     provider_label: &str,
+    extra_headers: &[(String, String)],
     effort: Option<&str>,
     session_id: &str,
     cancelled: &AtomicBool,
@@ -8512,6 +8547,21 @@ fn dispatch_turn_http_with_reasoning(
             "text/event-stream, application/json".to_string(),
         ),
     ];
+    let reserved = ["content-type", "accept", "host", "content-length", "transfer-encoding"];
+    for (name, value) in extra_headers {
+        let lower = name.trim().to_ascii_lowercase();
+        if lower.is_empty()
+            || lower.contains(['\r', '\n', ':'])
+            || reserved.contains(&lower.as_str())
+            || value.contains(['\r', '\n'])
+            || headers
+                .iter()
+                .any(|(existing, _)| existing.eq_ignore_ascii_case(&lower))
+        {
+            continue;
+        }
+        headers.push((name.trim().to_string(), value.clone()));
+    }
     if let Some(header) = opencode_session_header(&base, session_id) {
         headers.push(header);
     }
@@ -10266,6 +10316,25 @@ where
     let limit = max_turns.clamp(1, HARD_MAX_TURNS);
     let started_at = Instant::now();
     let mut messages: Vec<Value> = initial_history.to_vec();
+    let mut nested_instruction_tracker = crate::instruction_files::NestedInstructionTracker::new();
+    if let Some(st) = store {
+        if let Ok(conn) = st.0.lock() {
+            if let Ok(events) = list_events(&conn, session_id) {
+                for ev in events {
+                    if ev.event_type != "nested_instructions_loaded" {
+                        continue;
+                    }
+                    if let Ok(val) = serde_json::from_str::<Value>(&ev.payload_json) {
+                        if let Some(paths) = val.get("paths").and_then(Value::as_array) {
+                            for p in paths.iter().filter_map(Value::as_str) {
+                                nested_instruction_tracker.mark_loaded(p);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
     if let Some(imgs) = opts.initial_images.filter(|v| !v.is_empty()) {
         let mm = build_multimodal_user_content(protocol, prompt.trim(), imgs);
         messages.push(match protocol {
@@ -11419,6 +11488,38 @@ where
                 }
             }
 
+            if executed && outcome.ok {
+                let touched = crate::instruction_files::touched_paths_from_args(&tc.name, &tc.args);
+                if !touched.is_empty() && !repo_root.as_os_str().is_empty() {
+                    let loaded = nested_instruction_tracker.load_for_paths(
+                        repo_root,
+                        &touched,
+                        8192,
+                    );
+                    if !loaded.is_empty() {
+                        outcome
+                            .output
+                            .push_str(&crate::instruction_files::format_nested_instruction_block(&loaded));
+                        if let Some(st) = store {
+                            if let Ok(conn) = st.0.lock() {
+                                let paths: Vec<&str> =
+                                    loaded.iter().map(|i| i.absolute_path.as_str()).collect();
+                                if let Ok(ev) = append_event(
+                                    &conn,
+                                    session_id,
+                                    "nested_instructions_loaded",
+                                    &json!({ "paths": paths }).to_string(),
+                                ) {
+                                    last_event_seq = Some(
+                                        last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             let repeated_read = if tc.name == "read_file" && outcome.ok {
                 let hash = sha256_hex(outcome.output.as_bytes());
                 let entry = last_read_results
@@ -11751,7 +11852,15 @@ pub(crate) fn start_engine_run_inner(
             None => resolve_trusted_repo_with_list(Some(repo_cwd), &trusted)?,
         }
     };
-    let (protocol, base_url) = resolve_engine_provider(&provider)?;
+    let model = crate::project_config::resolve_model_alias(
+        (!trusted_repo.as_os_str().is_empty()).then_some(trusted_repo.as_path()),
+        &provider,
+        &model,
+    );
+    let (protocol, base_url) = resolve_engine_provider(
+        &provider,
+        (!trusted_repo.as_os_str().is_empty()).then_some(trusted_repo.as_path()),
+    )?;
     let budget = harness_budget_check(0, 0.0, 0.0)
         .map_err(|e| format!("Budget check failed (failing closed): {e}"))?;
     if !budget.allowed {
@@ -11898,6 +12007,13 @@ pub(crate) fn start_engine_run_inner(
         }
         if let Some(p) = project_md {
             system_parts.push(wrap_untrusted_external_data("project_instructions", &p));
+        }
+        let personas = crate::instruction_files::discover_agent_personas(
+            (!trusted_repo.as_os_str().is_empty()).then_some(trusted_repo.as_path()),
+            dirs::home_dir().as_deref(),
+        );
+        if let Some(catalog) = crate::instruction_files::format_persona_catalog(&personas) {
+            system_parts.push(wrap_untrusted_external_data("subagent_personas", &catalog));
         }
         if caps.auto_memory {
             if let Ok(conn) = store_state.0.lock() {
@@ -12116,7 +12232,12 @@ pub(crate) fn start_engine_run_inner(
                 protocol, &base_url, &plan_model,
                 "Write a brief public plan for the user's task in one or two sentences. Describe intended actions and verification. Return only the plan.",
                 &plan_messages, &[], ToolTier::None, secret.as_deref(),
-                &expected_key_label, &provider, effort.as_deref(), &sid_t, &cancel_t, &child_t,
+                &expected_key_label, &provider,
+                &crate::project_config::resolved_provider_headers(
+                    (!trusted_repo.as_os_str().is_empty()).then_some(trusted_repo.as_path()),
+                    &provider,
+                ),
+                effort.as_deref(), &sid_t, &cancel_t, &child_t,
                 move |chunk| {
                     if let Ok(mut snap) = plan_snap.lock() {
                         if snap.plan.len() + chunk.len() <= 4096 {
@@ -12362,6 +12483,10 @@ pub(crate) fn start_engine_run_inner(
                         attempt_secret,
                         attempt_key_label,
                         attempt_provider_label,
+                        &crate::project_config::resolved_provider_headers(
+                            (!trusted_repo.as_os_str().is_empty()).then_some(trusted_repo.as_path()),
+                            attempt_provider_label,
+                        ),
                         effective_effort,
                         &sid_t,
                         &cancel_t,
@@ -12547,7 +12672,7 @@ pub(crate) fn start_engine_run_inner(
                                 }
                                 return false;
                             }
-                            if resolve_engine_provider(cand)
+                            if resolve_engine_provider(cand, Some(&trusted_repo))
                                 .ok()
                                 .is_some_and(|(_, base)| is_local_endpoint(&base))
                             {
@@ -12588,7 +12713,9 @@ pub(crate) fn start_engine_run_inner(
                 if let Some((ref fb_provider, ref fb_model)) = picked {
                     let fb_provider = fb_provider.as_str();
                     let fb_model = fb_model.as_str();
-                    if let Ok((fb_protocol, fb_base_url)) = resolve_engine_provider(fb_provider) {
+                    if let Ok((fb_protocol, fb_base_url)) =
+                        resolve_engine_provider(fb_provider, Some(&trusted_repo))
+                    {
                         let (fb_secret, fb_expected_key_label, _) =
                             resolve_provider_secret(fb_provider, None);
                         if fb_secret.is_some()
@@ -16184,6 +16311,7 @@ mod tests {
             None,
             "k",
             "local",
+            &[],
             None,
             "s-http",
             &cancelled,
@@ -16205,6 +16333,7 @@ mod tests {
             None,
             "k",
             "local",
+            &[],
             None,
             "s-http",
             &cancelled,

@@ -232,6 +232,12 @@ pub struct CustomProviderConfig {
     pub default_model: Option<String>,
     pub models: Vec<String>,
     pub headers: BTreeMap<String, String>,
+    /// Environment variable references/literals for this provider (never raw secrets).
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Model alias -> upstream model id mapping.
+    #[serde(default)]
+    pub model_map: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -266,6 +272,9 @@ pub struct AppSettings {
     pub fallback_providers: Vec<String>,
     #[serde(default)]
     pub custom_providers: Vec<CustomProviderConfig>,
+    /// Project/user JSON config `agent` definitions (ephemeral merge layer).
+    #[serde(default)]
+    pub agents: BTreeMap<String, crate::project_config::ProjectAgentConfig>,
     pub harness: HarnessSettings,
     pub notifications: NotificationSettings,
     pub privacy: PrivacySettings,
@@ -291,6 +300,7 @@ impl Default for AppSettings {
             auxiliary_model: None,
             fallback_providers: Vec::new(),
             custom_providers: Vec::new(),
+            agents: BTreeMap::new(),
             harness: HarnessSettings::default(),
             notifications: NotificationSettings::default(),
             privacy: PrivacySettings::default(),
@@ -739,6 +749,28 @@ fn validate_settings(settings: &mut AppSettings) -> Result<(), String> {
                 return Err("customProviders.vaultKeyRef must be a Vault key ID, not a raw secret".to_string());
             }
         }
+        for (name, value) in &cp.headers {
+            if name.trim().is_empty()
+                || name.contains(['\r', '\n', ':'])
+                || value.contains(['\r', '\n', '\0'])
+            {
+                return Err("customProviders.headers contains an invalid header".to_string());
+            }
+            if !value.trim().starts_with("env:") && contains_secret_marker(value) {
+                return Err("customProviders.headers must reference env vars, not raw secrets".to_string());
+            }
+        }
+        for (name, value) in &cp.env {
+            if name.trim().is_empty() || name.contains(['\r', '\n', '\0']) {
+                return Err("customProviders.env contains an invalid key".to_string());
+            }
+            if !value.trim().starts_with("env:") && contains_secret_marker(value) {
+                return Err("customProviders.env must reference env vars, not raw secrets".to_string());
+            }
+        }
+        if cp.model_map.len() > 128 || cp.models.len() > 128 {
+            return Err("customProviders may contain at most 128 model mappings".to_string());
+        }
     }
     Ok(())
 }
@@ -1033,6 +1065,7 @@ fn reset_settings_at(path: &Path, section: Option<&str>) -> Result<AppSettings, 
                     dst.insert("inlineOutputCapBytes".to_string(), def["inlineOutputCapBytes"].clone());
                     dst.insert("env".to_string(), def["env"].clone());
                     dst.insert("customProviders".to_string(), def["customProviders"].clone());
+                    dst.insert("postTaskDistillation".to_string(), def["postTaskDistillation"].clone());
                 }
                 "notifications" => {
                     dst.insert("notifications".to_string(), def["notifications"].clone());
@@ -1177,6 +1210,14 @@ fn get_settings_for_repo_from(
         .map_err(|e| format!("Invalid merged repo settings: {e}"))?;
     validate_settings(&mut settings)?;
     let _ = clamp_settings_ranges(&mut settings);
+    // Layer read-only JSON project configs (`provider`/`agent`/`permission`) on
+    // top without writing anything back to ~/.kova/config.json.
+    let project = crate::project_config::load_project_config_for_repo(
+        Some(root),
+        Some(global_path),
+        dirs::home_dir().as_deref(),
+    );
+    crate::project_config::merge_into_app_settings(&mut settings, &project);
     Ok(settings)
 }
 
