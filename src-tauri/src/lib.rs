@@ -21,6 +21,7 @@ pub mod harness;
 mod hive;
 pub mod job_queue;
 pub mod lsp_diag;
+pub mod messaging_gateway;
 mod pty;
 pub mod pipeline;
 pub mod providers;
@@ -391,6 +392,11 @@ pub fn run() {
             relay::relay_e2e_safety_number,
             relay::relay_e2e_encrypt,
             relay::relay_e2e_decrypt,
+            messaging_gateway::gateway_configs_list,
+            messaging_gateway::gateway_config_get,
+            messaging_gateway::gateway_config_set,
+            messaging_gateway::gateway_credential_set,
+            messaging_gateway::gateway_ingest_webhook,
         ])
         .setup(|app| {
             browser::init_app_handle(app.handle().clone());
