@@ -189,6 +189,10 @@ fn is_read_only_tool(name: &str) -> bool {
             | "web_fetch"
             | "browser_tabs"
             | "browser_snapshot"
+            | "mcp_list_resources"
+            | "mcp_read_resource"
+            | "mcp_list_prompts"
+            | "mcp_get_prompt"
     )
 }
 
@@ -208,6 +212,10 @@ fn is_untrusted_external_tool(name: &str) -> bool {
             | "browser_tabs"
             | "browser_snapshot"
             | "mcp_call"
+            | "mcp_list_resources"
+            | "mcp_read_resource"
+            | "mcp_list_prompts"
+            | "mcp_get_prompt"
     ) || name.starts_with("mcp__")
 }
 
@@ -548,6 +556,9 @@ pub struct TurnResponse {
     /// Set when a streamed turn ended before a terminal provider event.
     #[serde(skip)]
     pub incomplete: Option<String>,
+    /// Set when the provider stopped because the reply hit the output token limit.
+    #[serde(skip)]
+    pub truncated: bool,
 }
 
 #[cfg(test)]
@@ -566,6 +577,7 @@ fn plain_turn_response(
         cache_creation_tokens: 0,
         tool_args_errors: Vec::new(),
         incomplete: None,
+        truncated: false,
     }
 }
 
@@ -835,6 +847,37 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
             "parameters": { "type": "object", "required": ["serverId", "toolName"], "properties": {
                 "serverId": { "type": "string" },
                 "toolName": { "type": "string" },
+                "arguments": { "type": "object" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "mcp_list_resources",
+            "description": "List resources exposed by an enabled MCP server.",
+            "parameters": { "type": "object", "required": ["serverId"], "properties": {
+                "serverId": { "type": "string" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "mcp_read_resource",
+            "description": "Read a resource URI from an enabled MCP server.",
+            "parameters": { "type": "object", "required": ["serverId", "uri"], "properties": {
+                "serverId": { "type": "string" },
+                "uri": { "type": "string" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "mcp_list_prompts",
+            "description": "List prompt templates exposed by an enabled MCP server.",
+            "parameters": { "type": "object", "required": ["serverId"], "properties": {
+                "serverId": { "type": "string" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "mcp_get_prompt",
+            "description": "Fetch a prompt template from an enabled MCP server.",
+            "parameters": { "type": "object", "required": ["serverId", "name"], "properties": {
+                "serverId": { "type": "string" },
+                "name": { "type": "string" },
                 "arguments": { "type": "object" }
             }}
         }}),
@@ -4579,30 +4622,170 @@ fn shell_cwd_map() -> &'static Mutex<std::collections::HashMap<String, PathBuf>>
     SHELL_CWD.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
-fn shell_cwd_is_contained(repo_root: &Path, saved: &Path) -> bool {
-    match (fs::canonicalize(repo_root), fs::canonicalize(saved)) {
-        (Ok(canon_root), Ok(canon_saved)) => {
-            canon_saved.is_dir() && canon_saved.starts_with(&canon_root)
-        }
-        _ => saved.is_dir() && saved.starts_with(repo_root),
+fn shell_env_map() -> &'static Mutex<std::collections::HashMap<String, std::collections::BTreeMap<String, String>>> {
+    static SHELL_ENV: std::sync::OnceLock<
+        Mutex<std::collections::HashMap<String, std::collections::BTreeMap<String, String>>>,
+    > = std::sync::OnceLock::new();
+    SHELL_ENV.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn is_blocked_shell_env_key(key: &str) -> bool {
+    let upper = key.trim().to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "LD_PRELOAD"
+            | "LD_LIBRARY_PATH"
+            | "DYLD_INSERT_LIBRARIES"
+            | "DYLD_LIBRARY_PATH"
+            | "NODE_OPTIONS"
+            | "PYTHONSTARTUP"
+            | "PYTHONPATH"
+            | "BASH_ENV"
+            | "ENV"
+            | "ZDOTDIR"
+            | "PERL5OPT"
+            | "RUBYOPT"
+            | "PATH"
+            | "IFS"
+    )
+}
+
+fn parse_permission_mode_setting(raw: &str) -> Option<PermissionMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "plan" => Some(PermissionMode::Plan),
+        "manual" => Some(PermissionMode::Manual),
+        "ask" => Some(PermissionMode::Ask),
+        "accept_edits" | "acceptedits" => Some(PermissionMode::AcceptEdits),
+        "bypass" => Some(PermissionMode::Bypass),
+        _ => None,
     }
 }
 
-fn detect_cd_target(cmd_str: &str) -> Option<String> {
-    let trimmed = cmd_str.trim();
-    let rest = trimmed.strip_prefix("cd ")?;
-    let target = rest
-        .split([';', '&', '|', '\n'])
-        .next()
-        .unwrap_or("")
-        .trim()
-        .trim_matches('"')
-        .trim_matches('\'');
-    if target.is_empty() || target == "-" {
-        None
-    } else {
-        Some(target.to_string())
+fn split_shell_chain_segments(cmd_str: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    let mut start = 0usize;
+    let bytes = cmd_str.as_bytes();
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q && (i == 0 || bytes[i - 1] != b'\\') {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'\'' | b'"' => {
+                quote = Some(b);
+                i += 1;
+            }
+            b';' | b'\n' => {
+                let seg = cmd_str[start..i].trim();
+                if !seg.is_empty() {
+                    segments.push(seg);
+                }
+                i += 1;
+                start = i;
+            }
+            b'&' if i + 1 < bytes.len() && bytes[i + 1] == b'&' => {
+                let seg = cmd_str[start..i].trim();
+                if !seg.is_empty() {
+                    segments.push(seg);
+                }
+                i += 2;
+                start = i;
+            }
+            _ => i += 1,
+        }
     }
+    let tail = cmd_str[start..].trim();
+    if !tail.is_empty() {
+        segments.push(tail);
+    }
+    segments
+}
+
+fn detect_cd_targets(cmd_str: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    for seg in split_shell_chain_segments(cmd_str) {
+        let Some(rest) = seg.strip_prefix("cd ") else {
+            continue;
+        };
+        let target = rest
+            .split('|')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .trim_matches('"')
+            .trim_matches('\'');
+        if !target.is_empty() && target != "-" {
+            targets.push(target.to_string());
+        }
+    }
+    targets
+}
+
+fn extract_safe_shell_exports(cmd_str: &str) -> (Vec<(String, String)>, Vec<String>) {
+    let mut sets = Vec::new();
+    let mut unsets = Vec::new();
+    for seg in split_shell_chain_segments(cmd_str) {
+        if let Some(rest) = seg.strip_prefix("unset ") {
+            for name in rest.split_whitespace() {
+                if !name.is_empty()
+                    && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                {
+                    unsets.push(name.to_string());
+                }
+            }
+            continue;
+        }
+        let Some(rest) = seg.strip_prefix("export ") else {
+            continue;
+        };
+        let assign = rest.trim();
+        let Some((raw_key, raw_val)) = assign.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim();
+        if key.is_empty()
+            || key.len() > 64
+            || !(key.as_bytes()[0].is_ascii_alphabetic() || key.as_bytes()[0] == b'_')
+            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || is_blocked_shell_env_key(key)
+        {
+            continue;
+        }
+        let upper = key.to_ascii_uppercase();
+        if upper.contains("TOKEN")
+            || upper.contains("SECRET")
+            || upper.contains("PASSWORD")
+            || upper.contains("API_KEY")
+            || upper.contains("PRIVATE_KEY")
+        {
+            continue;
+        }
+        let trimmed_val = raw_val.trim();
+        let val = if (trimmed_val.starts_with('\'') && trimmed_val.ends_with('\'') && trimmed_val.len() >= 2)
+            || (trimmed_val.starts_with('"') && trimmed_val.ends_with('"') && trimmed_val.len() >= 2)
+        {
+            &trimmed_val[1..trimmed_val.len() - 1]
+        } else {
+            trimmed_val
+        };
+        if val.len() > 2048
+            || val.contains('\0')
+            || val.contains('`')
+            || val.contains("$(")
+            || (!trimmed_val.starts_with('\'') && val.contains('$'))
+            || crate::secrets::scrub_credential_patterns(val) != val
+        {
+            continue;
+        }
+        sets.push((key.to_string(), val.to_string()));
+    }
+    (sets, unsets)
 }
 
 fn quick_post_edit_diagnostic(path: &Path) -> Option<String> {
@@ -4637,13 +4820,51 @@ fn is_parallel_read_only_tool(name: &str) -> bool {
             | "web_search"
             | "web_fetch"
             | "bg_logs"
+            | "mcp_list_resources"
+            | "mcp_read_resource"
+            | "mcp_list_prompts"
+            | "mcp_get_prompt"
     )
+}
+
+fn shell_cwd_is_contained(repo_root: &Path, saved: &Path) -> bool {
+    match (fs::canonicalize(repo_root), fs::canonicalize(saved)) {
+        (Ok(canon_root), Ok(canon_saved)) => {
+            canon_saved.is_dir() && canon_saved.starts_with(&canon_root)
+        }
+        _ => saved.is_dir() && saved.starts_with(repo_root),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn execute_tool_with_runtime(
     repo_root: &Path,
     workspace_id: &str,
+    store: Option<&AgentStoreState>,
+    dynamic_mcp: &[MountedMcpTool],
+    call: &ToolCall,
+    cancelled: &AtomicBool,
+    active_child: &Arc<Mutex<Option<Child>>>,
+    on_tool_chunk: Option<&ToolChunkCallback>,
+) -> ToolOutcome {
+    execute_tool_with_runtime_for_session(
+        repo_root,
+        workspace_id,
+        None,
+        store,
+        dynamic_mcp,
+        call,
+        cancelled,
+        active_child,
+        on_tool_chunk,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_tool_with_runtime_for_session(
+    repo_root: &Path,
+    workspace_id: &str,
+    session_id: Option<&str>,
     store: Option<&AgentStoreState>,
     dynamic_mcp: &[MountedMcpTool],
     call: &ToolCall,
@@ -4765,7 +4986,7 @@ pub(crate) fn execute_tool_with_runtime(
                     if txt.trim().is_empty() {
                         return Ok(format!("[PDF {rel}: no extractable text found]"));
                     }
-                    return Ok(cap_utf8(&format!("[PDF: {rel}]\n{txt}"), MAX_TOOL_OUTPUT_BYTES));
+                    return Ok(cap_or_overflow_tool_output(&format!("[PDF: {rel}]\n{txt}"), MAX_TOOL_OUTPUT_BYTES));
                 }
                 return Err(format!("Refusing to read binary file: {rel}"));
             }
@@ -4798,7 +5019,7 @@ pub(crate) fn execute_tool_with_runtime(
                 .collect::<Vec<_>>()
                 .join("\n");
             let out = format!("{header}\n{body}");
-            Ok(cap_utf8(&out, MAX_TOOL_OUTPUT_BYTES))
+            Ok(cap_or_overflow_tool_output(&out, MAX_TOOL_OUTPUT_BYTES))
         })(),
         "write_file" => {
             (|| -> Result<String, String> {
@@ -5583,11 +5804,11 @@ pub(crate) fn execute_tool_with_runtime(
                     .map(str::to_string)
                     .collect();
                 let header = format!("[Found {} file(s)]\n", files.len());
-                cap_utf8(&format!("{header}{}", files.join("\n")), MAX_TOOL_OUTPUT_BYTES)
+                cap_or_overflow_tool_output(&format!("{header}{}", files.join("\n")), MAX_TOOL_OUTPUT_BYTES)
             } else {
                 let suffix = if matches.len() >= max { "+ (capped)" } else { "" };
                 let header = format!("[Found {}{suffix} match(es)]\n", matches.len());
-                cap_utf8(&format!("{header}{}", matches.join("\n")), MAX_TOOL_OUTPUT_BYTES)
+                cap_or_overflow_tool_output(&format!("{header}{}", matches.join("\n")), MAX_TOOL_OUTPUT_BYTES)
             })
         })(),
         "git_status_diff" => (|| -> Result<String, String> {
@@ -5662,7 +5883,7 @@ pub(crate) fn execute_tool_with_runtime(
                         MAX_TOOL_OUTPUT_BYTES,
                     ));
                 }
-                return Ok(cap_utf8(
+                return Ok(cap_or_overflow_tool_output(
                     &String::from_utf8_lossy(&out.stdout),
                     MAX_TOOL_OUTPUT_BYTES,
                 ));
@@ -5728,7 +5949,7 @@ pub(crate) fn execute_tool_with_runtime(
                 String::from_utf8_lossy(&status.stdout),
                 String::from_utf8_lossy(&diff.stdout)
             );
-            Ok(cap_utf8(&combined, MAX_TOOL_OUTPUT_BYTES))
+            Ok(cap_or_overflow_tool_output(&combined, MAX_TOOL_OUTPUT_BYTES))
         })(),
         "start_preview" => (|| -> Result<String, String> {
             let path = call
@@ -5953,6 +6174,11 @@ pub(crate) fn execute_tool_with_runtime(
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
+            let shell_state_key = session_id
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(workspace_id);
+            let repo_settings = crate::config::get_settings_for_repo(Some(repo_root)).ok();
             let mut active_cwd = repo_root.to_path_buf();
             if let Some(sub_cwd) = explicit_cwd {
                 let effective_cwd = resolve_contained_path(repo_root, sub_cwd, false)?;
@@ -5962,10 +6188,32 @@ pub(crate) fn execute_tool_with_runtime(
                 cmd.current_dir(&effective_cwd);
                 active_cwd = effective_cwd;
             } else if let Ok(map) = shell_cwd_map().lock() {
-                if let Some(saved) = map.get(workspace_id) {
+                if let Some(saved) = map.get(shell_state_key) {
                     if shell_cwd_is_contained(repo_root, saved) {
                         cmd.current_dir(saved);
                         active_cwd = saved.clone();
+                    }
+                }
+            }
+            if let Some(ref settings) = repo_settings {
+                for (k, v) in &settings.env {
+                    if k.is_empty()
+                        || k.contains('\0')
+                        || k.contains('=')
+                        || v.contains('\0')
+                        || is_blocked_shell_env_key(k)
+                    {
+                        continue;
+                    }
+                    cmd.env(k, v);
+                }
+            }
+            if let Ok(map) = shell_env_map().lock() {
+                if let Some(saved_env) = map.get(shell_state_key) {
+                    for (k, v) in saved_env {
+                        if !is_blocked_shell_env_key(k) && !v.contains('\0') {
+                            cmd.env(k, v);
+                        }
                     }
                 }
             }
@@ -5983,6 +6231,14 @@ pub(crate) fn execute_tool_with_runtime(
                     cmd.env(k, val);
                 }
             }
+            let timeout_secs = call
+                .args
+                .get("timeoutSecs")
+                .and_then(Value::as_u64)
+                .or_else(|| repo_settings.as_ref().map(|s| s.command_timeout_secs))
+                .unwrap_or(CMD_TIMEOUT.as_secs())
+                .clamp(5, 3600);
+            let cmd_timeout = Duration::from_secs(timeout_secs);
             let chunk_cb: Option<crate::governor::OutputChunkCallback> = on_tool_chunk.map(|cb| {
                 let cb = Arc::clone(cb);
                 let cid = call.id.clone();
@@ -5996,7 +6252,7 @@ pub(crate) fn execute_tool_with_runtime(
             // so that branch could never run for run_command (Issue #393).
             let out = crate::governor::run_command_captured_with_stream(
                 &mut cmd,
-                CMD_TIMEOUT,
+                cmd_timeout,
                 MAX_SUBPROCESS_KILL_BYTES,
                 MAX_SUBPROCESS_KILL_BYTES,
                 Some(cancelled),
@@ -6007,7 +6263,7 @@ pub(crate) fn execute_tool_with_runtime(
                 if e.contains("Process timed out") {
                     format!(
                         "Command '{bin}' timed out after {}s. For static sites use start_preview. For static npm projects run the build script and use start_preview on the output directory.",
-                        CMD_TIMEOUT.as_secs()
+                        cmd_timeout.as_secs()
                     )
                 } else {
                     format!("Failed executing '{bin}': {e}")
@@ -6047,14 +6303,41 @@ pub(crate) fn execute_tool_with_runtime(
                 }
             }
             if out.status_code == Some(0) {
-                if let Some(cd_target) = detect_cd_target(&bin) {
-                    let candidate = active_cwd.join(&cd_target);
-                    if let (Ok(canon_root), Ok(canon_next)) =
-                        (fs::canonicalize(repo_root), fs::canonicalize(&candidate))
-                    {
-                        if canon_next.is_dir() && canon_next.starts_with(&canon_root) {
+                let cd_targets = detect_cd_targets(&bin);
+                if !cd_targets.is_empty() {
+                    if let Ok(canon_root) = fs::canonicalize(repo_root) {
+                        let mut next_cwd = active_cwd.clone();
+                        let mut valid = true;
+                        for cd_target in cd_targets {
+                            match fs::canonicalize(next_cwd.join(&cd_target)) {
+                                Ok(canon_next)
+                                    if canon_next.is_dir() && canon_next.starts_with(&canon_root) =>
+                                {
+                                    next_cwd = canon_next;
+                                }
+                                _ => {
+                                    valid = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if valid {
                             if let Ok(mut map) = shell_cwd_map().lock() {
-                                map.insert(workspace_id.to_string(), canon_next);
+                                map.insert(shell_state_key.to_string(), next_cwd);
+                            }
+                        }
+                    }
+                }
+                let (env_sets, env_unsets) = extract_safe_shell_exports(&bin);
+                if !env_sets.is_empty() || !env_unsets.is_empty() {
+                    if let Ok(mut map) = shell_env_map().lock() {
+                        let entry = map.entry(shell_state_key.to_string()).or_default();
+                        for k in env_unsets {
+                            entry.remove(&k);
+                        }
+                        for (k, v) in env_sets {
+                            if entry.len() < 64 || entry.contains_key(&k) {
+                                entry.insert(k, v);
                             }
                         }
                     }
@@ -6063,8 +6346,8 @@ pub(crate) fn execute_tool_with_runtime(
                     return Ok("[exit=0] (no output)".into());
                 }
             }
-            let inline_cap = crate::config::get_settings_for_repo(Some(repo_root))
-                .ok()
+            let inline_cap = repo_settings
+                .as_ref()
                 .map(|s| s.inline_output_cap_bytes.clamp(4_096, 1_048_576))
                 .unwrap_or(MAX_INLINE_CMD_OUTPUT_BYTES);
             let capped = cap_or_overflow_tool_output(&combined, inline_cap);
@@ -6399,6 +6682,77 @@ pub(crate) fn execute_tool_with_runtime(
             let out = call_enabled_mcp_tool_for_repo(Some(repo_root), sid, tname, args)?;
             Ok(cap_utf8(&out, MAX_TOOL_OUTPUT_BYTES))
         })(),
+        "mcp_list_resources" => (|| -> Result<String, String> {
+            let sid = call
+                .args
+                .get("serverId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "mcp_list_resources requires a non-empty 'serverId'".to_string())?;
+            let val = crate::extensions::mcp_list_resources_for_repo(Some(repo_root), sid)?;
+            let text = serde_json::to_string_pretty(&val)
+                .unwrap_or_else(|_| val.to_string());
+            Ok(cap_or_overflow_tool_output(&text, MAX_TOOL_OUTPUT_BYTES))
+        })(),
+        "mcp_read_resource" => (|| -> Result<String, String> {
+            let sid = call
+                .args
+                .get("serverId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "mcp_read_resource requires a non-empty 'serverId'".to_string())?;
+            let uri = call
+                .args
+                .get("uri")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "mcp_read_resource requires a non-empty 'uri'".to_string())?;
+            let val = crate::extensions::mcp_read_resource_for_repo(Some(repo_root), sid, uri)?;
+            let text = serde_json::to_string_pretty(&val)
+                .unwrap_or_else(|_| val.to_string());
+            Ok(cap_or_overflow_tool_output(&text, MAX_TOOL_OUTPUT_BYTES))
+        })(),
+        "mcp_list_prompts" => (|| -> Result<String, String> {
+            let sid = call
+                .args
+                .get("serverId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "mcp_list_prompts requires a non-empty 'serverId'".to_string())?;
+            let val = crate::extensions::mcp_list_prompts_for_repo(Some(repo_root), sid)?;
+            let text = serde_json::to_string_pretty(&val)
+                .unwrap_or_else(|_| val.to_string());
+            Ok(cap_or_overflow_tool_output(&text, MAX_TOOL_OUTPUT_BYTES))
+        })(),
+        "mcp_get_prompt" => (|| -> Result<String, String> {
+            let sid = call
+                .args
+                .get("serverId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "mcp_get_prompt requires a non-empty 'serverId'".to_string())?;
+            let name = call
+                .args
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "mcp_get_prompt requires a non-empty 'name'".to_string())?;
+            let args = call
+                .args
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let val = crate::extensions::mcp_get_prompt_for_repo(Some(repo_root), sid, name, args)?;
+            let text = serde_json::to_string_pretty(&val)
+                .unwrap_or_else(|_| val.to_string());
+            Ok(cap_or_overflow_tool_output(&text, MAX_TOOL_OUTPUT_BYTES))
+        })(),
         "web_search" => (|| -> Result<String, String> {
             let query = call
                 .args
@@ -6428,7 +6782,7 @@ pub(crate) fn execute_tool_with_runtime(
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let out = run_web_fetch(url, render_js, cancelled, active_child)?;
-            Ok(cap_utf8(&out, MAX_TOOL_OUTPUT_BYTES))
+            Ok(cap_or_overflow_tool_output(&out, MAX_TOOL_OUTPUT_BYTES))
         })(),
         "browser_tabs" => (|| -> Result<String, String> {
             let res = if crate::daemon::extension_connected() {
@@ -7234,6 +7588,7 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     .unwrap_or(0),
                 cache_creation_tokens: 0,
                 incomplete: None,
+                truncated: is_truncation_finish_reason(protocol, finish_reason),
             })
         }
         ApiProtocol::Anthropic => {
@@ -7335,6 +7690,7 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     .and_then(Value::as_u64)
                     .unwrap_or(0),
                 incomplete: None,
+                truncated: is_truncation_finish_reason(protocol, stop_reason),
             })
         }
         _ => {
@@ -7435,8 +7791,20 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     .unwrap_or(0),
                 cache_creation_tokens: 0,
                 incomplete: None,
+                truncated: is_truncation_finish_reason(protocol, finish_reason),
             })
         }
+    }
+}
+
+fn is_truncation_finish_reason(protocol: ApiProtocol, finish_reason: Option<&str>) -> bool {
+    let Some(reason) = finish_reason.map(str::trim) else {
+        return false;
+    };
+    match protocol {
+        ApiProtocol::Gemini => reason.eq_ignore_ascii_case("MAX_TOKENS"),
+        ApiProtocol::Anthropic => reason.eq_ignore_ascii_case("max_tokens"),
+        ApiProtocol::OpenAiCompat => reason.eq_ignore_ascii_case("length"),
     }
 }
 
@@ -7779,6 +8147,7 @@ impl SseTurnAccumulator {
                     "Model stream ended before a terminal event; response marked incomplete."
                         .into(),
                 ),
+                truncated: false,
             });
         }
         let mut tool_args_errors = Vec::new();
@@ -7860,6 +8229,7 @@ impl SseTurnAccumulator {
             cache_read_tokens: self.cache_read_tokens,
             cache_creation_tokens: self.cache_creation_tokens,
             incomplete: None,
+            truncated: is_truncation_finish_reason(protocol, self.finish_reason.as_deref()),
         })
     }
 }
@@ -8656,6 +9026,58 @@ where
     None
 }
 
+fn choose_configured_fallback_provider<F>(
+    configured: &[String],
+    failed_provider: &str,
+    open_breakers: &[String],
+    mut has_secret_fn: F,
+) -> Option<(String, String)>
+where
+    F: FnMut(&str) -> bool,
+{
+    let failed_canon = canonical_fallback_provider_id(failed_provider);
+    let open_canon: Vec<String> = open_breakers
+        .iter()
+        .map(|b| canonical_fallback_provider_id(b))
+        .collect();
+    for entry in configured {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (provider, explicit_model) = match trimmed.split_once(':') {
+            Some((p, m)) if !p.trim().is_empty() && !m.trim().is_empty() => {
+                (p.trim(), Some(m.trim()))
+            }
+            _ => (trimmed, None),
+        };
+        let cand_canon = canonical_fallback_provider_id(provider);
+        if cand_canon == failed_canon || open_canon.iter().any(|b| b == &cand_canon) {
+            continue;
+        }
+        if !has_secret_fn(provider) {
+            continue;
+        }
+        let model = explicit_model
+            .map(str::to_string)
+            .or_else(|| {
+                FALLBACK_PROVIDERS
+                    .iter()
+                    .find(|(p, _)| canonical_fallback_provider_id(p) == cand_canon)
+                    .map(|(_, m)| (*m).to_string())
+            })
+            .or_else(|| {
+                crate::providers::lookup_provider_config(provider)
+                    .and_then(|cfg| cfg.model_hint)
+            })
+            .unwrap_or_default();
+        if !model.is_empty() {
+            return Some((provider.to_string(), model));
+        }
+    }
+    None
+}
+
 fn choose_free_fallback_provider<F>(
     failed_provider: &str,
     open_breakers: &[String],
@@ -8688,6 +9110,8 @@ where
 const MAX_TRANSIENT_TURN_RETRIES: usize = 5;
 
 const MAX_OUTPUT_LIMIT_RETRIES: usize = 2;
+
+const MAX_TRUNCATION_CONTINUATIONS: usize = 2;
 
 fn is_thinking_exhausted_error(err: &str) -> bool {
     let lower = err.to_ascii_lowercase();
@@ -9311,9 +9735,10 @@ fn execute_gated_tool(
         match decision {
             ApprovalDecision::Approve => {
                 executed = true;
-                execute_tool_with_runtime(
+                execute_tool_with_runtime_for_session(
                     repo_root,
                     workspace_id,
+                    Some(session_id),
                     store,
                     dynamic_mcp,
                     tc,
@@ -9325,9 +9750,10 @@ fn execute_gated_tool(
             ApprovalDecision::AcceptEdits => {
                 *mode = PermissionMode::AcceptEdits;
                 executed = true;
-                execute_tool_with_runtime(
+                execute_tool_with_runtime_for_session(
                     repo_root,
                     workspace_id,
+                    Some(session_id),
                     store,
                     dynamic_mcp,
                     tc,
@@ -9351,9 +9777,10 @@ fn execute_gated_tool(
         }
     } else {
         executed = true;
-        execute_tool_with_runtime(
+        execute_tool_with_runtime_for_session(
             repo_root,
             workspace_id,
+            Some(session_id),
             store,
             dynamic_mcp,
             tc,
@@ -9760,6 +10187,8 @@ where
     let mut final_text = String::new();
     let mut total_in = 0u64;
     let mut promise_nudges = 0usize;
+    let mut truncation_continuations = 0usize;
+    let mut continuation_accum = String::new();
     let mut total_out = 0u64;
     let mut total_cache_read = 0u64;
     let mut total_cache_creation = 0u64;
@@ -10153,6 +10582,57 @@ where
         }
 
         if resp.tool_calls.is_empty() {
+            if !resp.text.is_empty() && !continuation_accum.is_empty() {
+                continuation_accum.push_str(&resp.text);
+                final_text = continuation_accum.clone();
+            }
+            if resp.truncated
+                && !resp.text.trim().is_empty()
+                && turn < limit
+                && truncation_continuations < MAX_TRUNCATION_CONTINUATIONS
+            {
+                truncation_continuations += 1;
+                if continuation_accum.is_empty() {
+                    continuation_accum = resp.text.clone();
+                }
+                final_text = continuation_accum.clone();
+                on_progress(turn, &final_text, &outcomes, total_in, total_out);
+                let assistant_msg = match protocol {
+                    ApiProtocol::Anthropic => json!({
+                        "role": "assistant",
+                        "content": [{ "type": "text", "text": resp.text }]
+                    }),
+                    ApiProtocol::Gemini => json!({
+                        "role": "model",
+                        "parts": [{ "text": resp.text }]
+                    }),
+                    ApiProtocol::OpenAiCompat => json!({
+                        "role": "assistant",
+                        "content": resp.text
+                    }),
+                };
+                messages.push(assistant_msg);
+                let cont = "Continue exactly where you stopped without repeating previous text.";
+                let cont_msg = match protocol {
+                    ApiProtocol::Anthropic => json!({
+                        "role": "user",
+                        "content": [{ "type": "text", "text": cont }]
+                    }),
+                    ApiProtocol::Gemini => json!({
+                        "role": "user",
+                        "parts": [{ "text": cont }]
+                    }),
+                    ApiProtocol::OpenAiCompat => json!({
+                        "role": "user",
+                        "content": cont
+                    }),
+                };
+                messages.push(cont_msg);
+                continue;
+            }
+            if !resp.truncated {
+                continuation_accum.clear();
+            }
             if turn < limit
                 && drain_steer_messages(
                     protocol,
@@ -10286,6 +10766,9 @@ where
             });
         }
 
+        continuation_accum.clear();
+        truncation_continuations = 0;
+
         if let Some(ref prof) = model_profile {
             let _ = cap_turn_tool_calls_for_profile(&mut resp.tool_calls, prof);
         }
@@ -10298,52 +10781,14 @@ where
 
         // Unified per-tool execution loop guarantees identical loop/thrashing/oscillation
         // and cancellation checks across Gemini, Anthropic, and OpenAI protocols.
-        let mut prefetched: std::collections::HashMap<String, ToolOutcome> =
+        // Contiguous parallel read-only runs are executed on demand inside the loop so
+        // mixed turns (e.g. read, read, edit, read, read) safely observe prior writes.
+        let mut prefetched: std::collections::HashMap<usize, ToolOutcome> =
             std::collections::HashMap::new();
-        if resp.tool_calls.len() >= 2
-            && resp.tool_calls.len() <= 8
-            && resp.tool_args_errors.is_empty()
-            && resp.tool_calls.iter().all(|tc| {
-                is_parallel_read_only_tool(&tc.name)
-                    && !requires_approval_with_context(permission_mode, &tc.name, saw_untrusted_data)
-                    && matches!(
-                        evaluate_intent_contract(&intent_contract, &tc.name, &tc.args, file_writes_count),
-                        PolicyVerdict::Allow
-                    )
-            })
-        {
-            let batch: Vec<(String, ToolOutcome)> = std::thread::scope(|scope| {
-                let handles: Vec<_> = resp
-                    .tool_calls
-                    .iter()
-                    .map(|tc| {
-                        scope.spawn(move || {
-                            let mut out = execute_tool_with_runtime(
-                                repo_root,
-                                workspace_id,
-                                store,
-                                dynamic_mcp,
-                                tc,
-                                cancelled,
-                                opts.active_child,
-                                None,
-                            );
-                            out.output = crate::secrets::scrub_file_vault_secrets(&out.output);
-                            (tc.id.clone(), out)
-                        })
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .filter_map(|h| h.join().ok())
-                    .collect()
-            });
-            for (id, out) in batch {
-                prefetched.insert(id, out);
-            }
-        }
+        let mut pre_hooked_failed: std::collections::HashSet<usize> =
+            std::collections::HashSet::new();
         let mut turn_outcomes: Vec<ToolOutcome> = Vec::with_capacity(resp.tool_calls.len());
-        for tc in &resp.tool_calls {
+        for (idx, tc) in resp.tool_calls.iter().enumerate() {
             if cancelled.load(Ordering::Relaxed) {
                 if let Some(st) = store {
                     if let Ok(conn) = st.0.lock() {
@@ -10532,7 +10977,100 @@ where
                     }
                 }
             }
-            let (mut outcome, executed) = if let Some(pre) = prefetched.remove(&tc.id) {
+            if !prefetched.contains_key(&idx)
+                && resp.tool_args_errors.is_empty()
+                && !cancelled.load(Ordering::Relaxed)
+            {
+                let mut end = idx;
+                while end < resp.tool_calls.len() && end - idx < 8 {
+                    let cand = &resp.tool_calls[end];
+                    let rule_verdict = crate::governor::evaluate_permission_rules(
+                        &intent_contract.permission_rules,
+                        &cand.name,
+                        &cand.args,
+                    );
+                    let rule_blocks = matches!(
+                        rule_verdict,
+                        Some(crate::governor::RuleVerdict::Deny(_))
+                            | Some(crate::governor::RuleVerdict::Ask(_))
+                    );
+                    if cand.name == "ask_user"
+                        || pre_hooked_failed.contains(&end)
+                        || !is_parallel_read_only_tool(&cand.name)
+                        || requires_approval_with_context(
+                            permission_mode,
+                            &cand.name,
+                            saw_untrusted_data,
+                        )
+                        || !matches!(
+                            evaluate_intent_contract(
+                                &intent_contract,
+                                &cand.name,
+                                &cand.args,
+                                file_writes_count,
+                            ),
+                            PolicyVerdict::Allow
+                        )
+                        || rule_blocks
+                    {
+                        break;
+                    }
+                    end += 1;
+                }
+                if end - idx >= 2 {
+                    let mut spawn_indices: Vec<usize> = Vec::with_capacity(end - idx);
+                    for (j, cand) in resp.tool_calls.iter().enumerate().take(end).skip(idx) {
+                        if !lifecycle_hooks.is_empty()
+                            && run_lifecycle_hooks(
+                                &lifecycle_hooks,
+                                "PreToolUse",
+                                Some(&cand.name),
+                                repo_root,
+                            )
+                            .is_err()
+                        {
+                            pre_hooked_failed.insert(j);
+                            continue;
+                        }
+                        spawn_indices.push(j);
+                    }
+                    if spawn_indices.len() >= 2 {
+                        let batch: Vec<(usize, ToolOutcome)> = std::thread::scope(|scope| {
+                            let handles: Vec<_> = spawn_indices
+                                .iter()
+                                .map(|&j| {
+                                    let cand = &resp.tool_calls[j];
+                                    scope.spawn(move || {
+                                        let local_child = Arc::new(Mutex::new(None));
+                                        let mut out = execute_tool_with_runtime_for_session(
+                                            repo_root,
+                                            workspace_id,
+                                            Some(session_id),
+                                            store,
+                                            dynamic_mcp,
+                                            cand,
+                                            cancelled,
+                                            &local_child,
+                                            None,
+                                        );
+                                        out.output =
+                                            crate::secrets::scrub_file_vault_secrets(&out.output);
+                                        (j, out)
+                                    })
+                                })
+                                .collect();
+                            handles
+                                .into_iter()
+                                .filter_map(|h| h.join().ok())
+                                .collect()
+                        });
+                        for (j, out) in batch {
+                            prefetched.insert(j, out);
+                        }
+                    }
+                }
+            }
+            let (mut outcome, executed) = if let Some(pre) = prefetched.remove(&idx) {
                 if let Some(st) = store {
                     if let Ok(conn) = st.0.lock() {
                         if let Ok(ev) = append_event(&conn, session_id, "tool_call", &json!(tc).to_string()) {
@@ -10660,11 +11198,11 @@ where
                     opts.on_tool_chunk.as_ref(),
                     &mut approve,
                 );
-                if executed && !lifecycle_hooks.is_empty() {
-                    let _ = run_lifecycle_hooks(&lifecycle_hooks, "PostToolUse", Some(&tc.name), repo_root);
-                }
                 (outcome, executed)
             };
+            if executed && !lifecycle_hooks.is_empty() {
+                let _ = run_lifecycle_hooks(&lifecycle_hooks, "PostToolUse", Some(&tc.name), repo_root);
+            }
             if executed
                 && outcome.ok
                 && matches!(
@@ -11241,7 +11779,21 @@ pub(crate) fn start_engine_run_inner(
             }
         }
     }
-    let mode = permission_mode.unwrap_or_default();
+    let repo_settings = crate::config::get_settings_for_repo(
+        (!trusted_repo.as_os_str().is_empty()).then_some(trusted_repo.as_path()),
+    )
+    .ok();
+    let mode = permission_mode
+        .or_else(|| {
+            repo_settings
+                .as_ref()
+                .and_then(|s| parse_permission_mode_setting(&s.default_permission_mode))
+        })
+        .unwrap_or_default();
+    let configured_fallbacks: Vec<String> = repo_settings
+        .as_ref()
+        .map(|s| s.fallback_providers.clone())
+        .unwrap_or_default();
     if mode == PermissionMode::Plan {
         system_parts.push(
             "Mode: PLAN (read-only). Research with read-only tools only and output a clear, actionable step-by-step plan. Do not edit files or run commands.".into(),
@@ -11268,7 +11820,6 @@ pub(crate) fn start_engine_run_inner(
     let provider_label = provider.clone();
     let run_id = format!("erun-{}", ENGINE_RUN_SEQ.fetch_add(1, Ordering::Relaxed));
 
-    let mode = permission_mode.unwrap_or_default();
     let initial_seq = (prior_head_seq > 0).then_some(prior_head_seq);
     let snap = Arc::new(Mutex::new(EngineRunSnapshot {
         plan: String::new(),
@@ -11843,29 +12394,45 @@ pub(crate) fn start_engine_run_inner(
                     .unwrap_or(false);
             if can_fallback {
                 let open_breakers: Vec<String> = Vec::new();
-                let picked = if is_free_selection {
-                    choose_free_fallback_provider(&provider, &open_breakers, |cand, cand_model| {
-                        if cand == "kilocode-api" && cand_model == "kilo-auto/free" {
-                            return true;
-                        }
-                        if cand == "ollama-local" {
-                            if let Ok(addr) = "127.0.0.1:11434".parse::<std::net::SocketAddr>() {
-                                return std::net::TcpStream::connect_timeout(
-                                    &addr,
-                                    Duration::from_millis(150),
-                                )
-                                .is_ok();
-                            }
-                            return false;
-                        }
-                        resolve_provider_secret(cand, None).0.is_some()
-                    })
+                let picked: Option<(String, String)> = if !configured_fallbacks.is_empty() {
+                    choose_configured_fallback_provider(
+                        &configured_fallbacks,
+                        &provider,
+                        &open_breakers,
+                        |cand| resolve_provider_secret(cand, None).0.is_some(),
+                    )
                 } else {
-                    choose_fallback_provider(&provider, &open_breakers, |cand| {
-                        resolve_provider_secret(cand, None).0.is_some()
-                    })
-                };
-                if let Some((fb_provider, fb_model)) = picked {
+                    None
+                }
+                .or_else(|| {
+                    if is_free_selection {
+                        choose_free_fallback_provider(&provider, &open_breakers, |cand, cand_model| {
+                            if cand == "kilocode-api" && cand_model == "kilo-auto/free" {
+                                return true;
+                            }
+                            if cand == "ollama-local" {
+                                if let Ok(addr) = "127.0.0.1:11434".parse::<std::net::SocketAddr>() {
+                                    return std::net::TcpStream::connect_timeout(
+                                        &addr,
+                                        Duration::from_millis(150),
+                                    )
+                                    .is_ok();
+                                }
+                                return false;
+                            }
+                            resolve_provider_secret(cand, None).0.is_some()
+                        })
+                        .map(|(p, m)| (p.to_string(), m.to_string()))
+                    } else {
+                        choose_fallback_provider(&provider, &open_breakers, |cand| {
+                            resolve_provider_secret(cand, None).0.is_some()
+                        })
+                        .map(|(p, m)| (p.to_string(), m.to_string()))
+                    }
+                });
+                if let Some((ref fb_provider, ref fb_model)) = picked {
+                    let fb_provider = fb_provider.as_str();
+                    let fb_model = fb_model.as_str();
                     if let Ok((fb_protocol, fb_base_url)) = resolve_engine_provider(fb_provider) {
                         let (fb_secret, fb_expected_key_label, _) =
                             resolve_provider_secret(fb_provider, None);
@@ -13507,7 +14074,7 @@ mod tests {
             tool_calls: vec![ToolCall { id: "1".into(), name: "read_file".into(), args: json!({"path": "a"}) }],
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
-            input_tokens: 0, output_tokens: 0, tool_args_errors: vec![], incomplete: None,
+            input_tokens: 0, output_tokens: 0, tool_args_errors: vec![], incomplete: None, truncated: false,
         };
         let mut outcome = ToolOutcome {
             call_id: "1".into(), name: "read_file".into(), ok: true, output: "a".into(),
@@ -14193,6 +14760,7 @@ mod tests {
                         cache_read_tokens: 0,
                         cache_creation_tokens: 0,
                         incomplete: None,
+                        truncated: false,
                     })
                 }
             },
@@ -14260,6 +14828,7 @@ mod tests {
                         cache_read_tokens: 0,
                         cache_creation_tokens: 0,
                         incomplete: None,
+                        truncated: false,
                     })
                 }
             },
@@ -14534,8 +15103,8 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 38);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 39);
+        assert_eq!(base_tools.as_array().unwrap().len(), 42);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 43);
         for required in [
             "edit_file",
             "create_dir",
@@ -14888,6 +15457,7 @@ mod tests {
                     cache_read_tokens: 0,
                     cache_creation_tokens: 0,
                     incomplete: Some("stream ended early".into()),
+                    truncated: false,
                 })
             },
             |_, _, _, _, _| {},
@@ -15591,7 +16161,7 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 5);
-        assert_eq!(full_tools.as_array().unwrap().len(), 38);
+        assert_eq!(full_tools.as_array().unwrap().len(), 42);
         assert!(is_read_only_tool("load_skill") && is_untrusted_external_tool("load_skill"));
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(
@@ -16699,6 +17269,7 @@ mod tests {
                     cache_read_tokens: 0,
                     cache_creation_tokens: 0,
                     incomplete: None,
+                    truncated: false,
                     tool_args_errors: Vec::new(),
                 })
             },
@@ -16772,6 +17343,7 @@ mod tests {
                         cache_read_tokens: 0,
                         cache_creation_tokens: 0,
                         incomplete: None,
+                        truncated: false,
                         tool_args_errors: Vec::new(),
                     })
                 } else {
@@ -16783,6 +17355,7 @@ mod tests {
                         cache_read_tokens: 0,
                         cache_creation_tokens: 0,
                         incomplete: None,
+                        truncated: false,
                         tool_args_errors: Vec::new(),
                     })
                 }
@@ -18199,6 +18772,7 @@ mod tests {
                         cache_creation_tokens: 40,
                         tool_args_errors: Vec::new(),
                         incomplete: None,
+                        truncated: false,
                     })
                 } else {
                     Ok(TurnResponse {
@@ -18210,6 +18784,7 @@ mod tests {
                         cache_creation_tokens: 10,
                         tool_args_errors: Vec::new(),
                         incomplete: None,
+                        truncated: false,
                     })
                 }
             },
@@ -18453,5 +19028,197 @@ mod tests {
         assert!(text.contains("## Commands & Checks"), "{text}");
         assert!(text.contains("cargo test auth"), "{text}");
         assert!(text.contains("## Recent Progress & Timeline"), "{text}");
+    }
+
+    #[test]
+    fn parse_turn_response_flags_truncation_per_protocol() {
+        let openai = json!({
+            "choices": [{
+                "finish_reason": "length",
+                "message": { "role": "assistant", "content": "Part 1 " }
+            }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 20 }
+        })
+        .to_string();
+        assert!(parse_turn_response(ApiProtocol::OpenAiCompat, &openai).unwrap().truncated);
+
+        let openai_stop = json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "role": "assistant", "content": "Done" }
+            }],
+            "usage": { "prompt_tokens": 10, "completion_tokens": 5 }
+        })
+        .to_string();
+        assert!(!parse_turn_response(ApiProtocol::OpenAiCompat, &openai_stop).unwrap().truncated);
+
+        let anth = json!({
+            "stop_reason": "max_tokens",
+            "content": [{ "type": "text", "text": "Half" }],
+            "usage": { "input_tokens": 10, "output_tokens": 20 }
+        })
+        .to_string();
+        assert!(parse_turn_response(ApiProtocol::Anthropic, &anth).unwrap().truncated);
+
+        let gem = json!({
+            "candidates": [{
+                "finishReason": "MAX_TOKENS",
+                "content": { "parts": [{ "text": "Half" }] }
+            }],
+            "usageMetadata": { "promptTokenCount": 10, "candidatesTokenCount": 20 }
+        })
+        .to_string();
+        assert!(parse_turn_response(ApiProtocol::Gemini, &gem).unwrap().truncated);
+    }
+
+    #[test]
+    fn agent_loop_auto_continues_truncated_reply() {
+        let dir = std::env::temp_dir().join(format!("kova-trunc-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let cancel = AtomicBool::new(false);
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let out = run_agent_loop(
+            ApiProtocol::OpenAiCompat,
+            &dir,
+            "ws-trunc",
+            "sess-trunc",
+            None,
+            "Write a reply",
+            6,
+            &cancel,
+            |_| {
+                let n = calls.fetch_add(1, Ordering::Relaxed);
+                if n == 0 {
+                    Ok(TurnResponse {
+                        text: "Part 1 ".into(),
+                        tool_calls: Vec::new(),
+                        input_tokens: 10,
+                        output_tokens: 20,
+                        cache_read_tokens: 0,
+                        cache_creation_tokens: 0,
+                        tool_args_errors: Vec::new(),
+                        incomplete: None,
+                        truncated: true,
+                    })
+                } else {
+                    Ok(TurnResponse {
+                        text: "Part 2".into(),
+                        tool_calls: Vec::new(),
+                        input_tokens: 12,
+                        output_tokens: 8,
+                        cache_read_tokens: 0,
+                        cache_creation_tokens: 0,
+                        tool_args_errors: Vec::new(),
+                        incomplete: None,
+                        truncated: false,
+                    })
+                }
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert_eq!(out.text, "Part 1 Part 2");
+    }
+
+    #[test]
+    fn mcp_resource_and_prompt_tools_are_registered_and_guarded() {
+        let defs = tool_definitions_openai_with_mcp(&[]);
+        let arr = defs.as_array().unwrap();
+        for name in [
+            "mcp_list_resources",
+            "mcp_read_resource",
+            "mcp_list_prompts",
+            "mcp_get_prompt",
+        ] {
+            assert!(
+                arr.iter().any(|d| d["function"]["name"] == name),
+                "missing tool schema: {name}"
+            );
+            assert!(is_read_only_tool(name), "{name} should be read-only");
+            assert!(
+                is_parallel_read_only_tool(name),
+                "{name} should be parallel read-only"
+            );
+            assert!(
+                is_untrusted_external_tool(name),
+                "{name} should be marked untrusted"
+            );
+        }
+        let dir = std::env::temp_dir().join(format!("kova-mcp-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let cancel = AtomicBool::new(false);
+        let child = Arc::new(Mutex::new(None));
+        let outcome = execute_tool_with_runtime(
+            &dir,
+            "ws-mcp",
+            None,
+            &[],
+            &ToolCall {
+                id: "c1".into(),
+                name: "mcp_list_resources".into(),
+                args: json!({ "serverId": "   " }),
+            },
+            &cancel,
+            &child,
+            None,
+        );
+        let _ = fs::remove_dir_all(&dir);
+        assert!(!outcome.ok);
+        assert!(outcome.output.contains("serverId"));
+    }
+
+    #[test]
+    fn permission_mode_setting_and_configured_fallback_work() {
+        assert_eq!(parse_permission_mode_setting("plan"), Some(PermissionMode::Plan));
+        assert_eq!(parse_permission_mode_setting("ASK"), Some(PermissionMode::Ask));
+        assert_eq!(
+            parse_permission_mode_setting("accept_edits"),
+            Some(PermissionMode::AcceptEdits)
+        );
+        assert_eq!(
+            parse_permission_mode_setting("bypass"),
+            Some(PermissionMode::Bypass)
+        );
+        assert_eq!(parse_permission_mode_setting("unknown"), None);
+
+        let configured = vec![
+            "anthropic:claude-sonnet-4-5".to_string(),
+            "gemini-api:gemini-2.5-flash".to_string(),
+        ];
+        let picked = choose_configured_fallback_provider(&configured, "anthropic", &[], |_| true);
+        assert_eq!(
+            picked,
+            Some(("gemini-api".to_string(), "gemini-2.5-flash".to_string()))
+        );
+    }
+
+    #[test]
+    fn shell_exports_and_chained_cd_are_safe_and_accurate() {
+        assert_eq!(
+            detect_cd_targets("cd a && cd b && echo ok"),
+            vec!["a".to_string(), "b".to_string()]
+        );
+        let (sets, unsets) = extract_safe_shell_exports(
+            "export FOO=bar && export LD_PRELOAD=/tmp/x.so && export API_KEY=sk-123456789012345678901234567890 && unset OLD_VAR",
+        );
+        assert_eq!(sets, vec![("FOO".to_string(), "bar".to_string())]);
+        assert_eq!(unsets, vec!["OLD_VAR".to_string()]);
+        assert!(is_blocked_shell_env_key("LD_PRELOAD"));
+        assert!(is_blocked_shell_env_key("PATH"));
+        assert!(!is_blocked_shell_env_key("FOO"));
+    }
+
+    #[test]
+    fn cap_or_overflow_tool_output_scrubs_and_keeps_small_text() {
+        let small = "hello world";
+        assert_eq!(cap_or_overflow_tool_output(small, MAX_TOOL_OUTPUT_BYTES), small);
+        let big = format!(
+            "prefix\n{}\nend",
+            "x".repeat(MAX_TOOL_OUTPUT_BYTES + 1024)
+        );
+        let capped = cap_or_overflow_tool_output(&big, MAX_TOOL_OUTPUT_BYTES);
+        assert!(capped.len() < big.len());
     }
 }
