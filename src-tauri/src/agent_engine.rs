@@ -1378,6 +1378,24 @@ fn kova_tool_outputs_dir() -> Option<PathBuf> {
     Some(dirs::home_dir()?.join(".kova").join("tmp").join("tool-outputs"))
 }
 
+fn cap_or_overflow_tool_output(raw: &str, inline_cap: usize) -> String {
+    let scrubbed = crate::secrets::scrub_file_vault_secrets(raw);
+    if scrubbed.len() <= inline_cap {
+        return scrubbed;
+    }
+    let mut capped = cap_head_tail_utf8(&scrubbed, inline_cap);
+    if let Some(dir) = kova_tool_outputs_dir() {
+        if let Some(saved_path) = persist_overflow_tool_output_in(&dir, &scrubbed) {
+            capped.push_str(&format!(
+                "\n\n[Full output ({} bytes) saved to {} — use read_file with startLine/endLine to inspect any section]",
+                scrubbed.len(),
+                saved_path.display()
+            ));
+        }
+    }
+    capped
+}
+
 fn persist_overflow_tool_output_in(dir: &Path, full: &str) -> Option<PathBuf> {
     fs::create_dir_all(dir).ok()?;
     let seq = ENGINE_RUN_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -6045,19 +6063,11 @@ pub(crate) fn execute_tool_with_runtime(
                     return Ok("[exit=0] (no output)".into());
                 }
             }
-            let combined = crate::secrets::scrub_file_vault_secrets(&combined);
-            let mut capped = cap_head_tail_utf8(&combined, MAX_INLINE_CMD_OUTPUT_BYTES);
-            if combined.len() > MAX_INLINE_CMD_OUTPUT_BYTES {
-                if let Some(dir) = kova_tool_outputs_dir() {
-                    if let Some(saved_path) = persist_overflow_tool_output_in(&dir, &combined) {
-                        capped.push_str(&format!(
-                            "\n\n[Full output ({} bytes) saved to {} — use read_file with startLine/endLine to inspect any section]",
-                            combined.len(),
-                            saved_path.display()
-                        ));
-                    }
-                }
-            }
+            let inline_cap = crate::config::get_settings_for_repo(Some(repo_root))
+                .ok()
+                .map(|s| s.inline_output_cap_bytes.clamp(4_096, 1_048_576))
+                .unwrap_or(MAX_INLINE_CMD_OUTPUT_BYTES);
+            let capped = cap_or_overflow_tool_output(&combined, inline_cap);
             let labeled = match out.status_code {
                 Some(code) => {
                     let prefix = format!("exit={code}\n");
@@ -11409,11 +11419,16 @@ pub(crate) fn start_engine_run_inner(
             cache_creation_tokens: 0,
         };
         if wants_plan && !cancel_t.load(Ordering::Relaxed) {
+            let plan_model = crate::config::get_settings_for_repo(Some(&trusted_repo))
+                .ok()
+                .and_then(|s| s.auxiliary_model)
+                .filter(|m| !m.trim().is_empty())
+                .unwrap_or_else(|| model.clone());
             let plan_messages =
                 vec![json!({ "role": "user", "content": format!("Task to plan:\n{prompt}") })];
             let plan_snap = Arc::clone(&snap_t);
             let result = dispatch_turn_http(
-                protocol, &base_url, &model,
+                protocol, &base_url, &plan_model,
                 "Write a brief public plan for the user's task in one or two sentences. Describe intended actions and verification. Return only the plan.",
                 &plan_messages, &[], ToolTier::None, secret.as_deref(),
                 &expected_key_label, &provider, effort.as_deref(), &sid_t, &cancel_t, &child_t,
@@ -11779,8 +11794,8 @@ pub(crate) fn start_engine_run_inner(
                                 .saturating_add(out_tok)
                                 .saturating_add(plan_usage.total_tokens),
                             context_tokens: g.usage.context_tokens,
-                            cache_read_tokens: 0,
-                            cache_creation_tokens: 0,
+                            cache_read_tokens: g.usage.cache_read_tokens,
+                            cache_creation_tokens: g.usage.cache_creation_tokens,
                         };
                         if latest_seq > 0 {
                             g.last_event_seq = Some(latest_seq);
