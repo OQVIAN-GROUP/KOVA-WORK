@@ -521,6 +521,8 @@ pub struct ToolOutcome {
     pub duration_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub todos: Option<Vec<TodoItem>>,
+    #[serde(skip)]
+    pub images: Option<Vec<ImageAttachment>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -1781,7 +1783,6 @@ pub struct ImageAttachment {
     pub data_base64: String,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn build_multimodal_user_content(
     protocol: ApiProtocol,
     text: &str,
@@ -2212,6 +2213,11 @@ pub(crate) fn prune_stale_tool_outputs(
                 }
                 if let Some(parts) = msg.get_mut("parts").and_then(Value::as_array_mut) {
                     for part in parts {
+                        if part.get("inlineData").is_some() {
+                            *part = json!({ "text": "[pruned earlier image]" });
+                            pruned += 1;
+                            continue;
+                        }
                         if let Some(out) = part
                             .get_mut("functionResponse")
                             .and_then(|fr| fr.get_mut("response"))
@@ -2232,11 +2238,23 @@ pub(crate) fn prune_stale_tool_outputs(
                 }
                 if let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) {
                     for b in blocks {
+                        if b.get("type").and_then(Value::as_str) == Some("image") {
+                            *b = json!({ "type": "text", "text": "[pruned earlier image]" });
+                            pruned += 1;
+                            continue;
+                        }
                         if b.get("type").and_then(Value::as_str) == Some("tool_result") {
                             if let Some(c) = b.get_mut("content") {
                                 if let Some(trimmed) = c.as_str().and_then(trim_str) {
                                     *c = Value::String(trimmed);
                                     pruned += 1;
+                                } else if let Some(inner) = c.as_array_mut() {
+                                    for ib in inner {
+                                        if ib.get("type").and_then(Value::as_str) == Some("image") {
+                                            *ib = json!({ "type": "text", "text": "[pruned earlier image]" });
+                                            pruned += 1;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -2244,6 +2262,17 @@ pub(crate) fn prune_stale_tool_outputs(
                 }
             }
             _ => {
+                if msg.get("role").and_then(Value::as_str) == Some("user") {
+                    if let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) {
+                        for b in blocks {
+                            if b.get("type").and_then(Value::as_str) == Some("image_url") {
+                                *b = json!({ "type": "text", "text": "[pruned earlier image]" });
+                                pruned += 1;
+                            }
+                        }
+                    }
+                    continue;
+                }
                 if msg.get("role").and_then(Value::as_str) != Some("tool") {
                     continue;
                 }
@@ -4605,6 +4634,7 @@ pub(crate) fn execute_tool_with_runtime(
     on_tool_chunk: Option<&ToolChunkCallback>,
 ) -> ToolOutcome {
     let tool_started = Instant::now();
+    let mut tool_images: Vec<ImageAttachment> = Vec::new();
     let result = match call.name.as_str() {
         "read_file" => (|| -> Result<String, String> {
             let rel = call.args.get("path").and_then(Value::as_str).unwrap_or("");
@@ -4654,6 +4684,31 @@ pub(crate) fn execute_tool_with_runtime(
                 .take(MAX_WRITE_BYTES as u64)
                 .read_to_end(&mut raw)
                 .map_err(|e| format!("read failed: {e}"))?;
+            if let Some(mime) = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .and_then(|ext| match ext.to_ascii_lowercase().as_str() {
+                    "png" => Some("image/png"),
+                    "jpg" | "jpeg" => Some("image/jpeg"),
+                    "webp" => Some("image/webp"),
+                    "gif" => Some("image/gif"),
+                    _ => None,
+                })
+            {
+                if raw.len() > 5 * 1024 * 1024 {
+                    return Err(format!("Image exceeds 5 MB limit ({} bytes): {rel}", raw.len()));
+                }
+                use base64::Engine;
+                let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
+                tool_images.push(ImageAttachment {
+                    media_type: mime.to_string(),
+                    data_base64: b64,
+                });
+                return Ok(format!(
+                    "[Loaded image {rel} ({mime}, {} bytes) for visual inspection]",
+                    raw.len()
+                ));
+            }
             if is_likely_binary_bytes(&raw) {
                 let is_pdf = path
                     .extension()
@@ -6256,11 +6311,15 @@ pub(crate) fn execute_tool_with_runtime(
             }
             let bytes = fs::read(&path).map_err(|e| format!("read failed: {e}"))?;
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            tool_images.push(ImageAttachment {
+                media_type: mime.to_string(),
+                data_base64: b64,
+            });
             Ok(json!({
                 "path": rel,
                 "mimeType": mime,
                 "bytes": bytes.len(),
-                "dataUrl": format!("data:{mime};base64,{b64}")
+                "attached": true
             })
             .to_string())
         })(),
@@ -6548,6 +6607,11 @@ pub(crate) fn execute_tool_with_runtime(
             change: None,
             duration_ms: Some(tool_started.elapsed().as_millis() as u64),
             todos: tool_call_todos(call),
+            images: if tool_images.is_empty() {
+                None
+            } else {
+                Some(tool_images)
+            },
             ok: true,
             output: if untrusted {
                 wrap_untrusted_external_data(&call.name, &output)
@@ -6563,6 +6627,7 @@ pub(crate) fn execute_tool_with_runtime(
             change: None,
             duration_ms: Some(tool_started.elapsed().as_millis() as u64),
             todos: tool_call_todos(call),
+            images: None,
             ok: false,
             output: if untrusted {
                 wrap_untrusted_external_data(&call.name, &err)
@@ -9137,6 +9202,7 @@ fn execute_gated_tool(
                     change: None,
                     duration_ms: None,
                     todos: None,
+                    images: None,
                 },
                 false,
             );
@@ -9154,6 +9220,7 @@ fn execute_gated_tool(
                 change: None,
                 duration_ms: None,
                 todos: None,
+                images: None,
             },
             false,
         );
@@ -9169,6 +9236,7 @@ fn execute_gated_tool(
             change: None,
             duration_ms: None,
             todos: None,
+            images: None,
             ok: false,
             output: format!("Blocked by permission rule: {reason}"),
         };
@@ -9190,6 +9258,7 @@ fn execute_gated_tool(
                 change: None,
                 duration_ms: None,
                 todos: None,
+                images: None,
                 ok: false,
                 output: format!("Blocked by Intent Contract: {reason}"),
             };
@@ -9265,6 +9334,7 @@ fn execute_gated_tool(
                 change: None,
                 duration_ms: None,
                 todos: None,
+                images: None,
                 ok: false,
                 output: "Tool call denied by user.".into(),
             },
@@ -10329,6 +10399,7 @@ where
                     change: None,
                     duration_ms: None,
                     todos: None,
+                    images: None,
                     ok: false,
                     output: format!(
                         "Invalid JSON arguments for tool '{}': {parse_err}. If the output was truncated mid-file, write a smaller scaffold first and append sections with edit_file or run_command.",
@@ -10406,6 +10477,7 @@ where
                 change: None,
                 duration_ms: None,
                 todos: None,
+                images: None,
                 ok: true,
                 output: String::new(),
             });
@@ -10475,6 +10547,7 @@ where
                         change: None,
                         duration_ms: Some(0),
                         todos: None,
+                        images: None,
                     },
                     false,
                 )
@@ -10511,6 +10584,7 @@ where
                         change: None,
                         duration_ms: None,
                         todos: None,
+                        images: None,
                     }
                 } else {
                     let ans = if let Some(cb) = opts.ask_user {
@@ -10533,6 +10607,7 @@ where
                         change: None,
                         duration_ms: None,
                         todos: None,
+                        images: None,
                     }
                 };
                 if let Some(st) = store {
@@ -10706,17 +10781,25 @@ where
                         .push(json!({ "functionCall": { "name": tc.name, "args": tc.args } }));
                 }
                 messages.push(json!({ "role": "model", "parts": model_parts }));
-                let resp_parts: Vec<Value> = turn_outcomes
-                    .into_iter()
-                    .map(|outcome| {
-                        json!({
-                            "functionResponse": {
-                                "name": outcome.name,
-                                "response": { "ok": outcome.ok, "output": outcome.output }
-                            }
-                        })
-                    })
-                    .collect();
+                let mut resp_parts: Vec<Value> = Vec::new();
+                for outcome in turn_outcomes {
+                    resp_parts.push(json!({
+                        "functionResponse": {
+                            "name": outcome.name,
+                            "response": { "ok": outcome.ok, "output": outcome.output }
+                        }
+                    }));
+                    if let Some(imgs) = outcome.images {
+                        for img in imgs {
+                            resp_parts.push(json!({
+                                "inlineData": {
+                                    "mimeType": img.media_type,
+                                    "data": img.data_base64
+                                }
+                            }));
+                        }
+                    }
+                }
                 messages.push(json!({ "role": "user", "parts": resp_parts }));
             }
             ApiProtocol::Anthropic => {
@@ -10731,10 +10814,26 @@ where
                 let results: Vec<Value> = turn_outcomes
                     .into_iter()
                     .map(|outcome| {
+                        let content = if let Some(imgs) = outcome.images.filter(|v| !v.is_empty()) {
+                            let mut parts = vec![json!({ "type": "text", "text": outcome.output })];
+                            for img in imgs {
+                                parts.push(json!({
+                                    "type": "image",
+                                    "source": {
+                                        "type": "base64",
+                                        "media_type": img.media_type,
+                                        "data": img.data_base64
+                                    }
+                                }));
+                            }
+                            Value::Array(parts)
+                        } else {
+                            Value::String(outcome.output)
+                        };
                         json!({
                             "type": "tool_result",
                             "tool_use_id": outcome.call_id,
-                            "content": outcome.output,
+                            "content": content,
                             "is_error": !outcome.ok
                         })
                     })
@@ -10758,12 +10857,24 @@ where
                     "content": if resp.text.is_empty() { Value::Null } else { Value::String(resp.text.clone()) },
                     "tool_calls": tc_json
                 }));
+                let mut turn_images: Vec<ImageAttachment> = Vec::new();
                 for outcome in turn_outcomes {
+                    if let Some(imgs) = outcome.images {
+                        turn_images.extend(imgs);
+                    }
                     messages.push(json!({
                         "role": "tool",
                         "tool_call_id": outcome.call_id,
                         "content": outcome.output
                     }));
+                }
+                if !turn_images.is_empty() {
+                    let mm = build_multimodal_user_content(
+                        ApiProtocol::OpenAiCompat,
+                        "[Attached image(s) from tool output above]",
+                        &turn_images,
+                    );
+                    messages.push(json!({ "role": "user", "content": mm }));
                 }
             }
         }
@@ -13374,7 +13485,7 @@ mod tests {
         };
         let mut outcome = ToolOutcome {
             call_id: "1".into(), name: "read_file".into(), ok: true, output: "a".into(),
-            summary: String::new(), running: false, change: None, duration_ms: None, todos: None,
+            summary: String::new(), running: false, change: None, duration_ms: None, todos: None, images: None,
         };
         let original = tool_turn_signature(&response, &[outcome.clone()]);
         response.tool_calls[0].id = "2".into();
@@ -13673,7 +13784,11 @@ mod tests {
             },
         );
         assert!(ok.ok, "{}", ok.output);
-        assert!(ok.output.contains("data:image/png;base64,"));
+        assert!(ok.output.contains("\"attached\":true"));
+        let imgs = ok.images.expect("expected ImageAttachment on read_image outcome");
+        assert_eq!(imgs.len(), 1);
+        assert_eq!(imgs[0].media_type, "image/png");
+        assert!(!imgs[0].data_base64.is_empty());
         let bad = execute_tool(
             &repo,
             "company",
@@ -16279,6 +16394,7 @@ mod tests {
             change: None,
             duration_ms: None,
             todos: None,
+            images: None,
         };
         note_search_loop_brake("web_search", &mut outcome, &mut fails);
         assert_eq!(fails, 1);
@@ -18249,6 +18365,7 @@ mod tests {
             change: None,
             duration_ms: Some(42),
             todos: None,
+            images: None,
         };
         let summary = summarize_interrupted_progress("Checking next", &[outcome]).unwrap();
         assert!(summary.contains("Interrupted mid-run"));
