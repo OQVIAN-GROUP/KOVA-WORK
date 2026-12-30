@@ -18,6 +18,7 @@ mod features;
 mod fs_ops;
 pub mod governor;
 pub mod harness;
+pub mod instruction_files;
 mod hive;
 pub mod job_queue;
 pub mod lsp_diag;
@@ -290,6 +291,7 @@ pub fn run() {
             agent_engine::engine_subagent_worktree_merge,
             agent_engine::engine_subagent_worktree_batch,
             agent_engine::engine_subagent_worktree_list,
+            instruction_files::subagent_personas_list,
             agent_engine::engine_code_symbols,
             agent_engine::engine_code_search_ranked,
             agent_engine::engine_model_profile,
