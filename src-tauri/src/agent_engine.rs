@@ -26,7 +26,7 @@ use crate::extensions::{
 use crate::governor::{
     add_reflection_internal, harness_budget_check, open_breaker_ids,
     release_breaker_probe, run_command_captured_with_timeout,
-    evaluate_intent_contract, wrap_command_in_sandbox, IntentContract, PolicyVerdict,
+    evaluate_intent_contract, IntentContract, PolicyVerdict,
 };
 use crate::harness::{read_trusted_repos, resolve_trusted_repo_with_list, HarnessLock};
 use crate::lsp_diag::run_lsp_diagnostics_with_trusted;
@@ -6163,15 +6163,23 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                     *a = t[1..t.len() - 1].to_string();
                 }
             }
-            let env_sandbox = std::env::var("KOVA_SANDBOX")
-                .map(|v| matches!(v.trim(), "1" | "true" | "yes"))
-                .unwrap_or(false);
+            // Kernel-level command sandboxing (Issue #439): the effective mode comes from
+            // the persisted intent policy (sandboxEnabled + sandboxMode) plus the
+            // KOVA_SANDBOX / KOVA_SANDBOX_MODE env overrides. Tests ignore the persisted
+            // policy and only honour the env overrides.
+            let policy = crate::governor::load_intent_policy_internal();
             #[cfg(test)]
-            let sandbox_enabled = env_sandbox;
-            #[cfg(not(test))]
-            let sandbox_enabled = env_sandbox || crate::governor::load_intent_policy_internal().sandbox_enabled;
+            let policy = {
+                let _ = &policy;
+                crate::governor::IntentPolicyConfig::default()
+            };
+            let sandbox_mode = crate::governor::resolve_sandbox_mode(
+                &policy,
+                std::env::var("KOVA_SANDBOX").ok().as_deref(),
+                std::env::var("KOVA_SANDBOX_MODE").ok().as_deref(),
+            );
 
-            let (bin, mut cmd) = if raw_command.is_none()
+            let (bin, mut cmd, sandbox_plan) = if raw_command.is_none()
                 && raw_bin.is_some_and(|b| !b.contains(char::is_whitespace))
                 && !args.is_empty()
             {
@@ -6179,28 +6187,34 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 discard_trailing_stderr_null_redirect(bin_str, &mut args);
                 let full_check = format!("{bin_str} {}", args.join(" "));
                 validate_shell_command(&full_check)?;
-                (
-                    bin_str.to_string(),
-                    wrap_command_in_sandbox(bin_str, &args, repo_root, sandbox_enabled),
-                )
+                let (c, plan) = crate::governor::wrap_command_in_sandbox_mode(
+                    bin_str,
+                    &args,
+                    repo_root,
+                    sandbox_mode,
+                    policy.allow_network,
+                );
+                (bin_str.to_string(), c, plan)
             } else {
                 let cmd_str = raw_command.or(raw_bin).unwrap_or("");
                 validate_shell_command(cmd_str)?;
                 #[cfg(unix)]
-                let c = wrap_command_in_sandbox(
+                let (c, plan) = crate::governor::wrap_command_in_sandbox_mode(
                     "sh",
                     &["-c".to_string(), cmd_str.to_string()],
                     repo_root,
-                    sandbox_enabled,
+                    sandbox_mode,
+                    policy.allow_network,
                 );
                 #[cfg(windows)]
-                let c = wrap_command_in_sandbox(
+                let (c, plan) = crate::governor::wrap_command_in_sandbox_mode(
                     "cmd",
                     &["/C".to_string(), cmd_str.to_string()],
                     repo_root,
-                    sandbox_enabled,
+                    sandbox_mode,
+                    policy.allow_network,
                 );
-                (cmd_str.to_string(), c)
+                (cmd_str.to_string(), c, plan)
             };
             let explicit_cwd = call
                 .args
@@ -6315,6 +6329,9 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 String::from_utf8_lossy(&out.stderr)
             );
             let mut combined = combined;
+            // Graceful fallback diagnostic: the command ran unsandboxed because the
+            // requested kernel backend is unavailable on this host.
+            crate::governor::append_sandbox_diagnostic(&mut combined, &sandbox_plan);
             if bin == "npm"
                 && out.status_code != Some(0)
                 && args.first().is_some_and(|arg| arg == "run")

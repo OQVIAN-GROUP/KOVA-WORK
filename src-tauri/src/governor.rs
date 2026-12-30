@@ -6,7 +6,7 @@ use crate::util::{
     write_json_atomic,
 };
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -1088,6 +1088,9 @@ impl Default for IntentContract {
 #[serde(rename_all = "camelCase")]
 pub struct IntentPolicyConfig {
     pub sandbox_enabled: bool,
+    /// Confined sandbox mode used when `sandbox_enabled` is true (Issue #439).
+    #[serde(default)]
+    pub sandbox_mode: SandboxMode,
     pub allow_network: bool,
     pub max_file_writes: Option<usize>,
     pub denied_paths: Vec<String>,
@@ -1101,6 +1104,7 @@ impl Default for IntentPolicyConfig {
         let c = IntentContract::default();
         Self {
             sandbox_enabled: false,
+            sandbox_mode: SandboxMode::WorkspaceWrite,
             allow_network: true,
             max_file_writes: None,
             denied_paths: c.denied_paths,
@@ -1500,12 +1504,238 @@ pub(crate) fn kill_process_tree(child: &mut Child) {
     let _ = child.wait();
 }
 
+// ---------------------------------------------------------------------------
+// Kernel-level command sandboxing (Issue #439)
+// ---------------------------------------------------------------------------
+
+/// Kernel-level sandbox mode for `run_command` child processes.
+///
+/// * `read-only` — the command may read anywhere but can only write to `/tmp`
+///   (and `/dev/null`); the workspace is mounted read-only.
+/// * `workspace-write` — writes are allowed inside the workspace cwd, `/tmp`
+///   and `/dev/null`; the rest of the filesystem is read-only.
+/// * `danger-full-access` — no sandbox wrapping (the sandbox is disabled).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SandboxMode {
+    ReadOnly,
+    #[default]
+    WorkspaceWrite,
+    DangerFullAccess,
+}
+
+impl SandboxMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SandboxMode::ReadOnly => "read-only",
+            SandboxMode::WorkspaceWrite => "workspace-write",
+            SandboxMode::DangerFullAccess => "danger-full-access",
+        }
+    }
+
+    /// Accepts the kebab-case names plus common camel/snake spellings.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let norm = raw.trim().to_ascii_lowercase().replace(['_', ' '], "-");
+        match norm.as_str() {
+            "read-only" | "readonly" | "ro" => Some(SandboxMode::ReadOnly),
+            "workspace-write" | "workspacewrite" | "write" | "workspace" => {
+                Some(SandboxMode::WorkspaceWrite)
+            }
+            "danger-full-access" | "dangerfullaccess" | "full-access" | "full" | "none" | "off" => {
+                Some(SandboxMode::DangerFullAccess)
+            }
+            _ => None,
+        }
+    }
+
+    /// True for the two confined modes.
+    pub fn restricts_writes(self) -> bool {
+        !matches!(self, SandboxMode::DangerFullAccess)
+    }
+
+    pub fn allows_workspace_writes(self) -> bool {
+        matches!(self, SandboxMode::WorkspaceWrite)
+    }
+}
+
+/// Resolves the effective sandbox mode from the persisted policy plus optional
+/// `KOVA_SANDBOX` (legacy on/off switch) and `KOVA_SANDBOX_MODE` env overrides.
+///
+/// `sandboxEnabled` stays the master switch for persisted policy: disabled
+/// policy means `danger-full-access`. `KOVA_SANDBOX=1/true/on` forces the
+/// policy's configured mode (default `workspace-write`); `KOVA_SANDBOX_MODE`
+/// wins over everything when it parses.
+pub(crate) fn resolve_sandbox_mode(
+    policy: &IntentPolicyConfig,
+    env_enabled: Option<&str>,
+    env_mode: Option<&str>,
+) -> SandboxMode {
+    let mut mode = if policy.sandbox_enabled {
+        policy.sandbox_mode
+    } else {
+        SandboxMode::DangerFullAccess
+    };
+    if let Some(raw) = env_enabled {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => {
+                mode = if policy.sandbox_enabled {
+                    policy.sandbox_mode
+                } else {
+                    SandboxMode::WorkspaceWrite
+                };
+            }
+            "0" | "false" | "no" | "off" => mode = SandboxMode::DangerFullAccess,
+            _ => {}
+        }
+    }
+    if let Some(parsed) = env_mode.and_then(SandboxMode::parse) {
+        mode = parsed;
+    }
+    mode
+}
+
+pub(crate) fn effective_sandbox_mode(policy: &IntentPolicyConfig) -> SandboxMode {
+    let env_enabled = std::env::var("KOVA_SANDBOX").ok();
+    let env_mode = std::env::var("KOVA_SANDBOX_MODE").ok();
+    resolve_sandbox_mode(policy, env_enabled.as_deref(), env_mode.as_deref())
+}
+
+/// What a platform can offer for kernel-level sandboxing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SandboxBackendInfo {
+    /// `bwrap` | `landlock` | `seatbelt` | `windows-job-object` | `none`
+    pub backend: &'static str,
+    pub available: bool,
+    /// Whether `allow_network = false` can be enforced by this backend.
+    pub network_restrictable: bool,
+    pub detail: String,
+    pub bwrap: bool,
+    pub landlock_abi: Option<u32>,
+    pub seatbelt: bool,
+}
+
+/// Pure backend selection so it can be unit-tested for every platform on any host.
+///
+/// Linux: `bwrap` when installed, else the in-process Landlock backend when the
+/// kernel exposes it (ABI >= 4 required when network must be restricted).
+/// macOS: `sandbox-exec` (Seatbelt). Windows: no filesystem/network backend —
+/// only the job-object policy metadata, reported as unavailable.
+pub(crate) fn choose_sandbox_backend(
+    platform: &str,
+    bwrap_available: bool,
+    landlock_abi: Option<u32>,
+    seatbelt_available: bool,
+    needs_network_restriction: bool,
+) -> SandboxBackendInfo {
+    let none = |detail: String| SandboxBackendInfo {
+        backend: "none",
+        available: false,
+        network_restrictable: false,
+        detail,
+        bwrap: bwrap_available,
+        landlock_abi,
+        seatbelt: seatbelt_available,
+    };
+    match platform {
+        "linux" => {
+            if bwrap_available {
+                SandboxBackendInfo {
+                    backend: "bwrap",
+                    available: true,
+                    network_restrictable: true,
+                    detail: "bubblewrap (bwrap) with bind mounts and --unshare-net".to_string(),
+                    bwrap: true,
+                    landlock_abi,
+                    seatbelt: false,
+                }
+            } else if let Some(abi) = landlock_abi {
+                if needs_network_restriction && abi < 4 {
+                    none(format!(
+                        "bwrap is not installed and Landlock ABI {abi} cannot restrict TCP networking (needs ABI >= 4, Linux >= 6.7); install bubblewrap or allow network"
+                    ))
+                } else {
+                    SandboxBackendInfo {
+                        backend: "landlock",
+                        available: true,
+                        network_restrictable: abi >= 4,
+                        detail: format!("Linux Landlock ABI {abi} (in-process, no helper binary)"),
+                        bwrap: false,
+                        landlock_abi: Some(abi),
+                        seatbelt: false,
+                    }
+                }
+            } else {
+                none(
+                    "no Linux sandbox backend: install bubblewrap (bwrap) or run a kernel with Landlock (>= 5.13)".to_string(),
+                )
+            }
+        }
+        "macos" => {
+            if seatbelt_available {
+                SandboxBackendInfo {
+                    backend: "seatbelt",
+                    available: true,
+                    network_restrictable: true,
+                    detail: "macOS Seatbelt (sandbox-exec -p)" .to_string(),
+                    bwrap: false,
+                    landlock_abi: None,
+                    seatbelt: true,
+                }
+            } else {
+                none("no macOS sandbox backend: sandbox-exec (Seatbelt) was not found on PATH".to_string())
+            }
+        }
+        "windows" => none(
+            "Windows has no bwrap/Landlock/Seatbelt backend; only the job-object policy metadata is reported, so the command runs without kernel-level filesystem or network confinement".to_string(),
+        ),
+        _ => none("no OS sandbox backend on this platform".to_string()),
+    }
+}
+
 #[cfg(target_os = "linux")]
+fn landlock_abi_version() -> Option<u32> {
+    landlock::abi_version()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn landlock_abi_version() -> Option<u32> {
+    None
+}
+
+pub(crate) fn detect_sandbox_backend(needs_network_restriction: bool) -> SandboxBackendInfo {
+    choose_sandbox_backend(
+        std::env::consts::OS,
+        cli_available("bwrap"),
+        landlock_abi_version(),
+        cli_available("sandbox-exec"),
+        needs_network_restriction,
+    )
+}
+
+/// Paths a Landlock sandbox allows writes under (`/tmp` in both confined modes,
+/// the workspace cwd additionally in `workspace-write`, `/dev/null` always).
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub(crate) fn build_bwrap_args_with_net(
+pub(crate) fn landlock_write_roots_for_mode(cwd: &Path, mode: SandboxMode) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if mode.allows_workspace_writes() {
+        roots.push(cwd.to_path_buf());
+    }
+    roots.push(PathBuf::from("/tmp"));
+    roots.push(PathBuf::from("/dev/null"));
+    roots
+}
+
+/// Builds the `bwrap` argument vector for a sandbox mode.
+///
+/// The root filesystem is bound read-only; `/tmp` is a writable tmpfs;
+/// `workspace-write` additionally binds the workspace cwd read-write; `read-only`
+/// leaves the workspace read-only. `--unshare-net` is added when networking is
+/// disabled.
+pub(crate) fn build_bwrap_args_for_mode(
     bin: &str,
     args: &[String],
     cwd: &Path,
+    mode: SandboxMode,
     allow_network: bool,
 ) -> Vec<String> {
     let c = cwd.to_string_lossy().to_string();
@@ -1516,13 +1746,16 @@ pub(crate) fn build_bwrap_args_with_net(
     v.extend(
         [
             "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev",
-            "--proc", "/proc", "--tmpfs", "/tmp", "--bind",
+            "--proc", "/proc", "--tmpfs", "/tmp",
         ]
         .iter()
         .map(|s| s.to_string()),
     );
-    v.push(c.clone());
-    v.push(c.clone());
+    if mode.allows_workspace_writes() {
+        v.push("--bind".into());
+        v.push(c.clone());
+        v.push(c.clone());
+    }
     v.push("--chdir".into());
     v.push(c);
     v.push("--".into());
@@ -1531,24 +1764,411 @@ pub(crate) fn build_bwrap_args_with_net(
     v
 }
 
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn build_bwrap_args(bin: &str, args: &[String], cwd: &Path) -> Vec<String> {
-    build_bwrap_args_with_net(bin, args, cwd, true)
+/// Legacy workspace-write builder kept for existing callers/tests.
+#[allow(dead_code)]
+pub(crate) fn build_bwrap_args_with_net(
+    bin: &str,
+    args: &[String],
+    cwd: &Path,
+    allow_network: bool,
+) -> Vec<String> {
+    build_bwrap_args_for_mode(bin, args, cwd, SandboxMode::WorkspaceWrite, allow_network)
 }
 
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn build_seatbelt_profile(cwd: &Path, allow_network: bool) -> String {
+#[cfg(target_os = "linux")]
+pub(crate) fn build_bwrap_args(bin: &str, args: &[String], cwd: &Path) -> Vec<String> {
+    build_bwrap_args_for_mode(bin, args, cwd, SandboxMode::WorkspaceWrite, true)
+}
+
+/// Builds the macOS Seatbelt profile for a sandbox mode.
+///
+/// Default allows everything; writes are denied except under `/tmp`,
+/// `/private/tmp`, `/dev/null` and (in `workspace-write` only) the workspace
+/// cwd. `(deny network*)` is appended when networking is disabled.
+pub(crate) fn build_seatbelt_profile_for_mode(
+    cwd: &Path,
+    mode: SandboxMode,
+    allow_network: bool,
+) -> String {
     let escaped = cwd
         .to_string_lossy()
         .replace('\\', "\\\\")
         .replace('"', "\\\"");
+    let allow_writes = if mode.allows_workspace_writes() {
+        format!(
+            "(allow file-write* (subpath \"{escaped}\") (subpath \"/tmp\") (subpath \"/private/tmp\") (literal \"/dev/null\"))\n"
+        )
+    } else {
+        "(allow file-write* (subpath \"/tmp\") (subpath \"/private/tmp\") (literal \"/dev/null\"))\n".to_string()
+    };
     let mut profile = format!(
-        "(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write* (subpath \"{escaped}\") (subpath \"/tmp\") (subpath \"/private/tmp\") (literal \"/dev/null\"))\n"
+        "(version 1)\n(allow default)\n(deny file-write*)\n{allow_writes}"
     );
     if !allow_network {
         profile.push_str("(deny network*)\n");
     }
     profile
+}
+
+/// Legacy workspace-write Seatbelt profile kept for existing callers/tests.
+#[allow(dead_code)]
+pub(crate) fn build_seatbelt_profile(cwd: &Path, allow_network: bool) -> String {
+    build_seatbelt_profile_for_mode(cwd, SandboxMode::WorkspaceWrite, allow_network)
+}
+
+/// A resolved sandbox plan: what to execute and whether confinement is enforced.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SandboxPlan {
+    pub mode: SandboxMode,
+    pub allow_network: bool,
+    /// True when the mode asks for confinement (anything but `danger-full-access`).
+    pub requested: bool,
+    /// `bwrap` | `landlock` | `seatbelt` | `none`
+    pub backend: String,
+    /// True when a kernel-level backend will actually confine the child.
+    pub enforced: bool,
+    pub program: String,
+    pub args: Vec<String>,
+    /// Seatbelt profile (also included in `args` after `-p`).
+    pub profile: Option<String>,
+    /// Clear diagnostic when confinement was requested but is unavailable.
+    pub fallback_reason: Option<String>,
+}
+
+/// Appends the graceful-fallback diagnostic to a command output when the
+/// requested sandbox mode could not be enforced (Issue #439).
+pub(crate) fn append_sandbox_diagnostic(output: &mut String, plan: &SandboxPlan) {
+    if let Some(reason) = plan.fallback_reason.as_deref() {
+        output.push_str(&format!("\n[sandbox] {reason}"));
+    }
+}
+
+/// Pure planner for the sandboxed `run_command` invocation (unit-testable on any
+/// host for any platform).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plan_sandbox_command(
+    platform: &str,
+    mode: SandboxMode,
+    allow_network: bool,
+    bin: &str,
+    args: &[String],
+    cwd: &Path,
+    bwrap_available: bool,
+    landlock_abi: Option<u32>,
+    seatbelt_available: bool,
+) -> SandboxPlan {
+    let plain = |requested: bool, fallback: Option<String>| SandboxPlan {
+        mode,
+        allow_network,
+        requested,
+        backend: "none".to_string(),
+        enforced: false,
+        program: bin.to_string(),
+        args: args.to_vec(),
+        profile: None,
+        fallback_reason: fallback,
+    };
+    if !mode.restricts_writes() {
+        // danger-full-access: nothing requested, nothing enforced.
+        return plain(false, None);
+    }
+    let info = choose_sandbox_backend(
+        platform,
+        bwrap_available,
+        landlock_abi,
+        seatbelt_available,
+        !allow_network,
+    );
+    if !info.available {
+        return plain(
+            true,
+            Some(format!(
+                "sandbox mode '{}' requested but not enforced: {}",
+                mode.as_str(),
+                info.detail
+            )),
+        );
+    }
+    match info.backend {
+        "bwrap" => SandboxPlan {
+            mode,
+            allow_network,
+            requested: true,
+            backend: "bwrap".to_string(),
+            enforced: true,
+            program: "bwrap".to_string(),
+            args: build_bwrap_args_for_mode(bin, args, cwd, mode, allow_network),
+            profile: None,
+            fallback_reason: None,
+        },
+        "seatbelt" => {
+            let profile = build_seatbelt_profile_for_mode(cwd, mode, allow_network);
+            let mut a = vec!["-p".to_string(), profile.clone(), bin.to_string()];
+            a.extend(args.iter().cloned());
+            SandboxPlan {
+                mode,
+                allow_network,
+                requested: true,
+                backend: "seatbelt".to_string(),
+                enforced: true,
+                program: "sandbox-exec".to_string(),
+                args: a,
+                profile: Some(profile),
+                fallback_reason: None,
+            }
+        }
+        "landlock" => SandboxPlan {
+            mode,
+            allow_network,
+            requested: true,
+            backend: "landlock".to_string(),
+            enforced: true,
+            program: bin.to_string(),
+            args: args.to_vec(),
+            profile: None,
+            fallback_reason: None,
+        },
+        _ => plain(
+            true,
+            Some(format!(
+                "sandbox mode '{}' requested but not enforced: {}",
+                mode.as_str(),
+                info.detail
+            )),
+        ),
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod landlock {
+    //! Minimal Landlock ABI v1-v5 wrapper (raw syscalls, no external crates).
+    //! Restricts filesystem writes to the allowed roots and, on ABI >= 4, TCP
+    //! bind/connect when networking is disabled.
+
+    use std::ffi::CString;
+    use std::io;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    const SYS_LANDLOCK_CREATE_RULESET: i64 = 444;
+    const SYS_LANDLOCK_ADD_RULE: i64 = 445;
+    const SYS_LANDLOCK_RESTRICT_SELF: i64 = 446;
+    const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
+    const LANDLOCK_RULE_PATH_BENEATH: i64 = 1;
+    const PR_SET_NO_NEW_PRIVS: i32 = 38;
+    const O_PATH: i32 = 0o10000000;
+    const O_CLOEXEC: i32 = 0o2000000;
+
+    const WRITE_FILE: u64 = 1 << 1;
+    const REMOVE_DIR: u64 = 1 << 4;
+    const REMOVE_FILE: u64 = 1 << 5;
+    const MAKE_CHAR: u64 = 1 << 6;
+    const MAKE_DIR: u64 = 1 << 7;
+    const MAKE_REG: u64 = 1 << 8;
+    const MAKE_SOCK: u64 = 1 << 9;
+    const MAKE_FIFO: u64 = 1 << 10;
+    const MAKE_BLOCK: u64 = 1 << 11;
+    const MAKE_SYM: u64 = 1 << 12;
+    const REFER: u64 = 1 << 13;
+    const TRUNCATE: u64 = 1 << 14;
+    const NET_BIND_TCP: u64 = 1 << 0;
+    const NET_CONNECT_TCP: u64 = 1 << 1;
+
+    #[repr(C)]
+    struct RulesetAttr {
+        handled_access_fs: u64,
+        handled_access_net: u64,
+    }
+
+    #[repr(C, packed)]
+    struct PathBeneathAttr {
+        allowed_access: u64,
+        parent_fd: i32,
+    }
+
+    extern "C" {
+        fn syscall(num: i64, ...) -> i64;
+        fn open(path: *const i8, flags: i32, ...) -> i32;
+        fn close(fd: i32) -> i32;
+        fn prctl(option: i32, arg2: u64, arg3: u64, arg4: u64, arg5: u64) -> i32;
+    }
+
+    pub(super) fn abi_version() -> Option<u32> {
+        let r = unsafe {
+            syscall(
+                SYS_LANDLOCK_CREATE_RULESET,
+                std::ptr::null::<RulesetAttr>(),
+                0usize,
+                LANDLOCK_CREATE_RULESET_VERSION,
+            )
+        };
+        if r > 0 {
+            Some(r as u32)
+        } else {
+            None
+        }
+    }
+
+    /// Filesystem rights handled by the ruleset for the given ABI.
+    fn write_rights(abi: u32) -> u64 {
+        let mut rights = WRITE_FILE
+            | REMOVE_DIR
+            | REMOVE_FILE
+            | MAKE_CHAR
+            | MAKE_DIR
+            | MAKE_REG
+            | MAKE_SOCK
+            | MAKE_FIFO
+            | MAKE_BLOCK
+            | MAKE_SYM;
+        if abi >= 2 {
+            rights |= REFER;
+        }
+        if abi >= 3 {
+            rights |= TRUNCATE;
+        }
+        rights
+    }
+
+    /// Pre-computed, allocation-free state captured by the `pre_exec` closure.
+    #[derive(Clone)]
+    pub(super) struct Prepared {
+        abi: u32,
+        allow_network: bool,
+        /// (path, allowed_access) — directory roots allow all handled rights,
+        /// file roots (e.g. `/dev/null`) only the file-compatible rights.
+        roots: Vec<(CString, u64)>,
+    }
+
+    pub(super) fn prepare(abi: u32, allow_network: bool, roots: &[&Path]) -> io::Result<Prepared> {
+        let dir_rights = write_rights(abi);
+        let file_rights = WRITE_FILE | if abi >= 3 { TRUNCATE } else { 0 };
+        let mut prepared_roots = Vec::with_capacity(roots.len());
+        for root in roots {
+            let c = CString::new(root.as_os_str().as_bytes())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "sandbox root contains NUL"))?;
+            let allowed = if *root == Path::new("/dev/null") {
+                file_rights
+            } else {
+                dir_rights
+            };
+            prepared_roots.push((c, allowed));
+        }
+        Ok(Prepared {
+            abi,
+            allow_network,
+            roots: prepared_roots,
+        })
+    }
+
+    /// Runs in the forked child before `exec`: only raw syscalls, no allocation.
+    pub(super) fn apply(prepared: &Prepared) -> io::Result<()> {
+        let rights = write_rights(prepared.abi);
+        let restrict_net = !prepared.allow_network && prepared.abi >= 4;
+        let attr = RulesetAttr {
+            handled_access_fs: rights,
+            handled_access_net: if restrict_net {
+                NET_BIND_TCP | NET_CONNECT_TCP
+            } else {
+                0
+            },
+        };
+        let size = if prepared.abi >= 4 {
+            std::mem::size_of::<RulesetAttr>()
+        } else {
+            8
+        };
+        let fd = unsafe {
+            syscall(
+                SYS_LANDLOCK_CREATE_RULESET,
+                &attr as *const RulesetAttr,
+                size,
+                0u32,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let fd = fd as i32;
+        for (root, allowed_access) in &prepared.roots {
+            let pfd = unsafe { open(root.as_ptr(), O_PATH | O_CLOEXEC) };
+            if pfd < 0 {
+                let err = io::Error::last_os_error();
+                // Missing optional roots (e.g. unusual /tmp layouts) are skipped;
+                // the workspace cwd is expected to exist and is checked by callers.
+                if err.raw_os_error() == Some(2) {
+                    continue;
+                }
+                unsafe { close(fd) };
+                return Err(err);
+            }
+            let rule = PathBeneathAttr {
+                allowed_access: *allowed_access,
+                parent_fd: pfd,
+            };
+            let r = unsafe {
+                syscall(
+                    SYS_LANDLOCK_ADD_RULE,
+                    fd as i64,
+                    LANDLOCK_RULE_PATH_BENEATH,
+                    &rule as *const PathBeneathAttr,
+                    0u32,
+                )
+            };
+            let add_err = if r < 0 {
+                Some(io::Error::last_os_error())
+            } else {
+                None
+            };
+            unsafe { close(pfd) };
+            if let Some(e) = add_err {
+                unsafe { close(fd) };
+                return Err(e);
+            }
+        }
+        if unsafe { prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) } != 0 {
+            let err = io::Error::last_os_error();
+            unsafe { close(fd) };
+            return Err(err);
+        }
+        let r = unsafe { syscall(SYS_LANDLOCK_RESTRICT_SELF, fd as i64, 0u32) };
+        let restrict_err = if r < 0 {
+            Some(io::Error::last_os_error())
+        } else {
+            None
+        };
+        unsafe { close(fd) };
+        match restrict_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Builds a `Command` confined by the in-process Landlock backend (Linux only).
+/// The Landlock ruleset is installed in the forked child via `pre_exec`;
+/// failures there surface as a spawn error (fail-closed).
+#[cfg(target_os = "linux")]
+pub(crate) fn landlock_wrap_command(
+    bin: &str,
+    args: &[String],
+    cwd: &Path,
+    mode: SandboxMode,
+    allow_network: bool,
+) -> Result<Command, String> {
+    use std::os::unix::process::CommandExt;
+    let abi = landlock::abi_version()
+        .ok_or_else(|| "Landlock is not available on this kernel".to_string())?;
+    let roots_buf = landlock_write_roots_for_mode(cwd, mode);
+    let roots: Vec<&Path> = roots_buf.iter().map(|p| p.as_path()).collect();
+    let prepared = landlock::prepare(abi, allow_network, &roots).map_err(|e| e.to_string())?;
+    let mut cmd = crate::util::no_window(Command::new(bin));
+    cmd.args(args).current_dir(cwd);
+    let child_state = prepared.clone();
+    unsafe {
+        cmd.pre_exec(move || landlock::apply(&child_state));
+    }
+    Ok(cmd)
 }
 
 pub(crate) fn windows_job_object_policy(allow_network: bool) -> Value {
@@ -1561,37 +2181,49 @@ pub(crate) fn windows_job_object_policy(allow_network: bool) -> Value {
 }
 
 pub fn sandbox_status_info() -> Value {
-    let backend = if cfg!(target_os = "linux") {
-        if cli_available("bwrap") { "bwrap" } else { "none" }
-    } else if cfg!(target_os = "macos") {
-        if cli_available("sandbox-exec") { "seatbelt" } else { "none" }
-    } else if cfg!(target_os = "windows") {
-        "windows-job-object"
-    } else {
-        "none"
-    };
+    let policy = load_intent_policy_internal();
+    let mode = effective_sandbox_mode(&policy);
+    let needs_network_restriction = !policy.allow_network && mode.restricts_writes();
+    let info = detect_sandbox_backend(needs_network_restriction);
     let env_override = std::env::var("KOVA_SANDBOX")
         .ok()
-        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
-        .unwrap_or(false);
-    let policy = load_intent_policy_internal();
-    let mut info = json!({
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+        || std::env::var("KOVA_SANDBOX_MODE").is_ok();
+    let requested = mode.restricts_writes();
+    let mut info_json = json!({
         "platform": std::env::consts::OS,
-        "backend": backend,
-        "available": backend != "none" && !cfg!(target_os = "windows"),
+        "backend": info.backend,
+        "available": info.available,
+        "networkRestrictable": info.network_restrictable,
         "policyEnabled": policy.sandbox_enabled,
+        "mode": mode.as_str(),
+        "configuredMode": policy.sandbox_mode.as_str(),
         "allowNetwork": policy.allow_network,
         "envOverride": env_override,
+        "landlockAbi": info.landlock_abi,
+        "backends": {
+            "bwrap": info.bwrap,
+            "landlockAbi": info.landlock_abi,
+            "seatbelt": info.seatbelt,
+        },
+        "diagnostic": info.detail,
+        "enforced": requested && info.available,
+        "fallbackReason": if requested && !info.available {
+            Some(format!("sandbox mode '{}' requested but not enforced: {}", mode.as_str(), info.detail))
+        } else {
+            None
+        },
     });
     if cfg!(target_os = "windows") {
-        if let Some(obj) = info.as_object_mut() {
+        if let Some(obj) = info_json.as_object_mut() {
             obj.insert(
                 "windowsPolicy".into(),
                 windows_job_object_policy(policy.allow_network),
             );
         }
     }
-    info
+    info_json
 }
 
 #[tauri::command]
@@ -1599,50 +2231,32 @@ pub fn harness_sandbox_status() -> Result<Value, String> {
     Ok(sandbox_status_info())
 }
 
-pub fn sandbox_preview_command(bin: &str, args: &[String], _cwd: &Path) -> Value {
+pub fn sandbox_preview_command(bin: &str, args: &[String], cwd: &Path) -> Value {
     let policy = load_intent_policy_internal();
-    #[cfg(target_os = "linux")]
-    {
-        json!({
-            "backend": "bwrap",
-            "program": "bwrap",
-            "args": build_bwrap_args_with_net(bin, args, _cwd, policy.allow_network),
-            "allowNetwork": policy.allow_network,
-            "policyEnabled": policy.sandbox_enabled,
-        })
-    }
-    #[cfg(target_os = "macos")]
-    {
-        json!({
-            "backend": "seatbelt",
-            "program": "sandbox-exec",
-            "profile": build_seatbelt_profile(_cwd, policy.allow_network),
-            "args": args,
-            "allowNetwork": policy.allow_network,
-            "policyEnabled": policy.sandbox_enabled,
-        })
-    }
-    #[cfg(target_os = "windows")]
-    {
-        json!({
-            "backend": "windows-job-object",
-            "program": bin,
-            "args": args,
-            "windowsPolicy": windows_job_object_policy(policy.allow_network),
-            "allowNetwork": policy.allow_network,
-            "policyEnabled": policy.sandbox_enabled,
-        })
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
-    {
-        json!({
-            "backend": "none",
-            "program": bin,
-            "args": args,
-            "allowNetwork": policy.allow_network,
-            "policyEnabled": policy.sandbox_enabled,
-        })
-    }
+    let mode = effective_sandbox_mode(&policy);
+    let plan = plan_sandbox_command(
+        std::env::consts::OS,
+        mode,
+        policy.allow_network,
+        bin,
+        args,
+        cwd,
+        cli_available("bwrap"),
+        landlock_abi_version(),
+        cli_available("sandbox-exec"),
+    );
+    json!({
+        "backend": plan.backend,
+        "program": plan.program,
+        "args": plan.args,
+        "profile": plan.profile,
+        "mode": plan.mode.as_str(),
+        "requested": plan.requested,
+        "enforced": plan.enforced,
+        "allowNetwork": plan.allow_network,
+        "policyEnabled": policy.sandbox_enabled,
+        "fallbackReason": plan.fallback_reason,
+    })
 }
 
 #[tauri::command]
@@ -1662,32 +2276,78 @@ pub fn harness_sandbox_preview(
     ))
 }
 
-pub(crate) fn wrap_command_in_sandbox(bin: &str, args: &[String], cwd: &Path, enabled: bool) -> Command {
-    let allow_network = load_intent_policy_internal().allow_network;
+/// Wraps a command using the resolved policy/env sandbox mode and returns the
+/// command plus the plan (backend, mode, fallback diagnostic).
+pub(crate) fn wrap_command_in_sandbox_mode(
+    bin: &str,
+    args: &[String],
+    cwd: &Path,
+    mode: SandboxMode,
+    allow_network: bool,
+) -> (Command, SandboxPlan) {
+    let bwrap = cli_available("bwrap");
+    let abi = landlock_abi_version();
+    let seatbelt = cli_available("sandbox-exec");
+    let plan = plan_sandbox_command(
+        std::env::consts::OS,
+        mode,
+        allow_network,
+        bin,
+        args,
+        cwd,
+        bwrap,
+        abi,
+        seatbelt,
+    );
     #[cfg(target_os = "linux")]
-    {
-        if enabled && cli_available("bwrap") {
-            let mut c = crate::util::no_window(Command::new("bwrap"));
-            c.args(build_bwrap_args_with_net(bin, args, cwd, allow_network));
-            return c;
+    if plan.enforced && plan.backend == "landlock" {
+        match landlock_wrap_command(bin, args, cwd, mode, allow_network) {
+            Ok(cmd) => return (cmd, plan),
+            Err(e) => {
+                // Landlock was detected but could not be prepared: fall back with a
+                // clear diagnostic instead of silently running unsandboxed.
+                let mut fallback = plan;
+                fallback.enforced = false;
+                fallback.backend = "none".to_string();
+                fallback.program = bin.to_string();
+                fallback.args = args.to_vec();
+                fallback.fallback_reason = Some(format!(
+                    "sandbox mode '{}' requested but not enforced: Landlock setup failed: {e}",
+                    mode.as_str()
+                ));
+                let mut c = crate::util::no_window(Command::new(bin));
+                c.args(args).current_dir(cwd);
+                return (c, fallback);
+            }
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        if enabled && cli_available("sandbox-exec") {
-            let mut c = crate::util::no_window(Command::new("sandbox-exec"));
-            c.arg("-p")
-                .arg(build_seatbelt_profile(cwd, allow_network))
-                .arg(bin)
-                .args(args)
-                .current_dir(cwd);
-            return c;
-        }
+    if plan.enforced {
+        let mut c = crate::util::no_window(Command::new(&plan.program));
+        c.args(&plan.args).current_dir(cwd);
+        (c, plan)
+    } else {
+        let mut c = crate::util::no_window(Command::new(bin));
+        c.args(args).current_dir(cwd);
+        (c, plan)
     }
-    let _ = (enabled, allow_network);
-    let mut c = crate::util::no_window(Command::new(bin));
-    c.args(args).current_dir(cwd);
-    c
+}
+
+/// Legacy wrapper: `enabled` acts like `KOVA_SANDBOX=1` on top of the persisted
+/// policy; networking follows the policy's `allowNetwork`.
+#[allow(dead_code)]
+pub(crate) fn wrap_command_in_sandbox(
+    bin: &str,
+    args: &[String],
+    cwd: &Path,
+    enabled: bool,
+) -> Command {
+    let policy = load_intent_policy_internal();
+    let mode = resolve_sandbox_mode(
+        &policy,
+        if enabled { Some("1") } else { None },
+        None,
+    );
+    wrap_command_in_sandbox_mode(bin, args, cwd, mode, policy.allow_network).0
 }
 
 fn cli_available(bin: &str) -> bool {
@@ -2410,6 +3070,276 @@ mod spam_tests {
         assert!(preview.get("backend").is_some());
         assert!(preview.get("program").is_some());
         assert!(preview.get("allowNetwork").is_some());
+    }
+
+    #[test]
+    fn sandbox_mode_parse_resolve_and_policy_defaults() {
+        assert_eq!(SandboxMode::default(), SandboxMode::WorkspaceWrite);
+        assert_eq!(SandboxMode::parse("read-only"), Some(SandboxMode::ReadOnly));
+        assert_eq!(SandboxMode::parse("READ_ONLY"), Some(SandboxMode::ReadOnly));
+        assert_eq!(SandboxMode::parse("workspace-write"), Some(SandboxMode::WorkspaceWrite));
+        assert_eq!(SandboxMode::parse("workspaceWrite"), Some(SandboxMode::WorkspaceWrite));
+        assert_eq!(SandboxMode::parse("danger-full-access"), Some(SandboxMode::DangerFullAccess));
+        assert_eq!(SandboxMode::parse("full-access"), Some(SandboxMode::DangerFullAccess));
+        assert_eq!(SandboxMode::parse("nonsense"), None);
+        assert_eq!(SandboxMode::ReadOnly.as_str(), "read-only");
+        assert_eq!(SandboxMode::WorkspaceWrite.as_str(), "workspace-write");
+        assert_eq!(SandboxMode::DangerFullAccess.as_str(), "danger-full-access");
+        assert!(SandboxMode::ReadOnly.restricts_writes() && !SandboxMode::ReadOnly.allows_workspace_writes());
+        assert!(SandboxMode::WorkspaceWrite.restricts_writes() && SandboxMode::WorkspaceWrite.allows_workspace_writes());
+        assert!(!SandboxMode::DangerFullAccess.restricts_writes());
+
+        // serde kebab-case + backward-compatible policy JSON without sandboxMode.
+        assert_eq!(serde_json::to_value(SandboxMode::ReadOnly).unwrap(), json!("read-only"));
+        assert_eq!(serde_json::to_value(SandboxMode::DangerFullAccess).unwrap(), json!("danger-full-access"));
+        let old_json = json!({
+            "sandboxEnabled": true, "allowNetwork": false, "maxFileWrites": null,
+            "deniedPaths": [], "deniedCommandPatterns": []
+        });
+        let old_cfg: IntentPolicyConfig = serde_json::from_value(old_json).unwrap();
+        assert!(old_cfg.sandbox_enabled);
+        assert_eq!(old_cfg.sandbox_mode, SandboxMode::WorkspaceWrite, "old configs keep workspace-write");
+        let new_cfg: IntentPolicyConfig = serde_json::from_value(json!({
+            "sandboxEnabled": true, "sandboxMode": "read-only", "allowNetwork": false,
+            "maxFileWrites": null, "deniedPaths": [], "deniedCommandPatterns": []
+        }))
+        .unwrap();
+        assert_eq!(new_cfg.sandbox_mode, SandboxMode::ReadOnly);
+
+        // Effective mode resolution: persisted policy + env overrides.
+        let d = IntentPolicyConfig::default();
+        assert!(!d.sandbox_enabled);
+        assert_eq!(resolve_sandbox_mode(&d, None, None), SandboxMode::DangerFullAccess);
+        assert_eq!(resolve_sandbox_mode(&d, Some("1"), None), SandboxMode::WorkspaceWrite);
+        assert_eq!(resolve_sandbox_mode(&d, Some("true"), Some("read-only")), SandboxMode::ReadOnly);
+        let enabled_ro = IntentPolicyConfig { sandbox_enabled: true, sandbox_mode: SandboxMode::ReadOnly, ..IntentPolicyConfig::default() };
+        assert_eq!(resolve_sandbox_mode(&enabled_ro, None, None), SandboxMode::ReadOnly);
+        assert_eq!(resolve_sandbox_mode(&enabled_ro, Some("0"), None), SandboxMode::DangerFullAccess, "KOVA_SANDBOX=0 disables");
+        assert_eq!(resolve_sandbox_mode(&enabled_ro, None, Some("workspace-write")), SandboxMode::WorkspaceWrite, "KOVA_SANDBOX_MODE overrides");
+        assert_eq!(resolve_sandbox_mode(&enabled_ro, Some("off"), Some("bogus")), SandboxMode::DangerFullAccess, "invalid env mode ignored");
+        let enabled_full = IntentPolicyConfig { sandbox_enabled: true, sandbox_mode: SandboxMode::DangerFullAccess, ..IntentPolicyConfig::default() };
+        assert_eq!(resolve_sandbox_mode(&enabled_full, None, None), SandboxMode::DangerFullAccess);
+    }
+
+    #[test]
+    fn plan_sandbox_command_bwrap_modes_and_network_toggle() {
+        let args = vec!["-la".to_string()];
+        let cwd = Path::new("/work/repo");
+
+        // workspace-write + no network: writable bind of cwd, tmpfs /tmp, --unshare-net.
+        let plan = plan_sandbox_command("linux", SandboxMode::WorkspaceWrite, false, "ls", &args, cwd, true, None, false);
+        assert_eq!(plan.backend, "bwrap");
+        assert!(plan.enforced && plan.requested);
+        assert_eq!(plan.program, "bwrap");
+        assert!(plan.fallback_reason.is_none());
+        let joined = plan.args.join(" ");
+        assert!(joined.contains("--unshare-pid --unshare-net --die-with-parent"), "{joined}");
+        assert!(joined.contains("--ro-bind / /"), "{joined}");
+        assert!(joined.contains("--tmpfs /tmp"), "{joined}");
+        assert!(joined.contains("--bind /work/repo /work/repo"), "{joined}");
+        assert!(joined.contains("--chdir /work/repo -- ls -la"), "{joined}");
+
+        // workspace-write + network allowed: no --unshare-net.
+        let plan = plan_sandbox_command("linux", SandboxMode::WorkspaceWrite, true, "ls", &args, cwd, true, None, false);
+        assert!(!plan.args.contains(&"--unshare-net".to_string()));
+        assert!(plan.args.contains(&"--bind".to_string()));
+
+        // read-only: workspace is NOT bound read-write; /tmp stays a writable tmpfs.
+        let plan = plan_sandbox_command("linux", SandboxMode::ReadOnly, true, "ls", &args, cwd, true, None, false);
+        assert_eq!(plan.backend, "bwrap");
+        assert!(plan.enforced);
+        let joined = plan.args.join(" ");
+        assert!(joined.contains("--ro-bind / /"), "{joined}");
+        assert!(joined.contains("--tmpfs /tmp"), "{joined}");
+        assert!(!plan.args.contains(&"--bind".to_string()), "read-only must not bind cwd writable: {joined}");
+        assert!(joined.contains("--chdir /work/repo -- ls -la"), "{joined}");
+
+        // danger-full-access: never wrapped, no fallback diagnostic.
+        let plan = plan_sandbox_command("linux", SandboxMode::DangerFullAccess, false, "ls", &args, cwd, true, None, false);
+        assert!(!plan.requested && !plan.enforced);
+        assert_eq!(plan.backend, "none");
+        assert_eq!(plan.program, "ls");
+        assert_eq!(plan.args, args);
+        assert!(plan.fallback_reason.is_none());
+    }
+
+    #[test]
+    fn plan_sandbox_command_seatbelt_profiles_by_mode() {
+        let args = vec!["test".to_string()];
+        let cwd = Path::new("/work/repo");
+
+        // workspace-write + no network.
+        let plan = plan_sandbox_command("macos", SandboxMode::WorkspaceWrite, false, "cargo", &args, cwd, false, None, true);
+        assert_eq!(plan.backend, "seatbelt");
+        assert!(plan.enforced);
+        assert_eq!(plan.program, "sandbox-exec");
+        let profile = plan.profile.expect("seatbelt profile");
+        assert!(profile.contains("(deny file-write*)"));
+        assert!(profile.contains("(allow file-write* (subpath \"/work/repo\") (subpath \"/tmp\") (subpath \"/private/tmp\") (literal \"/dev/null\"))"), "{profile}");
+        assert!(profile.contains("(deny network*)"));
+        assert_eq!(plan.args[0], "-p");
+        assert_eq!(plan.args[1], profile);
+        assert_eq!(plan.args[2], "cargo");
+        assert_eq!(plan.args[3], "test");
+
+        // workspace-write + network allowed: no network deny.
+        let plan = plan_sandbox_command("macos", SandboxMode::WorkspaceWrite, true, "cargo", &args, cwd, false, None, true);
+        let profile = plan.profile.unwrap();
+        assert!(!profile.contains("(deny network*)"));
+        assert!(profile.contains("(subpath \"/work/repo\")"));
+
+        // read-only: workspace not writable, /tmp + /dev/null still allowed.
+        let plan = plan_sandbox_command("macos", SandboxMode::ReadOnly, false, "cargo", &args, cwd, false, None, true);
+        let profile = plan.profile.unwrap();
+        assert!(profile.contains("(deny file-write*)"));
+        assert!(!profile.contains("/work/repo"), "read-only profile must not allow workspace writes: {profile}");
+        assert!(profile.contains("(allow file-write* (subpath \"/tmp\") (subpath \"/private/tmp\") (literal \"/dev/null\"))"), "{profile}");
+        assert!(profile.contains("(deny network*)"));
+
+        // sandbox-exec missing: graceful fallback with a clear diagnostic.
+        let plan = plan_sandbox_command("macos", SandboxMode::WorkspaceWrite, true, "cargo", &args, cwd, false, None, false);
+        assert!(!plan.enforced);
+        assert_eq!(plan.backend, "none");
+        assert_eq!(plan.program, "cargo");
+        let reason = plan.fallback_reason.expect("fallback diagnostic");
+        assert!(reason.contains("workspace-write") && reason.contains("not enforced") && reason.contains("sandbox-exec"), "{reason}");
+    }
+
+    #[test]
+    fn plan_sandbox_command_landlock_backend_and_fallbacks() {
+        let args = vec!["sh".to_string(), "-c".to_string(), "echo hi".to_string()];
+        let cwd = Path::new("/work/repo");
+
+        // bwrap is preferred when both are available; Landlock is the fallback.
+        let plan = plan_sandbox_command("linux", SandboxMode::WorkspaceWrite, false, "sh", &args, cwd, false, Some(4), false);
+        assert_eq!(plan.backend, "landlock");
+        assert!(plan.enforced);
+        assert_eq!(plan.program, "sh");
+        assert_eq!(plan.args, args, "Landlock confines the real binary in-process");
+        assert!(plan.fallback_reason.is_none());
+        let preferred = plan_sandbox_command("linux", SandboxMode::WorkspaceWrite, false, "sh", &args, cwd, true, Some(4), false);
+        assert_eq!(preferred.backend, "bwrap");
+
+        // ABI < 4 cannot restrict TCP: fine when network is allowed, fallback when it isn't.
+        let ok = plan_sandbox_command("linux", SandboxMode::WorkspaceWrite, true, "sh", &args, cwd, false, Some(3), false);
+        assert_eq!(ok.backend, "landlock");
+        assert!(ok.enforced);
+        let net_denied = plan_sandbox_command("linux", SandboxMode::WorkspaceWrite, false, "sh", &args, cwd, false, Some(3), false);
+        assert!(!net_denied.enforced);
+        assert_eq!(net_denied.backend, "none");
+        let reason = net_denied.fallback_reason.expect("fallback diagnostic");
+        assert!(reason.contains("Landlock ABI 3") && reason.contains("bwrap"), "{reason}");
+
+        // No backend at all (Linux without bwrap/Landlock, Windows, unknown OS): graceful fallback.
+        for (platform, bwrap, abi, seatbelt) in [
+            ("linux", false, None, false),
+            ("windows", false, None, false),
+            ("freebsd", false, None, false),
+        ] {
+            let plan = plan_sandbox_command(platform, SandboxMode::ReadOnly, true, "sh", &args, cwd, bwrap, abi, seatbelt);
+            assert!(!plan.enforced, "{platform}");
+            assert!(plan.requested, "{platform}");
+            assert_eq!(plan.backend, "none", "{platform}");
+            assert_eq!(plan.program, "sh", "{platform}");
+            let reason = plan.fallback_reason.expect("fallback diagnostic");
+            assert!(reason.contains("read-only") && reason.contains("not enforced"), "{platform}: {reason}");
+        }
+        let windows = plan_sandbox_command("windows", SandboxMode::WorkspaceWrite, true, "cmd", &args, cwd, false, None, false);
+        assert!(windows.fallback_reason.unwrap().contains("Windows has no bwrap/Landlock/Seatbelt backend"));
+    }
+
+    #[test]
+    fn append_sandbox_diagnostic_adds_only_fallback_reason() {
+        let args = vec!["ls".to_string()];
+        let cwd = Path::new("/work/repo");
+        // Windows has no kernel backend: the diagnostic is appended once.
+        let plan = plan_sandbox_command("windows", SandboxMode::WorkspaceWrite, true, "ls", &args, cwd, false, None, false);
+        let mut out = "exit=0\nhello".to_string();
+        append_sandbox_diagnostic(&mut out, &plan);
+        assert!(out.starts_with("exit=0\nhello"), "{out}");
+        assert_eq!(out.matches("[sandbox]").count(), 1, "{out}");
+        assert!(out.contains("sandbox mode 'workspace-write' requested but not enforced"), "{out}");
+        // danger-full-access: nothing appended.
+        let plan = plan_sandbox_command("windows", SandboxMode::DangerFullAccess, true, "ls", &args, cwd, false, None, false);
+        let mut out = "exit=0\nhello".to_string();
+        append_sandbox_diagnostic(&mut out, &plan);
+        assert_eq!(out, "exit=0\nhello");
+    }
+
+    #[test]
+    fn landlock_write_roots_follow_sandbox_mode() {
+        let cwd = Path::new("/work/repo");
+        let ws = landlock_write_roots_for_mode(cwd, SandboxMode::WorkspaceWrite);
+        assert_eq!(ws, vec![PathBuf::from("/work/repo"), PathBuf::from("/tmp"), PathBuf::from("/dev/null")]);
+        let ro = landlock_write_roots_for_mode(cwd, SandboxMode::ReadOnly);
+        assert_eq!(ro, vec![PathBuf::from("/tmp"), PathBuf::from("/dev/null")]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn landlock_sandbox_restricts_writes_and_network() {
+        // Kernel-level integration test: runs only when the host kernel exposes Landlock.
+        let Some(abi) = landlock_abi_version() else {
+            return;
+        };
+        let base = std::env::temp_dir().join(format!("kova-ll-{}", std::process::id()));
+        let work = base.join("work");
+        let outside = base.join("outside");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let run = |mode: SandboxMode, allow_network: bool, bin: &str, args: &[&str]| -> (Option<i32>, String) {
+            let args: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            let mut cmd = landlock_wrap_command(bin, &args, &work, mode, allow_network).expect("landlock wrap");
+            cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            let out = cmd.output().expect("spawn landlocked command");
+            (out.status.code(), format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)))
+        };
+
+        // workspace-write: writes inside the workspace succeed.
+        let (code, text) = run(SandboxMode::WorkspaceWrite, true, "sh", &["-c", "echo inside-ok > inside.txt && cat inside.txt"]);
+        assert_eq!(code, Some(0), "workspace write failed: {text}");
+        assert!(text.contains("inside-ok"), "{text}");
+        // workspace-write: writes outside the workspace (and /tmp) are denied by the kernel.
+        let outside_file = outside.join("blocked.txt");
+        let script = format!("echo nope > '{}'", outside_file.display());
+        let (code, text) = run(SandboxMode::WorkspaceWrite, true, "sh", &["-c", &script]);
+        assert_ne!(code, Some(0), "write outside the sandbox unexpectedly succeeded: {text}");
+        assert!(!outside_file.exists(), "outside file must not be created");
+        // /tmp stays writable in both confined modes.
+        let tmp_file = format!("/tmp/kova-landlock-{}.txt", std::process::id());
+        let (code, text) = run(SandboxMode::WorkspaceWrite, true, "sh", &["-c", &format!("echo tmp-ok > {tmp_file} && cat {tmp_file}")]);
+        assert_eq!(code, Some(0), "/tmp write failed: {text}");
+        let _ = std::fs::remove_file(&tmp_file);
+        // read-only: writes inside the workspace are denied; /tmp is still allowed.
+        let (code, text) = run(SandboxMode::ReadOnly, true, "sh", &["-c", "echo nope > ro.txt"]);
+        assert_ne!(code, Some(0), "read-only workspace write unexpectedly succeeded: {text}");
+        assert!(!work.join("ro.txt").exists());
+        let (code, text) = run(SandboxMode::ReadOnly, true, "sh", &["-c", &format!("echo ro-tmp > {tmp_file} && cat {tmp_file}")]);
+        assert_eq!(code, Some(0), "read-only /tmp write failed: {text}");
+        let _ = std::fs::remove_file(&tmp_file);
+
+        // Network toggle (Landlock ABI >= 4, TCP connect): allowed vs denied.
+        if abi >= 4 && cli_available("node") {
+            let node_connect = |port: u16| {
+                format!("const s=require('net').connect({port},'127.0.0.1',()=>process.exit(0)); s.on('error',e=>{{console.error('ERR '+e.code);process.exit(3);}}); setTimeout(()=>process.exit(4),3000);")
+            };
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || { let _ = listener.accept(); });
+            let s = node_connect(port);
+            let (code, text) = run(SandboxMode::WorkspaceWrite, true, "node", &["-e", &s]);
+            assert_eq!(code, Some(0), "network-allowed connect failed: {text}");
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            std::thread::spawn(move || { let _ = listener.accept(); });
+            let s = node_connect(port);
+            let (code, text) = run(SandboxMode::WorkspaceWrite, false, "node", &["-e", &s]);
+            assert_ne!(code, Some(0), "network-denied connect unexpectedly succeeded: {text}");
+            assert!(text.contains("EPERM") || text.contains("EACCES"), "expected EPERM/EACCES, got: {text}");
+        }
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
