@@ -5,6 +5,7 @@ mod audit;
 pub mod browser;
 mod bundle;
 mod checkpoint;
+pub mod cli;
 mod comms;
 mod config;
 pub mod context;
