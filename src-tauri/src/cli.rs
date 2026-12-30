@@ -48,7 +48,7 @@ EXAMPLES:
     echo "fix the failing test" | kova run --cwd . --model gpt-5 --json
 "#;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CliOptions {
     pub prompt: Option<String>,
     pub cwd: Option<PathBuf>,
@@ -56,19 +56,6 @@ pub struct CliOptions {
     pub provider: Option<String>,
     pub permission_mode: Option<PermissionMode>,
     pub json: bool,
-}
-
-impl Default for CliOptions {
-    fn default() -> Self {
-        Self {
-            prompt: None,
-            cwd: None,
-            model: None,
-            provider: None,
-            permission_mode: None,
-            json: false,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

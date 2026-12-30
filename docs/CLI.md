@@ -71,7 +71,7 @@ With `--json`, stdout contains exactly one JSON object per line:
 - `{"type":"result","runId":"...","sessionId":"...","status":"completed","text":"...","usage":{...},"error":null,"exitCode":0}`
 - `{"type":"error","message":"..."}` for runtime failures
 
-Human-readable mode prints the final assistant text to stdout and diagnostics
+Human-readable mode prints the final agent text to stdout and diagnostics
 to stderr.
 
 ## Exit codes
