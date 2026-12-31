@@ -869,6 +869,18 @@ pub fn project_config_get(repo_root: Option<String>) -> ProjectConfig {
     load_effective_project_config(root)
 }
 
+#[tauri::command]
+pub fn project_config_overview(repo_root: Option<String>) -> Value {
+    let cfg = project_config_get(repo_root);
+    json!({
+        "providers": cfg.providers.keys().collect::<Vec<_>>(),
+        "agents": cfg.agents.keys().collect::<Vec<_>>(),
+        "allow": cfg.permission.allow.len(),
+        "ask": cfg.permission.ask.len(),
+        "deny": cfg.permission.deny.len(),
+    })
+}
+
 /// Serializable summary used by diagnostics and tests.
 pub fn project_config_summary(repo_root: Option<&Path>) -> Value {
     let cfg = load_effective_project_config(repo_root);

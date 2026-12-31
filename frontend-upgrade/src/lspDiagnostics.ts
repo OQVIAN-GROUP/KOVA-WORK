@@ -49,3 +49,18 @@ export function parseLspReport(value: unknown): LspReport {
   return { ok: r.ok, toolsRun: r.toolsRun, toolsSkipped: r.toolsSkipped,
     errorCount: r.errorCount, warningCount: r.warningCount, diagnostics };
 }
+
+export function formatLspQuery(data: unknown): string[] {
+  if (!data || typeof data !== 'object' || !('result' in data)) throw new Error('Malformed language server response.');
+  const result = data.result;
+  const rows = result && typeof result === "object" ? ("diagnostics" in result ? result.diagnostics : "contents" in result ? result.contents : result) : result;
+  return (Array.isArray(rows) ? rows : [rows]).slice(0, 100).map(item => {
+    if (!item) return '';
+    if (typeof item === 'string') return item;
+    if (typeof item.value === 'string') return item.value;
+    const pos = (item.range ?? item.targetSelectionRange)?.start;
+    if (!count(pos?.line) || !count(pos?.character)) return '';
+    return [item.uri ?? item.targetUri, `Line ${pos.line + 1}, column ${pos.character + 1}`, item.message]
+      .filter(v => typeof v === 'string').join(' · ');
+  }).filter(Boolean);
+}

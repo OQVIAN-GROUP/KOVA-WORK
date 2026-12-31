@@ -1,3 +1,4 @@
+import { rewindSessionFiles } from '../../engineRuntimeIpc';
 import { useCallback, useEffect, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { EmptyState, LoadingSkeleton } from '../../UiStates';
@@ -65,6 +66,8 @@ export function EngineSessionsMemoryPanel({ activeWorkspaceId }: { activeWorkspa
   const [verifyMap, setVerifyMap] = useState<Record<string, ChainVerification>>({});
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [events, setEvents] = useState<SessionEvent[]>([]);
+  const [restore, setRestore] = useState<SessionEvent | null>(null);
+  const [restoring, setRestoring] = useState(false);
   const [eventsLoading, setEventsLoading] = useState(false);
 
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
@@ -215,6 +218,19 @@ export function EngineSessionsMemoryPanel({ activeWorkspaceId }: { activeWorkspa
     }
   }
 
+  async function restoreFiles(session: SessionSummary, event: SessionEvent) {
+    setRestoring(true);
+    setSessionsError('');
+    try {
+      const result = await rewindSessionFiles(session.id, event.seq, session.repoCwd, true);
+      if (!result.filesRolledBack) throw new Error('No files restored.');
+      setNotice('Restored tracked files from checkpoint #' + event.seq);
+      setRestore(null);
+      await loadSessions();
+    } catch (error) { setSessionsError(errorText(error)); }
+    finally { setRestoring(false); }
+  }
+
   async function revertSessionTo(sessionId: string, toSeq: number) {
     setSessionsError('');
     try {
@@ -343,6 +359,11 @@ export function EngineSessionsMemoryPanel({ activeWorkspaceId }: { activeWorkspa
                   </div>
                   {isOpen && (
                     <div className="sp-table-wrap">
+                      {restore && restore.sessionId === session.id && events.includes(restore) && <div className="sp-confirm">
+                        <p>Restore checkpoint #{restore.seq} in {session.repoCwd}? Git will overwrite and stage tracked files from the snapshot. Later files may remain. Save local edits first. Chat history stays unchanged.</p>
+                        <button type="button" className="sp-btn" disabled={restoring} onClick={() => setRestore(null)}>Cancel</button>
+                        <button type="button" className="sp-btn sp-btn--danger" disabled={restoring} onClick={() => void restoreFiles(session, restore)}>Confirm restore</button>
+                      </div>}
                       {eventsLoading ? (
                         <LoadingSkeleton label="Loading events" count={2} variant="row" />
                       ) : (
@@ -357,6 +378,8 @@ export function EngineSessionsMemoryPanel({ activeWorkspaceId }: { activeWorkspa
                                   </span>
                                   <span className="sp-control-inline">
                                     <button type="button" className="sp-btn" onClick={() => void forkSessionAt(session, ev.seq)}>Fork here</button>
+                                    {ev.eventType === 'turn_checkpoint' && ev.sessionId === session.id &&
+                                      <button type="button" className="sp-btn" disabled={restoring} onClick={() => setRestore(ev)}>Restore files</button>}
                                     {ev.seq < session.headSeq && (
                                       <button type="button" className="sp-btn sp-btn--danger" onClick={() => void revertSessionTo(session.id, ev.seq)}>Revert</button>
                                     )}

@@ -266,10 +266,10 @@ export const SETTINGS_SECTIONS: SettingsSectionMeta[] = [
     id: 'integrations',
     group: 'services',
     label: 'Email & desktop',
-    description: 'SMTP credential readiness and desktop control tool checks',
+    description: 'Messaging gateways, email credentials and desktop controls',
     icon: 'message',
     resettable: false,
-    keywords: ['smtp', 'email', 'mail', 'desktop', 'deskdive', 'freefall', 'doctor'],
+    keywords: ['smtp', 'email', 'mail', 'desktop', 'deskdive', 'freefall', 'doctor', 'gateway', 'telegram', 'slack', 'discord', 'whatsapp'],
   },
   {
     id: 'extensions',

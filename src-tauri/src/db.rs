@@ -36,6 +36,12 @@ const SCHEMA_SQL: &str = "
                 department TEXT NOT NULL,
                 icon TEXT NOT NULL,
                 provider TEXT NOT NULL,
+                model TEXT,
+                supervisor_id TEXT,
+                bio TEXT,
+                description TEXT,
+                goal TEXT,
+                avatar TEXT,
                 device TEXT NOT NULL,
                 online INTEGER NOT NULL DEFAULT 1,
                 status TEXT NOT NULL,
@@ -211,6 +217,20 @@ fn migrate_workspace_columns(conn: &Connection) -> Result<(), String> {
     Ok(())
 }
 
+fn migrate_agent_columns(conn: &Connection) -> rusqlite::Result<()> {
+    for column in ["model", "supervisor_id", "bio", "description", "goal", "avatar"] {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('ai_team_agents') WHERE name = ?1)",
+            [column],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            conn.execute(&format!("ALTER TABLE ai_team_agents ADD COLUMN {column} TEXT"), [])?;
+        }
+    }
+    Ok(())
+}
+
 fn db_path() -> Result<PathBuf, String> {
     let base = dirs::data_dir().ok_or_else(|| "Unable to locate data directory".to_string())?;
     let dir = base.join("kova-agent");
@@ -228,6 +248,7 @@ impl DbState {
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| format!("sqlite schema failed: {e}"))?;
         migrate_workspace_columns(&conn)?;
+        migrate_agent_columns(&conn).map_err(|e| format!("AI team migration failed: {e}"))?;
         conn.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_history_agent ON command_history(workspace_id, agent_id, created_at DESC);",
         )
@@ -752,6 +773,13 @@ fn default_agent_online() -> bool {
     true
 }
 
+// Older clients omit these keys. Only an explicit null should clear an assignment.
+fn agent_assignment<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct AiTeamAgentInput {
@@ -762,6 +790,18 @@ pub struct AiTeamAgentInput {
     pub department: String,
     pub icon: String,
     pub provider: String,
+    #[serde(default, deserialize_with = "agent_assignment")]
+    pub model: Option<Option<String>>,
+    #[serde(default, deserialize_with = "agent_assignment")]
+    pub supervisor_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "agent_assignment")]
+    pub bio: Option<Option<String>>,
+    #[serde(default, deserialize_with = "agent_assignment")]
+    pub description: Option<Option<String>>,
+    #[serde(default, deserialize_with = "agent_assignment")]
+    pub goal: Option<Option<String>>,
+    #[serde(default, deserialize_with = "agent_assignment")]
+    pub avatar: Option<Option<String>>,
     pub device: String,
     #[serde(default = "default_agent_online")]
     pub online: bool,
@@ -785,6 +825,12 @@ pub struct AiTeamAgentRow {
     pub department: String,
     pub icon: String,
     pub provider: String,
+    pub model: Option<String>,
+    pub supervisor_id: Option<String>,
+    pub bio: Option<String>,
+    pub description: Option<String>,
+    pub goal: Option<String>,
+    pub avatar: Option<String>,
     pub device: String,
     pub online: bool,
     pub status: String,
@@ -812,7 +858,6 @@ struct NormalizedAiAgent {
     budget: String,
     approvals: String,
     action_label: String,
-    memory: Vec<AiTeamMemoryItem>,
     memory_json: String,
 }
 
@@ -909,7 +954,6 @@ fn normalize_ai_agent(
         budget: input.budget,
         approvals: input.approvals,
         action_label,
-        memory,
         memory_json,
     })
 }
@@ -936,6 +980,12 @@ fn agent_row_from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiTeamAgentRo
         memory,
         created_at: row.get(16)?,
         updated_at: row.get(17)?,
+        model: row.get(18)?,
+        supervisor_id: row.get(19)?,
+        bio: row.get(20)?,
+        description: row.get(21)?,
+        goal: row.get(22)?,
+        avatar: row.get(23)?,
     })
 }
 
@@ -944,7 +994,7 @@ fn list_ai_agents(conn: &Connection, workspace_id: &str) -> Result<Vec<AiTeamAge
         .prepare(
             "SELECT workspace_id, id, name, role, kind, department, icon, provider, device,
                     online, status, permissions, budget, approvals, action_label, memory_json,
-                    created_at, updated_at
+                    created_at, updated_at, model, supervisor_id, bio, description, goal, avatar
              FROM ai_team_agents
              WHERE workspace_id = ?1
              ORDER BY updated_at DESC, name ASC, id ASC",
@@ -968,40 +1018,94 @@ fn upsert_ai_agent(
     if !valid_ai_team_id(workspace_id) {
         return Err("invalid workspace_id".to_string());
     }
-    let agent = normalize_ai_agent(workspace_id, input)?;
-    let ts = now_ms();
-    let existing_created: Option<i64> = conn
-        .query_row(
-            "SELECT created_at FROM ai_team_agents WHERE workspace_id = ?1 AND id = ?2",
-            params![workspace_id, agent.id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(|e| format!("lookup failed: {e}"))?;
-    let created_at = match existing_created {
-        Some(value) => value,
-        None => {
-            let count: i64 = conn
-                .query_row(
-                    "SELECT COUNT(*) FROM ai_team_agents WHERE workspace_id = ?1",
-                    params![workspace_id],
-                    |row| row.get(0),
-                )
-                .map_err(|e| format!("count failed: {e}"))?;
-            if count >= AI_TEAM_MAX_AGENTS {
-                return Err(format!(
-                    "AI team agent limit reached ({AI_TEAM_MAX_AGENTS})"
-                ));
+    let mut input = input;
+    let model = input.model.take();
+    let supervisor = input.supervisor_id.take();
+    let bio = input.bio.take();
+    let description = input.description.take();
+    let goal = input.goal.take();
+    let avatar = input.avatar.take();
+    for (field, value, limit) in [("bio", &bio, 240), ("description", &description, 2000), ("goal", &goal, 2000)] {
+        if let Some(Some(text)) = value {
+            if text.trim().is_empty() || text.chars().count() > limit {
+                return Err(format!("{field} must be 1-{limit} characters"));
             }
-            ts
         }
-    };
-    conn.execute(
+    }
+    if let Some(Some(image)) = &avatar {
+        use base64::Engine;
+        if !matches!(image.as_str(), "orbit" | "spark" | "wave") {
+            let valid = image.len() <= 65_536 && image.strip_prefix("data:image/jpeg;base64,")
+                .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+                .is_some_and(|bytes| bytes.starts_with(&[255, 216, 255]) && bytes.ends_with(&[255, 217]));
+            if !valid {
+                return Err("Invalid agent profile picture".into());
+            }
+        }
+    }
+    let agent = normalize_ai_agent(workspace_id, input)?;
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    let mut stmt = tx
+        .prepare("SELECT id, department, supervisor_id, model, created_at
+                  FROM ai_team_agents WHERE workspace_id = ?1")
+        .map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([workspace_id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, Option<String>>(3)?,
+            r.get::<_, i64>(4)?,
+        ))
+    }).map_err(|e| e.to_string())?;
+    let mut team = std::collections::HashMap::new();
+    let mut created_at = None;
+    let mut old_model = None;
+    for row in rows {
+        let (id, department, parent, model, created) = row.map_err(|e| e.to_string())?;
+        if id == agent.id {
+            created_at = Some(created);
+            old_model = model;
+        }
+        if parent.as_ref() == Some(&agent.id) && department != agent.department {
+            return Err("Reassign direct reports before changing department.".into());
+        }
+        team.insert(id, (department, parent));
+    }
+    drop(stmt);
+    if created_at.is_none() && team.len() >= AI_TEAM_MAX_AGENTS as usize {
+        return Err(format!("AI team agent limit reached ({AI_TEAM_MAX_AGENTS})"));
+    }
+    let ts = now_ms();
+    let created_at = created_at.unwrap_or(ts);
+    let model = model.unwrap_or(old_model);
+    let model = model.map(|value| {
+        if value.chars().any(char::is_control) {
+            return Err("invalid agent model".into());
+        }
+        clean_text("agent model", &value, 1, 256)
+    }).transpose()?;
+    let supervisor_id = supervisor.unwrap_or_else(|| team.get(&agent.id).and_then(|(_, id)| id.clone()));
+    if agent.kind == "orchestrator" && supervisor_id.is_some() {
+        return Err("An orchestrator cannot report to another agent.".into());
+    }
+    let mut parent = supervisor_id.as_ref();
+    let mut seen = std::collections::HashSet::from([&agent.id]);
+    while let Some(id) = parent {
+        if !seen.insert(id) {
+            return Err("Circular supervision is not allowed.".into());
+        }
+        let (_, next) = team.get(id)
+            .filter(|(department, _)| *department == agent.department)
+            .ok_or("Supervisor must belong to this workspace and department.")?;
+        parent = next.as_ref();
+    }
+    let saved = tx.query_row(
         "INSERT INTO ai_team_agents (
             workspace_id, id, name, role, kind, department, icon, provider, device,
             online, status, permissions, budget, approvals, action_label, memory_json,
-            created_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+            created_at, updated_at, model, supervisor_id, bio, description, goal, avatar
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
          ON CONFLICT(workspace_id, id) DO UPDATE SET
             name = excluded.name,
             role = excluded.role,
@@ -1017,7 +1121,16 @@ fn upsert_ai_agent(
             approvals = excluded.approvals,
             action_label = excluded.action_label,
             memory_json = excluded.memory_json,
-            updated_at = excluded.updated_at",
+            model = excluded.model,
+            supervisor_id = excluded.supervisor_id,
+            bio = CASE WHEN ?25 THEN excluded.bio ELSE bio END,
+            description = CASE WHEN ?26 THEN excluded.description ELSE description END,
+            goal = CASE WHEN ?27 THEN excluded.goal ELSE goal END,
+            avatar = CASE WHEN ?28 THEN excluded.avatar ELSE avatar END,
+            updated_at = excluded.updated_at
+         RETURNING workspace_id, id, name, role, kind, department, icon, provider, device,
+                   online, status, permissions, budget, approvals, action_label, memory_json,
+                   created_at, updated_at, model, supervisor_id, bio, description, goal, avatar",
         params![
             workspace_id,
             agent.id,
@@ -1036,30 +1149,23 @@ fn upsert_ai_agent(
             agent.action_label,
             agent.memory_json,
             created_at,
-            ts
+            ts,
+            model,
+            supervisor_id,
+            bio.as_ref().and_then(Option::as_ref),
+            description.as_ref().and_then(Option::as_ref),
+            goal.as_ref().and_then(Option::as_ref),
+            avatar.as_ref().and_then(Option::as_ref),
+            bio.is_some(),
+            description.is_some(),
+            goal.is_some(),
+            avatar.is_some(),
         ],
+        agent_row_from_sql,
     )
     .map_err(|e| format!("ai_team_upsert failed: {e}"))?;
-    Ok(AiTeamAgentRow {
-        workspace_id: workspace_id.to_string(),
-        id: agent.id,
-        name: agent.name,
-        role: agent.role,
-        kind: agent.kind,
-        department: agent.department,
-        icon: agent.icon,
-        provider: agent.provider,
-        device: agent.device,
-        online: agent.online,
-        status: agent.status,
-        permissions: agent.permissions,
-        budget: agent.budget,
-        approvals: agent.approvals,
-        action_label: agent.action_label,
-        memory: agent.memory,
-        created_at,
-        updated_at: ts,
-    })
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -1097,6 +1203,12 @@ mod tests {
             department: "Engineering".to_string(),
             icon: "brand".to_string(),
             provider: "Codex".to_string(),
+            model: None,
+            supervisor_id: None,
+            bio: None,
+            description: None,
+            goal: None,
+            avatar: None,
             device: "Workstation".to_string(),
             online: true,
             status: "Ready".to_string(),
@@ -1192,6 +1304,73 @@ mod tests {
         assert!(!valid_ai_team_id("../escape"));
         assert!(!valid_ai_team_id("a/b"));
         assert!(!valid_ai_team_id(&"x".repeat(97)));
+    }
+
+    #[test]
+    fn agent_profile_round_trip_and_legacy_update() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_SQL).unwrap();
+        conn.execute_batch("ALTER TABLE ai_team_agents DROP COLUMN avatar;").unwrap();
+        migrate_agent_columns(&conn).unwrap();
+        let mut input = sample_agent();
+        input.bio = Some(Some("Designer".into()));
+        input.description = Some(Some("Layouts".into()));
+        input.goal = Some(Some("Clarity".into()));
+        input.avatar = Some(Some("orbit".into()));
+        upsert_ai_agent(&conn, "company", input.clone()).unwrap();
+        let saved = upsert_ai_agent(&conn, "company", sample_agent()).unwrap();
+        assert_eq!(saved.bio.as_deref(), Some("Designer"));
+        assert_eq!(saved.description.as_deref(), Some("Layouts"));
+        assert_eq!(saved.goal.as_deref(), Some("Clarity"));
+        assert_eq!(saved.avatar.as_deref(), Some("orbit"));
+        input.avatar = Some(Some("https://example.org/image.jpg".into()));
+        assert!(upsert_ai_agent(&conn, "company", input.clone()).is_err());
+        input.avatar = Some(None);
+        assert!(upsert_ai_agent(&conn, "company", input.clone()).unwrap().avatar.is_none());
+        input.bio = Some(Some("x".repeat(241)));
+        assert!(upsert_ai_agent(&conn, "company", input).is_err());
+    }
+
+    #[test]
+    fn agent_hierarchy_migrates_and_validates_assignments() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(SCHEMA_SQL).unwrap();
+        upsert_ai_agent(&conn, "company", sample_agent()).unwrap();
+        conn.execute_batch("ALTER TABLE ai_team_agents DROP COLUMN supervisor_id;
+                            ALTER TABLE ai_team_agents DROP COLUMN model;").unwrap();
+        migrate_agent_columns(&conn).unwrap();
+        migrate_agent_columns(&conn).unwrap();
+        let root = list_ai_agents(&conn, "company").unwrap().pop().unwrap();
+        assert_eq!(root.memory, sample_agent().memory);
+        assert!(root.supervisor_id.is_none() && root.model.is_none());
+
+        let mut lead = sample_agent();
+        lead.kind = "employee".into();
+        lead.id = "lead".into();
+        lead.supervisor_id = Some(Some(root.id));
+        lead.model = Some(Some("provider/model".into()));
+        assert!(upsert_ai_agent(&conn, "personal", lead.clone()).is_err());
+        upsert_ai_agent(&conn, "company", lead.clone()).unwrap();
+        let mut worker = lead.clone();
+        worker.id = "worker".into();
+        worker.supervisor_id = Some(Some(lead.id.clone()));
+        worker.department = "Design".into();
+        assert!(upsert_ai_agent(&conn, "company", worker.clone()).is_err());
+        worker.department = lead.department.clone();
+        upsert_ai_agent(&conn, "company", worker).unwrap();
+        lead.supervisor_id = Some(Some("worker".into()));
+        assert!(upsert_ai_agent(&conn, "company", lead.clone()).is_err());
+
+        lead.supervisor_id = None;
+        lead.model = None;
+        let saved = upsert_ai_agent(&conn, "company", lead).unwrap();
+        assert_eq!(saved.supervisor_id.as_deref(), Some("atlas"));
+        assert_eq!(saved.model.as_deref(), Some("provider/model"));
+        let mut patch = serde_json::to_value(saved).unwrap();
+        patch["supervisorId"] = serde_json::Value::Null;
+        patch["model"] = serde_json::Value::Null;
+        let cleared = upsert_ai_agent(&conn, "company", serde_json::from_value(patch).unwrap()).unwrap();
+        assert!(cleared.model.is_none() && cleared.supervisor_id.is_none());
     }
 
     #[test]

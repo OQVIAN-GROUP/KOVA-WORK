@@ -10,7 +10,7 @@ function initialsFor(name: string): string {
 }
 
 /** Familiar full-name workspace dropdown (Linear / Slack / Claude style) sharing the same controller. */
-export default function WorkspaceSwitcher({ onChange }: { onChange: (workspace: WorkspaceRecord) => void }) {
+export function useWorkspaceController(onChange: (workspace: WorkspaceRecord) => void) {
   const available = isTauri();
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
@@ -22,16 +22,31 @@ export default function WorkspaceSwitcher({ onChange }: { onChange: (workspace: 
     });
   }
   const controller = controllerRef.current;
+  useEffect(() => {
+    void controller.loadList();
+    return () => { controller.cancelPending(); };
+  }, [controller]);
+
+  return controller;
+}
+
+type SwitcherProps = { controller: ReturnType<typeof createWorkspaceController> };
+
+export function TeamWorkspaceSelect({ controller }: SwitcherProps) {
+  const { snapshot, busy } = useSyncExternalStore(controller.subscribe, controller.getState);
+  if (!snapshot) return null;
+  return <select aria-label="Team workspace" value={snapshot.activeId} disabled={busy}
+    onChange={event => void controller.change('workspace_switch', { id: event.target.value })}>
+    {snapshot.workspaces.map(w => <option key={w.id} value={w.id}>{w.name}</option>)}
+  </select>;
+}
+
+export default function WorkspaceSwitcher({ controller }: SwitcherProps) {
   const state = useSyncExternalStore(controller.subscribe, controller.getState);
   const [menuOpen, setMenuOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    void controller.loadList();
-    return () => { controller.cancelPending(); };
-  }, [controller]);
 
   useEffect(() => {
     if (!menuOpen) return;

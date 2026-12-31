@@ -8,6 +8,7 @@ import { EmptyState } from '../UiStates';
 
 export default function ContextPreviewPanel() {
   const [repo, setRepo] = useState('');
+  const [config, setConfig] = useState<{providers:string[]; agents:string[]; allow:number; ask:number; deny:number} | null>(null);
   const [text, setText] = useState('');
   const [discovery, setDiscovery] = useState<Discovery | null>(null);
   const [refs, setRefs] = useState<RefPreview[]>([]);
@@ -19,6 +20,7 @@ export default function ContextPreviewPanel() {
   useEffect(() => {
     let active = true;
     setDiscovery(null);
+    setConfig(null);
     setDiscoveryError('');
     setDiscovering(false);
     const timer = window.setTimeout(async () => {
@@ -26,7 +28,10 @@ export default function ContextPreviewPanel() {
       try {
         const repoCwd = validateRepoCwd(repo);
         const result = parseDiscovery(await invoke<unknown>('ox_discover_context', { repoCwd }));
-        if (active) setDiscovery(result);
+        if (!active) return;
+        setDiscovery(result);
+        const overview = await invoke<NonNullable<typeof config>>('project_config_overview', { repoRoot: repoCwd });
+        if (active) setConfig(overview);
       } catch (error) {
         if (active) setDiscoveryError(sanitizeContextError(error));
       } finally {
@@ -68,6 +73,12 @@ export default function ContextPreviewPanel() {
         <input id="ctx-preview-repo" value={repo} maxLength={1024} onChange={e => setRepo(e.target.value)}
           placeholder="Backend working directory" autoComplete="off" spellCheck={false} />
       </div>
+      {config && <details>
+        <summary>Effective project settings</summary>
+        <p className="ops-hint">Providers · {config.providers.join(', ') || 'No overrides'}</p>
+        <p className="ops-hint">Agents · {config.agents.join(', ') || 'No overrides'}</p>
+        <p className="ops-hint">Permission rules · {config.allow} allow · {config.ask} ask · {config.deny} deny</p>
+      </details>}
     </div>
 
     <section className="kova-ops-panel" aria-labelledby="ctx-discovery-heading">

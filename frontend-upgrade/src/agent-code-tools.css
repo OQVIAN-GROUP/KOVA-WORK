@@ -1,7 +1,7 @@
 .agent-code-tools, .kova-tool-dialog {
-  color: var(--text-primary, #e5e7eb);
-  background: #20232b;
-  border: 1px solid #555b68;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
   border-radius: 12px;
   padding: 20px;
   max-height: 85vh;
@@ -20,3 +20,22 @@
 .agent-code-tools button:disabled, .kova-tool-dialog button:disabled { cursor: not-allowed; }
 .agent-code-tools pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-code-tools li, .kova-tool-dialog li { overflow-wrap: anywhere; }
+
+.agent-code-tools nav { flex-wrap: wrap; gap: 4px; }
+.agent-code-tools button {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--soft);
+  color: var(--text);
+}
+.agent-code-tools button[aria-pressed=true] { border-color: var(--accent); }
+.agent-code-tools dl > div {
+  display: grid;
+  grid-template-columns: minmax(90px, 30%) 1fr;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+  gap: 12px;
+}
+.agent-code-tools dt { color: var(--muted); }
+.agent-code-tools dd { margin: 0; overflow-wrap: anywhere; }

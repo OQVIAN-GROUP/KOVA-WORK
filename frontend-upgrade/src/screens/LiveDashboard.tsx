@@ -1,3 +1,4 @@
+import BackgroundSubagents from './BackgroundSubagents';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { createRequestGate } from '../governorEvals';
@@ -386,6 +387,8 @@ export default function LiveDashboard({ workspaceId }: { workspaceId?: string | 
         <span>Could not load harness data. {dataError}</span>
         <button type="button" className="ops-btn ops-btn--sm" onClick={refreshData} disabled={dataLoading}>Retry data</button>
       </div>}
+
+      {available && workspaceId && <BackgroundSubagents key={workspaceId} workspaceId={workspaceId} />}
 
       <section className="kova-ops-panel" aria-labelledby="live-tasks-heading">
         <div className="kova-ops-head">

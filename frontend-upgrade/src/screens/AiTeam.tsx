@@ -1,3 +1,5 @@
+import TeamHierarchy from '../components/TeamHierarchy';
+import type { PromptBarModel } from '../components/PromptBar';
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { isTauri } from '@tauri-apps/api/core';
 import AiTeamBackend from './AiTeamBackend';
@@ -14,20 +16,14 @@ export type Workspace = 'company' | 'personal';
 export type AiTeamScreenProps = {
   workspace: Workspace;
   workspaceId?: string | null;
+  workspaceSelect?: React.ReactNode;
+  models?: PromptBarModel[];
   conversationsOnly?: boolean;
   taskAgentRequest?: TaskAgentRequest | null;
   onTaskAgentRequestHandled?: () => void;
   /** Optional shell hook: called by the "Open tasks" buttons. */
   onOpenTasks?: (workspace: Workspace) => void;
 };
-
-const ENGINEERING_ROLES = new Map([
-  ['Engineering orchestrator', 'Orchestrator'],
-  ['Engineering execution agent', 'Engineering'],
-  ['Requirements & planning agent', 'Planning'],
-  ['Testing & quality agent', 'Testing'],
-  ['Release & operations manager', 'Operations'],
-]);
 
 type AgentKind = 'orchestrator' | 'manager' | 'assistant' | 'employee';
 type AgentIcon = WorkIconName | 'brand';
@@ -73,13 +69,15 @@ type AgentActivity = {
 type AgentMemory = { id: string; label: string; value: string };
 
 type Agent = {
+  supervisorId?: string | null;
+  model?: string | null;
   id: string;
   name: string;
   role: string;
   kind: AgentKind;
   department: string;
   icon: AgentIcon;
-  provider: 'Codex' | 'Claude' | 'Local demo';
+  provider: string;
   device: string;
   online: boolean;
   status: AgentStatus;
@@ -388,7 +386,7 @@ function engineeringTeam(): Agent[] {
     ],
   });
 
-  return [atlas, forge, nova, testPilot, leadOps];
+  return [atlas, forge, nova, { ...testPilot, supervisorId: forge.id }, leadOps];
 }
 
 function genericTeam(department: string, definitions: { name: string; role: string; kind: AgentKind; icon: AgentIcon }[]): Agent[] {
@@ -799,7 +797,7 @@ function AgentFormDialog({
   );
 }
 
-function AiTeamDemo({ workspace, workspaceId = null, onOpenTasks, taskAgentRequest, onTaskAgentRequestHandled }: AiTeamScreenProps) {
+function AiTeamDemo({ models = [], workspace, workspaceId = null, onOpenTasks, taskAgentRequest, onTaskAgentRequestHandled }: AiTeamScreenProps) {
   const isCompany = workspace === 'company';
   const [directory, setDirectory] = useState<Directory>(() => makeDirectory(workspace));
   const [department, setDepartment] = useState(isCompany ? 'Engineering' : 'Personal');
@@ -1011,7 +1009,7 @@ function AiTeamDemo({ workspace, workspaceId = null, onOpenTasks, taskAgentReque
         id,
         name: patch.name,
         role: patch.role,
-        kind: 'employee',
+        kind: team.length ? 'employee' : 'orchestrator',
         department: departmentLabel,
         icon: 'sparkle',
         provider: patch.provider,
@@ -1083,6 +1081,9 @@ function AiTeamDemo({ workspace, workspaceId = null, onOpenTasks, taskAgentReque
         <h1>AI Team</h1>
         <DemoTag>Local preview</DemoTag>
         <div className="astra-ai-controls">
+          <button type="button" className="ox-icon-btn" aria-label="Create agent" title="Create agent" onClick={() => setAgentDialog('create')}>
+          <Icon name="plus" size={24} />
+        </button>
           {isCompany ? (
             <label className="ox-dept-select">
               <span className="ox-sr">Department</span>
@@ -1097,28 +1098,11 @@ function AiTeamDemo({ workspace, workspaceId = null, onOpenTasks, taskAgentReque
           </button>}
         </div>
       </header>
-      <div className="astra-ai-roster">
-        <div className="ox-team-list" role="group" aria-label="Agents in this workspace">
-          {team.map(entry => (
-            <button
-              key={entry.id}
-              type="button"
-              className={`ox-agent-item ${entry.id === agent?.id ? 'is-active' : ''}`}
-              aria-pressed={entry.id === agent?.id}
-              onClick={() => selectAgent(entry.id)}
-            >
-              <AgentGlyph agent={entry} size={42} />
-              <span className="ox-agent-item-body">
-                <span className="ox-agent-item-name"><strong>{entry.name}</strong></span>
-                <span className="ox-agent-item-role" title={entry.role}><span aria-hidden="true">{ENGINEERING_ROLES.get(entry.role) ?? entry.role}</span><span className="ox-sr">{entry.role}</span></span>
-              </span>
-            </button>
-          ))}
-        </div>
-        <button type="button" className="ox-create-agent" aria-label="Create agent" title="Create agent" onClick={() => setAgentDialog('create')}>
-          <Icon name="plus" size={24} />
-        </button>
-      </div>
+      {agent && (
+        <TeamHierarchy team={team} agent={agent} models={models}
+          task={agent.tasks.find(t => t.status === 'In progress')?.title}
+          onSelect={selectAgent} onChange={patch => updateAgent(agent.id, patch)} />
+      )}
 
       <main className="ox-ai-main">
         {agent ? (
@@ -1562,6 +1546,8 @@ export default function AiTeam(props: AiTeamScreenProps) {
           workspace={props.workspace}
           workspaceId={props.workspaceId ?? null}
           onOpenTasks={props.onOpenTasks}
+          workspaceSelect={props.workspaceSelect}
+          models={props.models}
           conversationsOnly={props.conversationsOnly}
           taskAgentRequest={props.taskAgentRequest}
           onTaskAgentRequestHandled={props.onTaskAgentRequestHandled}

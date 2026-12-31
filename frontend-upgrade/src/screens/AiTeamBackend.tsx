@@ -1,10 +1,17 @@
+import AgentSelect from '../components/AgentSelect';
+import { AgentAvatar, AvatarPicker } from '../components/AgentAvatar';
+import ProviderModel from '../components/ProviderModel';
+import TeamHierarchy from '../components/TeamHierarchy';
+import type { PromptBarModel } from '../components/PromptBar';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   AI_AGENT_APPROVALS,
   AI_AGENT_BUDGETS,
   AI_AGENT_PERMISSIONS,
-  AI_AGENT_PROVIDERS,
+  AI_AGENT_MAX_BIO,
+  AI_AGENT_MAX_DESCRIPTION,
+  AI_AGENT_MAX_GOAL,
   AI_AGENT_MAX_DEVICE,
   AI_AGENT_MAX_NAME,
   AI_AGENT_MAX_ROLE,
@@ -72,9 +79,10 @@ function AgentGlyph({
   agent,
   size = 34,
 }: {
-  agent: Pick<AiAgentRecord, 'kind' | 'icon'>;
+  agent: Pick<AiAgentRecord, 'kind' | 'icon' | 'avatar'>;
   size?: number;
 }) {
+  if (agent.avatar) return <AgentAvatar value={agent.avatar} />;
   if (agent.kind === 'orchestrator') {
     return <AgentMark size={size} variant="x" />;
   }
@@ -97,15 +105,19 @@ function AgentGlyph({
 
 function AgentFormDialogBackend({
   mode,
+  models,
   workspace,
   department,
+  team,
   agent,
   onSave,
   onClose,
 }: {
   mode: 'create' | 'edit';
+  models: PromptBarModel[];
   workspace: Workspace;
   department: string;
+  team: AiAgentRecord[];
   agent?: AiAgentRecord;
   onSave: (patch: AiAgentFormPatch) => Promise<void>;
   onClose: () => void;
@@ -118,15 +130,19 @@ function AgentFormDialogBackend({
         ? `${department} specialist agent`
         : 'Personal specialist agent',
   );
-  const [provider, setProvider] = useState(agent?.provider ?? AI_AGENT_PROVIDERS[0]);
+  const [kind, setKind] = useState<'orchestrator' | 'employee'>(team.length ? 'employee' : 'orchestrator');
+  const [supervisor, setSupervisor] = useState(() =>
+    team.filter(member => member.kind === 'orchestrator').map(member => member.id).sort()[0] ?? '');
+  const [avatar, setAvatar] = useState(agent?.avatar ?? null);
+  const [bio, setBio] = useState(agent?.bio ?? '');
+  const [description, setDescription] = useState(agent?.description ?? '');
+  const [goal, setGoal] = useState(agent?.goal ?? '');
+  const [provider, setProvider] = useState(() => agent?.provider ??
+    models.find(m => m.free || m.key.split('::')[0].endsWith('-sub'))?.key.split('::')[0] ?? 'Auto');
+  const [model, setModel] = useState(agent?.model ?? null);
   const [device, setDevice] = useState(agent?.device ?? 'My workstation');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const providerOptions = useMemo(() => {
-    const options: string[] = [...AI_AGENT_PROVIDERS];
-    if (provider && !options.includes(provider)) options.push(provider);
-    return options;
-  }, [provider]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -167,6 +183,8 @@ function AgentFormDialogBackend({
     setError('');
     try {
       await onSave({
+        ...(mode === 'create' ? { kind, supervisorId: kind === 'employee' && supervisor ? supervisor : null } : {}),
+        avatar, bio: bio.trim() || null, description: description.trim() || null, goal: goal.trim() || null, model,
         name: cleanName,
         role: cleanRole,
         provider: cleanProvider,
@@ -183,12 +201,13 @@ function AgentFormDialogBackend({
   return (
     <WorkDialog
       title={mode === 'create' ? 'Create agent' : `Edit ${agent?.name ?? 'agent'}`}
-      description="Saved to the workspace AI team database through the Rust backend. No agent process is launched."
+      description={`${department} · Saving a profile does not start a run.`}
       onClose={busy ? () => {} : onClose}
     >
       <form className="ox-form" onSubmit={submit} noValidate>
-        <div className="ox-field ox-field--full">
-          <label htmlFor="ox-backend-agent-name">Display name</label>
+        <AvatarPicker value={avatar} disabled={busy} onChange={setAvatar} setBusy={setBusy} setError={setError} />
+        <div className={mode === 'create' ? 'ox-field' : 'ox-field ox-field--full'}>
+          <label htmlFor="ox-backend-agent-name">Agent name</label>
           <input
             id="ox-backend-agent-name"
             value={name}
@@ -209,8 +228,13 @@ function AgentFormDialogBackend({
             </p>
           )}
         </div>
-        <div className="ox-field ox-field--full">
-          <label htmlFor="ox-backend-agent-role">Role</label>
+        {mode === 'create' && <div className="ox-field">
+          <AgentSelect id="agent-kind" label="Team role" value={kind} disabled={busy}
+            onChange={value => setKind(value === 'employee' ? 'employee' : 'orchestrator')}
+            options={[{ value: 'orchestrator', label: 'Orchestrator' }, { value: 'employee', label: 'Agent' }]} />
+        </div>}
+        <div className="ox-field">
+          <label htmlFor="ox-backend-agent-role">Specialty</label>
           <input
             id="ox-backend-agent-role"
             value={role}
@@ -221,19 +245,18 @@ function AgentFormDialogBackend({
             autoComplete="off"
           />
         </div>
-        <div className="ox-field">
-          <label htmlFor="ox-backend-agent-provider">Provider label</label>
-          <select
-            id="ox-backend-agent-provider"
-            value={provider}
-            disabled={busy}
-            onChange={(event) => setProvider(event.target.value)}
-          >
-            {providerOptions.map((option) => (
-              <option key={option}>{option}</option>
-            ))}
-          </select>
-        </div>
+        {mode === 'create' && kind === 'employee' && team.length > 0 && (
+          <div className="ox-field">
+            <label htmlFor="agent-supervisor">Reports to</label>
+            <select id="agent-supervisor" value={supervisor} disabled={busy}
+              onChange={event => setSupervisor(event.target.value)}>
+              {!team.some(member => member.kind === 'orchestrator') && <option value="">Unassigned</option>}
+              {team.map(member => <option key={member.id} value={member.id}>
+                {member.name} · {member.kind === 'orchestrator' ? 'Orchestrator' : member.role}
+              </option>)}
+            </select>
+          </div>
+        )}
         <div className="ox-field">
           <label htmlFor="ox-backend-agent-device">Device label</label>
           <input
@@ -245,11 +268,25 @@ function AgentFormDialogBackend({
             autoComplete="off"
           />
         </div>
-        <p className="ox-form-note ox-field--full">
-          {workspace === 'company'
-            ? `Saved under ${department} in this workspace's AI team roster. Provider and device are labels only.`
-            : 'Saved in your personal workspace AI team roster. Nothing is shared with the company workspace.'}
-        </p>
+        <div className="ox-field ox-field--full">
+          <label htmlFor="agent-bio">Bio</label>
+          <input id="agent-bio" disabled={busy} maxLength={AI_AGENT_MAX_BIO} value={bio}
+            placeholder="A short introduction" onChange={event => setBio(event.target.value)} />
+        </div>
+        <div className="ox-field">
+          <label htmlFor="agent-description">Description</label>
+          <textarea id="agent-description" disabled={busy} maxLength={AI_AGENT_MAX_DESCRIPTION} value={description}
+            placeholder="Responsibilities and skills" onChange={event => setDescription(event.target.value)} />
+        </div>
+        <div className="ox-field">
+          <label htmlFor="agent-goal">Goal</label>
+          <textarea id="agent-goal" disabled={busy} maxLength={AI_AGENT_MAX_GOAL} value={goal}
+            placeholder="What should this agent achieve?" onChange={event => setGoal(event.target.value)} />
+        </div>
+        <div className="ox-field--full">
+          <ProviderModel models={models} provider={provider} model={model} disabled={busy}
+            onChange={(next, key) => { setProvider(next); setModel(key); }} />
+        </div>
         <div className="ox-form-actions ox-field--full">
           <button type="button" className="ox-btn ox-btn--ghost" onClick={onClose} disabled={busy}>
             Cancel
@@ -425,16 +462,20 @@ function AgentSessionHistory({
 
 /** Tauri-backed AI Team screen. Browser preview uses the demo screen. */
 export default function AiTeamBackend({
+  workspaceSelect,
   workspace,
   workspaceId,
   onOpenTasks,
+  models = [],
   conversationsOnly = false,
   taskAgentRequest,
   onTaskAgentRequestHandled,
 }: {
   workspace: Workspace;
   workspaceId: string | null;
+  workspaceSelect?: ReactNode;
   onOpenTasks?: (workspace: Workspace) => void;
+  models?: PromptBarModel[];
   conversationsOnly?: boolean;
   taskAgentRequest?: TaskAgentRequest | null;
   onTaskAgentRequestHandled?: () => void;
@@ -770,6 +811,9 @@ export default function AiTeamBackend({
       <header className="astra-ai-header">
         <h1>AI Team</h1>
         <div className="astra-ai-controls">
+          <button type="button" className="ox-icon-btn" aria-label="Create agent" title="Create agent" onClick={() => setDialog('create')} disabled={loading || saving || agents === null}>
+          <Icon name="plus" size={24} />
+        </button>
           {isCompany ? (
             <label className="ox-dept-select">
               <span className="ox-sr">Department</span>
@@ -778,34 +822,18 @@ export default function AiTeamBackend({
               </select>
               <Icon name="chevron-down" size={18} className="ox-select-chevron" />
             </label>
-          ) : <span className="ox-scope-pill"><Icon name="user" size={16} /> Personal workspace</span>}
+          ) : null}
+          {workspaceSelect}
           {selected && <button type="button" className="ox-icon-btn" aria-label={`Settings for ${selected.name}`} aria-haspopup="dialog" onClick={() => setSettingsOpen(true)}>
             <Icon name="gear" size={21} />
           </button>}
         </div>
       </header>
-      <div className="astra-ai-roster">
-        <div className="ox-team-list" role="group" aria-label="Agents in this workspace">
-          {team.map(agent => (
-            <button
-              key={agent.id}
-              type="button"
-              className={`ox-agent-item ${agent.id === selected?.id ? 'is-active' : ''}`}
-              aria-pressed={agent.id === selected?.id}
-              onClick={() => selectAgent(agent.id)}
-            >
-              <AgentGlyph agent={agent} size={42} />
-              <span className="ox-agent-item-body">
-                <span className="ox-agent-item-name"><strong>{agent.name}</strong></span>
-                <span className="ox-agent-item-role" title={agent.role}>{agent.role}</span>
-              </span>
-            </button>
-          ))}
-        </div>
-        <button type="button" className="ox-create-agent" aria-label="Create agent" title="Create agent" onClick={() => setDialog('create')} disabled={loading || saving || agents === null}>
-          <Icon name="plus" size={24} />
-        </button>
-      </div>
+      {selected && !conversationsOnly && (
+        <TeamHierarchy team={team} agent={selected} models={models} busy={saving}
+          task={agentTasks.find(t => t.status === 'progress')?.title}
+          onSelect={selectAgent} onChange={patch => changeSetting(patch, 'Profile updated.')} />
+      )}
 
       <main className="ox-ai-main">
         {actionError && (
@@ -1065,11 +1093,7 @@ export default function AiTeamBackend({
           <div className="ox-tab-empty">
             <Icon name="users" size={30} />
             <h2>{scopedAgents.length === 0 ? 'No agents yet' : 'No agents in this department'}</h2>
-            <p>
-              {scopedAgents.length === 0
-                ? 'Create the first agent for this workspace. The roster is saved through the Rust backend.'
-                : `Create an agent in ${department}, or choose another department to see its AI team.`}
-            </p>
+            <p>Create an orchestrator or agent to start your team.</p>
             <button
               type="button"
               className="ox-btn ox-btn--primary"
@@ -1255,6 +1279,8 @@ export default function AiTeamBackend({
 
       {dialog && (
         <AgentFormDialogBackend
+          models={models}
+          team={team}
           mode={dialog}
           workspace={workspace}
           department={isCompany ? department : 'Personal'}
@@ -1264,7 +1290,7 @@ export default function AiTeamBackend({
         />
       )}
 
-      <DemoToast message={notice} onDismiss={() => setNotice('')} />
+      {!dialog && <DemoToast message={notice} onDismiss={() => setNotice('')} />}
     </div>
   );
 }

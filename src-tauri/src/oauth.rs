@@ -16,7 +16,7 @@ use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const OPENROUTER_KEY_SECRET: &str = "OPENROUTER_API_KEY";
+const OPENROUTER_KEY_SECRET: &str = "openrouter_api_key";
 const GITHUB_TOKEN_SECRET: &str = "GITHUB_TOKEN";
 
 #[derive(Clone, Debug)]
@@ -336,7 +336,13 @@ fn resolve_github_client_id(client_id: Option<String>) -> Result<String, String>
 }
 
 #[tauri::command]
-pub fn oauth_github_device_start(client_id: Option<String>) -> Result<Value, String> {
+pub async fn oauth_github_device_start(client_id: Option<String>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || oauth_github_device_start_blocking(client_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+pub fn oauth_github_device_start_blocking(client_id: Option<String>) -> Result<Value, String> {
     let cid = resolve_github_client_id(client_id)?;
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
@@ -375,7 +381,13 @@ pub fn oauth_github_device_start(client_id: Option<String>) -> Result<Value, Str
 }
 
 #[tauri::command]
-pub fn oauth_github_device_poll(
+pub async fn oauth_github_device_poll(client_id: Option<String>, device_code: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || oauth_github_device_poll_blocking(client_id, device_code))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+pub fn oauth_github_device_poll_blocking(
     client_id: Option<String>,
     device_code: String,
 ) -> Result<Value, String> {

@@ -1,3 +1,4 @@
+import ProviderLogin from './ProviderLogin';
 import { Copy, Ellipsis, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -414,6 +415,8 @@ export default function SettingsProvidersPanel() {
           )}
         </div>
       </div>
+
+      {available && <ProviderLogin refresh={loadProviders} />}
 
       {!available && (
         <div className="sp-inline-pad">

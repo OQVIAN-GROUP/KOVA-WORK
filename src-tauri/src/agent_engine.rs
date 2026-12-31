@@ -7696,7 +7696,7 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 .unwrap_or(false);
             if cancel {
                 let id = job_id.ok_or_else(|| "subagent_status cancel: true requires jobId".to_string())?;
-                let ok = crate::subagent_exec::bg_subagent_cancel(id);
+                let ok = crate::subagent_exec::bg_subagent_cancel(workspace_id, id);
                 return serde_json::to_string_pretty(&json!({ "cancelled": ok, "jobId": id }))
                     .map_err(|e| format!("Failed serializing subagent_status: {e}"));
             }
@@ -7706,7 +7706,7 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 .and_then(Value::as_u64)
                 .unwrap_or(0)
                 .min(30_000);
-            let status = crate::subagent_exec::bg_subagent_status(job_id, wait_ms);
+            let status = crate::subagent_exec::bg_subagent_status(workspace_id, job_id, wait_ms);
             serde_json::to_string_pretty(&status)
                 .map_err(|e| format!("Failed serializing subagent_status: {e}"))
         })(),
@@ -7940,7 +7940,7 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 if background {
                     let job_id = format!("subjob-{raw_id}");
                     let bg_cancel = Arc::new(AtomicBool::new(false));
-                    crate::subagent_exec::bg_subagent_register(&job_id, task, Arc::clone(&bg_cancel))?;
+                    crate::subagent_exec::bg_subagent_register(workspace_id, &job_id, task, Arc::clone(&bg_cancel))?;
                     let task_owned = task.to_string();
                     let ws_owned = workspace_id.to_string();
                     let raw_id_owned = raw_id.clone();
@@ -8016,7 +8016,7 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                             }
                             fields
                         });
-                        crate::subagent_exec::bg_subagent_finish(&job_id_t, outcome);
+                        crate::subagent_exec::bg_subagent_finish(&ws_owned, &job_id_t, &bg_cancel, outcome);
                     });
                     packet["background"] = json!(true);
                     packet["jobId"] = json!(job_id);
@@ -17177,36 +17177,30 @@ pub(crate) fn rewind_session_with_files_inner(
 ) -> Result<Value, String> {
     let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
     let events = list_events(&conn, session_id)?;
-    let checkpoint_ref = events
-        .iter()
-        .rev()
-        .find(|ev| ev.event_type == "turn_checkpoint" && ev.seq <= target_seq)
-        .or_else(|| {
-            events
-                .iter()
-                .find(|ev| ev.event_type == "turn_checkpoint" && ev.seq > target_seq)
-        })
+    let checkpoint_ref = events.iter()
+        .find(|ev| ev.event_type == "turn_checkpoint" && ev.seq == target_seq)
         .and_then(|ev| serde_json::from_str::<Value>(&ev.payload_json).ok())
-        .and_then(|v| v.get("gitRef").and_then(Value::as_str).map(ToString::to_string));
-    let mut files_rolled_back = false;
+        .and_then(|v| v.get("gitRef").and_then(Value::as_str).map(ToString::to_string))
+        .filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("No exact file checkpoint for this turn")?;
+    let session = get_session(&conn, session_id)?;
+    drop(conn);
     if rollback_files {
-        if let (Some(ref git_ref), Some(cwd)) = (&checkpoint_ref, repo_cwd.map(str::trim).filter(|s| !s.is_empty())) {
-            let repo_path = Path::new(cwd);
-            let verify = crate::util::no_window(Command::new("git"))
-                .args(["rev-parse", "--verify", git_ref])
-                .current_dir(repo_path)
-                .output()
-                .map_err(|e| format!("git verify failed: {e}"))?;
-            if verify.status.success() {
-                let checkout = crate::util::no_window(Command::new("git"))
-                    .args(["checkout", git_ref, "--", "."])
-                    .current_dir(repo_path)
-                    .output()
-                    .map_err(|e| format!("git checkout failed: {e}"))?;
-                files_rolled_back = checkout.status.success();
-            }
+        let repo = Path::new(repo_cwd.ok_or("Missing repository")?);
+        if repo.canonicalize().map_err(|e| e.to_string())? != Path::new(&session.repo_cwd).canonicalize().map_err(|e| e.to_string())? {
+            return Err("Checkpoint belongs to a different repository".into());
+        }
+        let checkout = crate::util::no_window(Command::new("git"))
+            .args(["checkout", &checkpoint_ref, "--", "."])
+            .current_dir(repo)
+            .output()
+            .map_err(|e| format!("git checkout failed: {e}"))?;
+        if !checkout.status.success() {
+            return Err("Git could not restore this checkpoint. Check the repository and snapshot.".into());
         }
     }
+    let files_rolled_back = rollback_files;
+    let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
     let payload = json!({
         "targetSeq": target_seq,
         "gitRef": checkpoint_ref,
@@ -17217,20 +17211,24 @@ pub(crate) fn rewind_session_with_files_inner(
 }
 
 #[tauri::command]
-pub fn engine_session_rewind_files(
+pub async fn engine_session_rewind_files(
     store: tauri::State<'_, AgentStoreState>,
+    engine_state: State<'_, AgentEngineState>,
     session_id: String,
     target_seq: i64,
     repo_cwd: Option<String>,
     rollback_files: bool,
 ) -> Result<Value, String> {
-    rewind_session_with_files_inner(
-        store.inner(),
-        &session_id,
-        target_seq,
-        repo_cwd.as_deref(),
-        rollback_files,
-    )
+    if rollback_files && engine_active_runs_list(engine_state)?.iter().any(|r| r["done"] != true) {
+        return Err("Finish active runs before restoring files.".into());
+    }
+    let store = store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if rollback_files {
+            crate::harness::resolve_trusted_repo_with_list(repo_cwd.clone(), &crate::harness::read_trusted_repos()?)?;
+        }
+        rewind_session_with_files_inner(&store, &session_id, target_seq, repo_cwd.as_deref(), rollback_files)
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -24189,6 +24187,7 @@ mod tests {
             assert!(status.success(), "git {args:?} failed");
         };
         git_ok(&["init", "-q"]);
+        git_ok(&["config", "core.autocrlf", "false"]);
         fs::write(dir.join("note.txt"), "v1\n").unwrap();
         git_ok(&["add", "note.txt"]);
         git_ok(&[
@@ -24217,6 +24216,8 @@ mod tests {
             .unwrap();
             s
         };
+        assert!(rewind_session_with_files_inner(&store, &sess.id, 99, Some(&dir.to_string_lossy()), true).is_err());
+        assert!(rewind_session_with_files_inner(&store, &sess.id, 1, Some("."), true).is_err());
         let res = rewind_session_with_files_inner(
             &store,
             &sess.id,
