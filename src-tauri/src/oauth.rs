@@ -19,6 +19,11 @@ use std::time::{Duration, Instant};
 const OPENROUTER_KEY_SECRET: &str = "openrouter_api_key";
 const GITHUB_TOKEN_SECRET: &str = "GITHUB_TOKEN";
 
+/// Default upstream base URL for the OpenRouter PKCE token exchange.
+const OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
+/// Default upstream base URL for the GitHub device flow endpoints.
+pub(crate) const GITHUB_BASE_URL: &str = "https://github.com";
+
 #[derive(Clone, Debug)]
 struct OAuthStatus {
     state: String,
@@ -152,11 +157,16 @@ fn open_system_browser(url: &str) -> bool {
     }
 }
 
-fn exchange_openrouter_code(code: &str, verifier: &str) -> Result<String, String> {
+fn exchange_openrouter_code(code: &str, verifier: &str, base_url: &str) -> Result<String, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(|e| format!("Failed building HTTP client: {e}"))?;
+    let base = if base_url.is_empty() {
+        OPENROUTER_BASE_URL
+    } else {
+        base_url
+    };
     let payload = json!({
         "code": code,
         "code_verifier": verifier,
@@ -164,7 +174,7 @@ fn exchange_openrouter_code(code: &str, verifier: &str) -> Result<String, String
     })
     .to_string();
     let resp = client
-        .post("https://openrouter.ai/api/v1/auth/keys")
+        .post(format!("{base}/auth/keys"))
         .header("Content-Type", "application/json")
         .body(payload)
         .send()
@@ -245,7 +255,7 @@ pub fn openrouter_oauth_login(open_browser: bool, timeout_secs: u64) -> Result<V
     }
     eprintln!("Open this URL to authorize OpenRouter:\n{auth_url}");
     let code = wait_for_loopback_code(listener, Duration::from_secs(timeout_secs.clamp(30, 300)))?;
-    let key = exchange_openrouter_code(&code, &verifier)?;
+    let key = exchange_openrouter_code(&code, &verifier, OPENROUTER_BASE_URL)?;
     crate::secrets::write_secret_internal(OPENROUTER_KEY_SECRET, &key)?;
     Ok(json!({
         "ok": true,
@@ -275,7 +285,7 @@ pub fn oauth_openrouter_start() -> Result<Value, String> {
     let _ = open_system_browser(&auth_url);
     std::thread::spawn(move || {
         let outcome = wait_for_loopback_code(listener, Duration::from_secs(180))
-            .and_then(|code| exchange_openrouter_code(&code, &verifier))
+            .and_then(|code| exchange_openrouter_code(&code, &verifier, OPENROUTER_BASE_URL))
             .and_then(|key| {
                 crate::secrets::write_secret_internal(OPENROUTER_KEY_SECRET, &key)?;
                 Ok(OPENROUTER_KEY_SECRET.to_string())
@@ -337,19 +347,22 @@ fn resolve_github_client_id(client_id: Option<String>) -> Result<String, String>
 
 #[tauri::command]
 pub async fn oauth_github_device_start(client_id: Option<String>) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || oauth_github_device_start_blocking(client_id))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        oauth_github_device_start_blocking(client_id, GITHUB_BASE_URL)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-pub fn oauth_github_device_start_blocking(client_id: Option<String>) -> Result<Value, String> {
+pub fn oauth_github_device_start_blocking(client_id: Option<String>, base_url: &str) -> Result<Value, String> {
     let cid = resolve_github_client_id(client_id)?;
+    let base = if base_url.is_empty() { GITHUB_BASE_URL } else { base_url };
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| format!("Failed building HTTP client: {e}"))?;
     let resp = client
-        .post("https://github.com/login/device/code")
+        .post(format!("{base}/login/device/code"))
         .header("Accept", "application/json")
         .form(&[("client_id", cid.as_str()), ("scope", "read:user")])
         .send()
@@ -382,7 +395,9 @@ pub fn oauth_github_device_start_blocking(client_id: Option<String>) -> Result<V
 
 #[tauri::command]
 pub async fn oauth_github_device_poll(client_id: Option<String>, device_code: String) -> Result<Value, String> {
-    tauri::async_runtime::spawn_blocking(move || oauth_github_device_poll_blocking(client_id, device_code))
+    tauri::async_runtime::spawn_blocking(move || {
+        oauth_github_device_poll_blocking(client_id, device_code, GITHUB_BASE_URL)
+    })
         .await
         .map_err(|e| e.to_string())?
 }
@@ -390,14 +405,16 @@ pub async fn oauth_github_device_poll(client_id: Option<String>, device_code: St
 pub fn oauth_github_device_poll_blocking(
     client_id: Option<String>,
     device_code: String,
+    base_url: &str,
 ) -> Result<Value, String> {
     let cid = resolve_github_client_id(client_id)?;
+    let base = if base_url.is_empty() { GITHUB_BASE_URL } else { base_url };
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
         .build()
         .map_err(|e| format!("Failed building HTTP client: {e}"))?;
     let resp = client
-        .post("https://github.com/login/oauth/access_token")
+        .post(format!("{base}/login/oauth/access_token"))
         .header("Accept", "application/json")
         .form(&[
             ("client_id", cid.as_str()),
@@ -440,6 +457,8 @@ pub fn oauth_github_device_poll_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
+    use std::thread;
 
     #[test]
     fn pkce_pair_is_valid_s256_and_url_safe() {
@@ -471,5 +490,112 @@ mod tests {
         assert!(url.contains("callback_url=http%3A%2F%2F127.0.0.1%3A4321%2Fcallback"));
         assert!(url.contains("code_challenge=chal_1-2"));
         assert!(url.contains("code_challenge_method=S256"));
+    }
+
+    /// Spawns a loopback HTTP server that returns `scripted` responses in order
+    /// for each incoming request. Used to emulate OAuth upstreams offline with
+    /// no external network calls.
+    fn spawn_loopback_http_server(scripted: Vec<String>) -> (u16, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handle = thread::spawn(move || {
+            for body in scripted {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let mut raw = Vec::new();
+                loop {
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&buf[..n]);
+                    if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+        (port, handle)
+    }
+
+    #[test]
+    fn openrouter_pkce_flow_exchanges_code_over_loopback() {
+        let key_body = r#"{"key":"sk-or-v1-test1234567890abcdef"}"#;
+        let (port, _server) = spawn_loopback_http_server(vec![key_body.to_string()]);
+        let base = format!("http://127.0.0.1:{port}");
+        let key = exchange_openrouter_code("auth-code-123", "verifier-abc", &base).unwrap();
+        assert_eq!(key, "sk-or-v1-test1234567890abcdef");
+        drop(_server);
+    }
+
+    #[test]
+    fn github_device_flow_succeeds_over_loopback() {
+        let start_body =
+            r#"{"device_code":"dev-1","user_code":"USER-1","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#;
+        let token_body = r#"{"access_token":"gho_test1234567890abcdef","token_type":"bearer","scope":"read:user"}"#;
+        let (port, _server) = spawn_loopback_http_server(vec![
+            start_body.to_string(),
+            token_body.to_string(),
+        ]);
+        let base = format!("http://127.0.0.1:{port}");
+        let start = oauth_github_device_start_blocking(Some("test-client-id".to_string()), &base).unwrap();
+        let device_code = start["deviceCode"].as_str().unwrap().to_string();
+        assert!(!device_code.is_empty());
+        let res =
+            oauth_github_device_poll_blocking(Some("test-client-id".to_string()), device_code, &base).unwrap();
+        assert_eq!(res["state"].as_str(), Some("completed"));
+        assert_eq!(res["secretName"].as_str(), Some("GITHUB_TOKEN"));
+        drop(_server);
+    }
+
+    #[test]
+    fn github_device_flow_pending_and_slow_down() {
+        let start_body =
+            r#"{"device_code":"dev-2","user_code":"USER-2","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#;
+        let (port, _server) = spawn_loopback_http_server(vec![
+            start_body.to_string(),
+            r#"{"error":"authorization_pending"}"#.to_string(),
+            r#"{"error":"slow_down"}"#.to_string(),
+        ]);
+        let base = format!("http://127.0.0.1:{port}");
+        oauth_github_device_start_blocking(Some("test-client-id".to_string()), &base).unwrap();
+        let res = oauth_github_device_poll_blocking(Some("test-client-id".to_string()), "dev-2".to_string(), &base)
+            .unwrap();
+        assert_eq!(res["state"].as_str(), Some("pending"));
+        let res2 = oauth_github_device_poll_blocking(Some("test-client-id".to_string()), "dev-2".to_string(), &base)
+            .unwrap();
+        assert_eq!(res2["state"].as_str(), Some("pending"));
+        drop(_server);
+    }
+
+    #[test]
+    fn github_device_flow_denied_and_expired() {
+        let start_body =
+            r#"{"device_code":"dev-3","user_code":"USER-3","verification_uri":"https://github.com/login/device","expires_in":900,"interval":5}"#;
+        let (port, _server) = spawn_loopback_http_server(vec![
+            start_body.to_string(),
+            r#"{"error":"access_denied"}"#.to_string(),
+            r#"{"error":"expired_token"}"#.to_string(),
+        ]);
+        let base = format!("http://127.0.0.1:{port}");
+        oauth_github_device_start_blocking(Some("test-client-id".to_string()), &base).unwrap();
+        let res = oauth_github_device_poll_blocking(Some("test-client-id".to_string()), "dev-3".to_string(), &base)
+            .unwrap();
+        assert_eq!(res["state"].as_str(), Some("failed"));
+        assert_eq!(res["error"].as_str(), Some("access_denied"));
+        let res2 = oauth_github_device_poll_blocking(Some("test-client-id".to_string()), "dev-3".to_string(), &base)
+            .unwrap();
+        assert_eq!(res2["state"].as_str(), Some("failed"));
+        assert_eq!(res2["error"].as_str(), Some("expired_token"));
+        drop(_server);
     }
 }
