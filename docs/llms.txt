@@ -1,20 +1,20 @@
 # KOVA AGENT
 
-> KOVA AGENT is a shared AI virtual office and native Rust agent harness built by OQVIAN.
+> KOVA AGENT is a native Rust multi-model autonomous coding agent and desktop workspace built by OQVIAN.
 > Current version: 0.10.2
 
 ## Architecture
 
-- Backend (`src-tauri/`): Native Rust / Tauri v2 (20 modules, SQLite WAL, `portable-pty`, `ox-ctx` MCP binary).
-- Frontend (`frontend-upgrade/`): Modern React + TypeScript workspace UI.
+- Backend (`src-tauri/`): Native Rust / Tauri v2 (SQLite WAL, `portable-pty`, `ox-ctx` MCP binary, headless `kova` CLI, stdio `kova acp` server).
+- Frontend (`frontend-upgrade/`): Modern React 18 + TypeScript + Vite workspace UI.
 - API Contract: `docs/BACKEND-API.md`
 
 ## Core Capabilities
 
-- Token-saving `ox-ctx` MCP server (`ox_repo_map`, `ox_trim_output`, `ox_read_slice`, `ox_symbol_search`).
-- Closed-loop Agent Harness (git worktrees, verification gates, file-ownership leases, loop guard, budgets, typed handoffs, checkpoints & rollback).
-- Isolated `Company` vs `Personal` workspaces across Hive, People, Messaging (with Vault-backed SMTP), Meetings, and Usage/Cost tracking.
-- Cross-platform desktop control MCP support (DeskDive & FreeFall) for Linux, Windows, and macOS.
+- Multi-model native harness: OpenAI `/v1/responses` (encrypted reasoning), Anthropic extended thinking + interleaved thinking, Gemini 2.5/3 `thoughtSignature` + JSON Schema sanitizer, OpenAI-compat `reasoning_content` round-tripping, per-family prompt overrides, and mid-run cross-protocol failover.
+- Coding engine: 5-tier fuzzy `edit_file`, auxiliary-LLM semantic compaction, concurrent git-worktree isolated code-writing subagents (up to 24 turns, auto-cleanup on empty diffs), kernel sandboxing (`bwrap`/Landlock/Seatbelt), and full lifecycle hooks.
+- Platform & distribution: headless `kova run` CLI, `kova acp` editor protocol, VS Code extension (`extensions/vscode/`), official GitHub Action (`.github/actions/kova-action/`), `kova skill` / `kova mcp` / `kova bug-report`, 1-line installers (`scripts/install.sh`, `scripts/install.ps1`), and Homebrew formula (`packaging/homebrew/kova.rb`).
+- Extensibility: live MCP `list_changed` invalidation, hot-reloaded skills and custom slash commands, opt-in auxiliary-LLM post-task distillation, background job worker, and messaging gateways.
 
 ## Repository
 

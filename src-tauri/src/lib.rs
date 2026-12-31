@@ -1,3 +1,4 @@
+pub mod acp;
 pub mod agent_engine;
 pub mod agent_exec;
 pub mod agent_store;

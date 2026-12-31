@@ -1,0 +1,112 @@
+name: "KOVA Run"
+description: "Run the headless KOVA coding agent CLI in CI or on pull requests."
+author: "OQVIAN"
+
+inputs:
+  prompt:
+    description: "Prompt or task instruction for KOVA"
+    required: true
+  provider:
+    description: "Provider id (e.g. openai-api, anthropic-api, gemini-api, openrouter)"
+    required: false
+    default: "openai-api"
+  model:
+    description: "Optional model id override"
+    required: false
+    default: ""
+  permission-mode:
+    description: "Permission mode: plan | ask | manual | accept_edits | bypass"
+    required: false
+    default: "plan"
+  effort:
+    description: "Reasoning effort: auto | low | medium | high"
+    required: false
+    default: "medium"
+  max-turns:
+    description: "Maximum agent turns"
+    required: false
+    default: "12"
+  cwd:
+    description: "Working directory / repository root"
+    required: false
+    default: "."
+  agent:
+    description: "Optional custom agent persona name"
+    required: false
+    default: ""
+  kova-version:
+    description: "KOVA CLI release tag (or 'latest')"
+    required: false
+    default: "latest"
+  post-pr-comment:
+    description: "Post the agent's final output as a PR comment (true/false)"
+    required: false
+    default: "false"
+  github-token:
+    description: "GitHub token used when post-pr-comment is true"
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  output-file:
+    description: "Path to the saved markdown output"
+    value: ${{ steps.run.outputs.output-file }}
+  exit-code:
+    description: "Exit code returned by kova run"
+    value: ${{ steps.run.outputs.exit-code }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install kova CLI
+      shell: bash
+      env:
+        KOVA_VERSION: ${{ inputs.kova-version == 'latest' && '' || inputs.kova-version }}
+      run: |
+        set -euo pipefail
+        if ! command -v kova >/dev/null 2>&1; then
+          KOVA_INSTALL_DIR="$RUNNER_TEMP/kova-bin" bash "$GITHUB_ACTION_PATH/../../../scripts/install.sh"
+          echo "$RUNNER_TEMP/kova-bin" >> "$GITHUB_PATH"
+        fi
+
+    - name: Run kova
+      id: run
+      shell: bash
+      env:
+        INPUT_PROMPT: ${{ inputs.prompt }}
+        INPUT_PROVIDER: ${{ inputs.provider }}
+        INPUT_MODEL: ${{ inputs.model }}
+        INPUT_PERMISSION_MODE: ${{ inputs.permission-mode }}
+        INPUT_EFFORT: ${{ inputs.effort }}
+        INPUT_MAX_TURNS: ${{ inputs.max-turns }}
+        INPUT_CWD: ${{ inputs.cwd }}
+        INPUT_AGENT: ${{ inputs.agent }}
+      run: |
+        set +e
+        OUT_FILE="$RUNNER_TEMP/kova-output.md"
+        ARGS=(run --cwd "$INPUT_CWD" --provider "$INPUT_PROVIDER" --permission-mode "$INPUT_PERMISSION_MODE" --effort "$INPUT_EFFORT" --max-turns "$INPUT_MAX_TURNS" --output "$OUT_FILE")
+        if [ -n "$INPUT_MODEL" ]; then
+          ARGS+=(--model "$INPUT_MODEL")
+        fi
+        if [ -n "$INPUT_AGENT" ]; then
+          ARGS+=(--agent "$INPUT_AGENT")
+        fi
+        ARGS+=("$INPUT_PROMPT")
+        kova "${ARGS[@]}"
+        CODE=$?
+        echo "exit-code=$CODE" >> "$GITHUB_OUTPUT"
+        echo "output-file=$OUT_FILE" >> "$GITHUB_OUTPUT"
+        exit "$CODE"
+
+    - name: Post PR comment
+      if: inputs.post-pr-comment == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        OUT_FILE: ${{ steps.run.outputs.output-file }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        if [ -f "$OUT_FILE" ] && [ -s "$OUT_FILE" ]; then
+          gh pr comment "$PR_NUMBER" --body-file "$OUT_FILE"
+        fi

@@ -1,0 +1,67 @@
+{
+  "name": "kova-agent",
+  "displayName": "KOVA Agent",
+  "description": "Run KOVA's multi-model autonomous coding agent directly from VS Code.",
+  "version": "0.10.2",
+  "publisher": "oqvian",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Other"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onCommand:kova.runTask",
+    "onCommand:kova.askActiveFile",
+    "onCommand:kova.reviewSelection",
+    "onCommand:kova.doctor"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "kova.runTask",
+        "title": "KOVA: Run Task"
+      },
+      {
+        "command": "kova.askActiveFile",
+        "title": "KOVA: Ask About Active File"
+      },
+      {
+        "command": "kova.reviewSelection",
+        "title": "KOVA: Review Selection"
+      },
+      {
+        "command": "kova.doctor",
+        "title": "KOVA: Run Doctor"
+      }
+    ],
+    "configuration": {
+      "title": "KOVA",
+      "properties": {
+        "kova.binaryPath": {
+          "type": "string",
+          "default": "kova",
+          "description": "Path to the headless kova CLI binary."
+        },
+        "kova.provider": {
+          "type": "string",
+          "default": "openai-api",
+          "description": "Default provider id passed to kova run."
+        },
+        "kova.model": {
+          "type": "string",
+          "default": "",
+          "description": "Optional model id override passed to kova run."
+        },
+        "kova.permissionMode": {
+          "type": "string",
+          "enum": ["plan", "ask", "manual", "accept_edits", "bypass"],
+          "default": "plan",
+          "description": "Permission mode for kova run."
+        }
+      }
+    }
+  }
+}

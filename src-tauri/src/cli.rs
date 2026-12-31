@@ -35,6 +35,12 @@ USAGE:
     kova sessions list [--cwd <DIR>] [--json]
     kova sessions show <id> [--json]
     kova doctor [--cwd <DIR>] [--json]
+    kova acp
+    kova skill list [--cwd <DIR>] [--json]
+    kova skill add <SOURCE> [--name <SLUG>] [--repo] [--cwd <DIR>]
+    kova mcp list [--cwd <DIR>] [--json]
+    kova mcp add <ID> (--command <CMD> [--arg <A>...] | --url <URL>) [--cwd <DIR>]
+    kova bug-report [--cwd <DIR>] [--session <ID>] [--output <PATH>]
 
 RUN OPTIONS:
     --cwd <DIR>                 Working directory / repository root (default: current directory)
@@ -932,8 +938,439 @@ pub fn run_if_requested() -> Option<i32> {
         Some("run") => Some(run_from_args(&args[2..])),
         Some("sessions") => Some(run_sessions_command(&args[2..])),
         Some("doctor") => Some(run_doctor_command(&args[2..])),
+        Some("acp") => Some(crate::acp::run_acp_stdio()),
+        Some("skill") => Some(run_skill_command(&args[2..])),
+        Some("mcp") => Some(run_mcp_command(&args[2..])),
+        Some("bug-report") => Some(run_bug_report_command(&args[2..])),
         _ => None,
     }
+}
+
+fn sanitize_registry_slug(raw: &str) -> Result<String, String> {
+    let cleaned: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .take(64)
+        .collect();
+    if cleaned.is_empty() || cleaned.contains("..") {
+        return Err(format!("invalid name/id '{raw}' (use letters, digits, '-' or '_')"));
+    }
+    Ok(cleaned)
+}
+
+pub(crate) fn install_skill_from_content(
+    base_dir: &Path,
+    slug: &str,
+    content: &str,
+) -> Result<PathBuf, String> {
+    let clean_slug = sanitize_registry_slug(slug)?;
+    if content.trim().is_empty() {
+        return Err("SKILL.md is empty".into());
+    }
+    if crate::extensions::looks_like_raw_secret(content) {
+        return Err("refusing to install skill containing secret-like content".into());
+    }
+    let dir = base_dir.join("skills").join(&clean_slug);
+    let target = dir.join("SKILL.md");
+    crate::util::atomic_write_bytes(&target, content.as_bytes())?;
+    Ok(target)
+}
+
+fn discover_skill_files_in_dirs(dirs: &[PathBuf]) -> Vec<Value> {
+    let mut out = Vec::new();
+    for root in dirs {
+        let Ok(entries) = fs::read_dir(root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let skill_md = path.join("SKILL.md");
+            if skill_md.is_file() {
+                let name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                out.push(json!({
+                    "name": name,
+                    "path": skill_md.display().to_string(),
+                    "root": root.display().to_string(),
+                }));
+            }
+        }
+    }
+    out
+}
+
+pub fn run_skill_command(args: &[String]) -> i32 {
+    let sub = args.first().map(String::as_str).unwrap_or("list");
+    let mut cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut as_json = false;
+    let mut repo_scope = false;
+    let mut explicit_name: Option<String> = None;
+    let mut positional = Vec::new();
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cwd" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    cwd = PathBuf::from(v);
+                }
+            }
+            "--name" => {
+                i += 1;
+                explicit_name = args.get(i).cloned();
+            }
+            "--repo" => repo_scope = true,
+            "--json" => as_json = true,
+            other if !other.starts_with('-') => positional.push(other.to_string()),
+            other => {
+                eprintln!("error: unknown skill option '{other}'");
+                return EXIT_USAGE;
+            }
+        }
+        i += 1;
+    }
+    match sub {
+        "list" => {
+            let mut roots = vec![cwd.join(".kova/skills"), cwd.join(".claude/skills")];
+            if let Some(home) = dirs::home_dir() {
+                roots.push(home.join(".kova/skills"));
+                roots.push(home.join(".claude/skills"));
+            }
+            let found = discover_skill_files_in_dirs(&roots);
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&found).unwrap_or_else(|_| "[]".into()));
+            } else if found.is_empty() {
+                println!("No skills found.");
+            } else {
+                for item in &found {
+                    println!(
+                        "{}\t{}",
+                        item["name"].as_str().unwrap_or(""),
+                        item["path"].as_str().unwrap_or("")
+                    );
+                }
+            }
+            EXIT_OK
+        }
+        "add" => {
+            let Some(source) = positional.first() else {
+                eprintln!("error: 'kova skill add <SOURCE>' requires a path or https:// git URL");
+                return EXIT_USAGE;
+            };
+            let base_dir = if repo_scope {
+                cwd.join(".kova")
+            } else if let Some(home) = dirs::home_dir() {
+                home.join(".kova")
+            } else {
+                cwd.join(".kova")
+            };
+            let src_path = Path::new(source);
+            let temp_clone = if source.starts_with("https://") {
+                let tmp = std::env::temp_dir().join(format!(
+                    "kova-skill-clone-{}",
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0)
+                ));
+                let status = crate::util::no_window(std::process::Command::new("git"))
+                    .args(["clone", "--depth", "1", source])
+                    .arg(&tmp)
+                    .status();
+                match status {
+                    Ok(s) if s.success() => Some(tmp),
+                    _ => {
+                        let _ = fs::remove_dir_all(&tmp);
+                        eprintln!("error: failed cloning skill source '{source}'");
+                        return EXIT_RUNTIME_ERROR;
+                    }
+                }
+            } else {
+                None
+            };
+            let skill_file = if let Some(ref tmp) = temp_clone {
+                tmp.join("SKILL.md")
+            } else if src_path.is_dir() {
+                src_path.join("SKILL.md")
+            } else {
+                src_path.to_path_buf()
+            };
+            let content = match fs::read_to_string(&skill_file) {
+                Ok(c) => c,
+                Err(e) => {
+                    if let Some(tmp) = temp_clone {
+                        let _ = fs::remove_dir_all(tmp);
+                    }
+                    eprintln!("error: failed reading '{}': {e}", skill_file.display());
+                    return EXIT_RUNTIME_ERROR;
+                }
+            };
+            if let Some(tmp) = temp_clone {
+                let _ = fs::remove_dir_all(tmp);
+            }
+            let slug = explicit_name
+                .or_else(|| {
+                    source
+                        .trim_end_matches('/')
+                        .rsplit('/')
+                        .next()
+                        .map(|s| s.trim_end_matches(".git").to_string())
+                })
+                .unwrap_or_else(|| "skill".to_string());
+            match install_skill_from_content(&base_dir, &slug, &content) {
+                Ok(dest) => {
+                    println!("Installed skill to {}", dest.display());
+                    EXIT_OK
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    EXIT_RUNTIME_ERROR
+                }
+            }
+        }
+        other => {
+            eprintln!("error: unknown skill subcommand '{other}' (expected 'list' or 'add')");
+            EXIT_USAGE
+        }
+    }
+}
+
+pub(crate) fn add_mcp_server_to_file(
+    config_path: &Path,
+    id: &str,
+    entry: Value,
+) -> Result<(), String> {
+    let clean_id = sanitize_registry_slug(id)?;
+    let mut root = fs::read_to_string(config_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({ "mcpServers": {} }));
+    if !root.get("mcpServers").is_some_and(Value::is_object) {
+        root["mcpServers"] = json!({});
+    }
+    if let Some(servers) = root.get_mut("mcpServers").and_then(Value::as_object_mut) {
+        servers.insert(clean_id, entry);
+    }
+    let bytes = serde_json::to_vec_pretty(&root).map_err(|e| format!("serialize failed: {e}"))?;
+    crate::util::atomic_write_bytes(config_path, &bytes)
+}
+
+fn read_mcp_servers_redacted(config_path: &Path) -> Vec<Value> {
+    let Ok(raw) = fs::read_to_string(config_path) else {
+        return Vec::new();
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    let Some(servers) = val.get("mcpServers").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    servers
+        .iter()
+        .map(|(id, cfg)| {
+            let env_keys: Vec<String> = cfg
+                .get("env")
+                .and_then(Value::as_object)
+                .map(|m| m.keys().cloned().collect())
+                .unwrap_or_default();
+            json!({
+                "id": id,
+                "command": cfg.get("command").cloned().unwrap_or(Value::Null),
+                "url": cfg.get("url").cloned().unwrap_or(Value::Null),
+                "envKeys": env_keys,
+                "source": config_path.display().to_string(),
+            })
+        })
+        .collect()
+}
+
+pub fn run_mcp_command(args: &[String]) -> i32 {
+    let sub = args.first().map(String::as_str).unwrap_or("list");
+    let mut cwd: Option<PathBuf> = None;
+    let mut as_json = false;
+    let mut cmd: Option<String> = None;
+    let mut url: Option<String> = None;
+    let mut cmd_args: Vec<String> = Vec::new();
+    let mut positional: Vec<String> = Vec::new();
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cwd" => {
+                i += 1;
+                cwd = args.get(i).map(PathBuf::from);
+            }
+            "--command" => {
+                i += 1;
+                cmd = args.get(i).cloned();
+            }
+            "--arg" => {
+                i += 1;
+                if let Some(v) = args.get(i) {
+                    cmd_args.push(v.clone());
+                }
+            }
+            "--url" => {
+                i += 1;
+                url = args.get(i).cloned();
+            }
+            "--json" => as_json = true,
+            other if !other.starts_with('-') => positional.push(other.to_string()),
+            other => {
+                eprintln!("error: unknown mcp option '{other}'");
+                return EXIT_USAGE;
+            }
+        }
+        i += 1;
+    }
+    match sub {
+        "list" => {
+            let mut items = Vec::new();
+            let repo_dir = cwd.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+            items.extend(read_mcp_servers_redacted(&repo_dir.join(".kova/mcp.json")));
+            if let Some(home) = dirs::home_dir() {
+                items.extend(read_mcp_servers_redacted(&home.join(".kova/mcp.json")));
+            }
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".into()));
+            } else if items.is_empty() {
+                println!("No MCP servers configured in .kova/mcp.json.");
+            } else {
+                for s in &items {
+                    println!(
+                        "{}\t{}",
+                        s["id"].as_str().unwrap_or(""),
+                        s["command"]
+                            .as_str()
+                            .or_else(|| s["url"].as_str())
+                            .unwrap_or("")
+                    );
+                }
+            }
+            EXIT_OK
+        }
+        "add" => {
+            let Some(id) = positional.first() else {
+                eprintln!("error: 'kova mcp add <ID> (--command <CMD> | --url <URL>)' requires an id");
+                return EXIT_USAGE;
+            };
+            let entry = if let Some(u) = url {
+                json!({ "url": u })
+            } else if let Some(c) = cmd {
+                json!({ "command": c, "args": cmd_args })
+            } else {
+                eprintln!("error: provide either --command <CMD> or --url <URL>");
+                return EXIT_USAGE;
+            };
+            let target_path = if let Some(dir) = cwd {
+                dir.join(".kova/mcp.json")
+            } else if let Some(home) = dirs::home_dir() {
+                home.join(".kova/mcp.json")
+            } else {
+                PathBuf::from(".kova/mcp.json")
+            };
+            match add_mcp_server_to_file(&target_path, id, entry) {
+                Ok(()) => {
+                    println!("Added MCP server '{id}' to {}", target_path.display());
+                    EXIT_OK
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    EXIT_RUNTIME_ERROR
+                }
+            }
+        }
+        other => {
+            eprintln!("error: unknown mcp subcommand '{other}' (expected 'list' or 'add')");
+            EXIT_USAGE
+        }
+    }
+}
+
+pub(crate) fn build_redacted_bug_report(
+    cwd: Option<&Path>,
+    session_id: Option<&str>,
+    store: Option<&AgentStoreState>,
+) -> Value {
+    let mut session_summary = Value::Null;
+    if let (Some(sid), Some(st)) = (session_id, store) {
+        if let Ok(conn) = st.0.lock() {
+            if let Ok(sess) = get_session(&conn, sid) {
+                let events = list_events(&conn, sid).unwrap_or_default();
+                let mut counts: std::collections::BTreeMap<String, usize> =
+                    std::collections::BTreeMap::new();
+                let mut last_error: Option<String> = None;
+                for ev in &events {
+                    *counts.entry(ev.event_type.clone()).or_insert(0) += 1;
+                    if let Ok(val) = serde_json::from_str::<Value>(&ev.payload_json) {
+                        if let Some(err) = val.get("error").and_then(Value::as_str) {
+                            last_error = Some(crate::secrets::scrub_credential_patterns(err));
+                        }
+                    }
+                }
+                session_summary = json!({
+                    "id": sess.id,
+                    "title": sess.title,
+                    "headSeq": sess.head_seq,
+                    "eventCounts": counts,
+                    "lastError": last_error,
+                });
+            }
+        }
+    }
+    json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "cwdExists": cwd.is_some_and(Path::is_dir),
+        "session": session_summary,
+    })
+}
+
+pub fn run_bug_report_command(args: &[String]) -> i32 {
+    let mut cwd: Option<PathBuf> = None;
+    let mut session_id: Option<String> = None;
+    let mut output_path: Option<PathBuf> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--cwd" => {
+                i += 1;
+                cwd = args.get(i).map(PathBuf::from);
+            }
+            "--session" => {
+                i += 1;
+                session_id = args.get(i).cloned();
+            }
+            "--output" => {
+                i += 1;
+                output_path = args.get(i).map(PathBuf::from);
+            }
+            other => {
+                eprintln!("error: unknown bug-report option '{other}'");
+                return EXIT_USAGE;
+            }
+        }
+        i += 1;
+    }
+    let store = AgentStoreState::init().ok();
+    let report = build_redacted_bug_report(cwd.as_deref(), session_id.as_deref(), store.as_ref());
+    let text = serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".into());
+    if let Some(out) = output_path {
+        if let Err(e) = crate::util::atomic_write_bytes(&out, text.as_bytes()) {
+            eprintln!("error: failed writing bug report: {e}");
+            return EXIT_RUNTIME_ERROR;
+        }
+        println!("Wrote redacted diagnostic bundle to {}", out.display());
+    } else {
+        println!("{text}");
+    }
+    EXIT_OK
 }
 
 fn run_from_args(args: &[String]) -> i32 {
@@ -959,12 +1396,16 @@ pub fn run_cli_binary() -> i32 {
         Some("run") => run_from_args(&args[2..]),
         Some("sessions") => run_sessions_command(&args[2..]),
         Some("doctor") => run_doctor_command(&args[2..]),
+        Some("acp") => crate::acp::run_acp_stdio(),
+        Some("skill") => run_skill_command(&args[2..]),
+        Some("mcp") => run_mcp_command(&args[2..]),
+        Some("bug-report") => run_bug_report_command(&args[2..]),
         Some("-h") | Some("--help") | Some("help") | None => {
             print!("{USAGE}");
             EXIT_OK
         }
         Some(other) => {
-            eprintln!("error: unknown command '{other}'. Expected 'run', 'sessions', or 'doctor'.");
+            eprintln!("error: unknown command '{other}'. Expected 'run', 'sessions', 'doctor', 'acp', 'skill', 'mcp', or 'bug-report'.");
             eprintln!("\n{USAGE}");
             EXIT_USAGE
         }
@@ -1203,5 +1644,38 @@ mod tests {
             serde_json::from_str::<Value>(&json_report).unwrap()["platform"],
             "linux"
         );
+    }
+
+    #[test]
+    fn skill_mcp_and_bug_report_helpers_work_and_redact() {
+        let dir = std::env::temp_dir().join(format!(
+            "kova-cli-platform-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let dest = install_skill_from_content(&dir, "my-skill!", "---\nname: my-skill\n---\n# Hi\n").unwrap();
+        assert!(dest.is_file());
+        let listed = discover_skill_files_in_dirs(&[dir.join("skills")]);
+        assert_eq!(listed.len(), 1);
+        assert!(install_skill_from_content(&dir, "bad", "apiKey=sk-1234567890abcdefghijklmnop").is_err());
+
+        let mcp_path = dir.join(".kova/mcp.json");
+        add_mcp_server_to_file(&mcp_path, "fs", json!({ "command": "npx", "args": ["-y", "server"], "env": { "SECRET_TOKEN": "hidden" } })).unwrap();
+        let servers = read_mcp_servers_redacted(&mcp_path);
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0]["id"], "fs");
+        assert_eq!(servers[0]["envKeys"], json!(["SECRET_TOKEN"]));
+        assert!(!servers[0].to_string().contains("hidden"));
+
+        let report = build_redacted_bug_report(Some(&dir), None, None);
+        assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(report["cwdExists"], true);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
