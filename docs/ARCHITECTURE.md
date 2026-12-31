@@ -76,6 +76,7 @@ src-tauri/
     scheduler.rs           Natural-language UTC scheduler & due-mission runner
     job_queue.rs           SQLite-backed async worker job queue (jobs.db, mission_id link)
     job_worker.rs          Bounded background job worker: claims jobs, runs them via agent_engine, updates schedules.json (Issue #427)
+    subagent_exec.rs       Isolated read-only child loop for spawn_subagent execute:true: clean history, turn cap, timeout, cancellation (Issue #429)
     usage.rs               Bounded JSONL ingest, runaway-loop detection & cost summary
     bundle.rs              Zero-secret strict-allowlist workspace bundle export/import
     relay.rs / webhooks.rs Loopback Shared Office relay & webhook listener

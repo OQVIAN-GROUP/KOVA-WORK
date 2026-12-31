@@ -1,0 +1,700 @@
+{
+  "issue": 431,
+  "title": "[QA/Release] Verify v0.10.0 signed in-app auto-updater, Exa web_search, MCP auto-discovery & compaction",
+  "date": "2026-12-31",
+  "tester": "@hsaif2208-a11y",
+  "host": {
+    "os": "Windows 11 Home 10.0.26300 x64",
+    "linux": "BLOCKED - no Linux host/WSL/Docker on this QA box; the v0.10.0 AppImage was verified statically only (ELF64, AppImage type 2, squashfs 4.0/zstd at offset 194183, sha256 == GitHub digest, minisign signature valid)"
+  },
+  "releaseUnderTest": {
+    "requested": "v0.10.0",
+    "latestAtTestTime": "v0.10.2 (released 2026-12-30T17:16:52Z)",
+    "note": "The issue names the v0.10.0 artifacts; they were downloaded from GitHub release v0.10.0 and verified, and the installed v0.10.0 exe was then updated live to the current latest (v0.10.2) through the real /releases/latest/download/latest.json endpoint. Feature checks ran on the installed v0.10.2 exe (the version that the live updater installs)."
+  },
+  "staticV0100": {
+    "tag": "v0.10.0",
+    "publishedAt": "2026-12-29T23:39:09Z",
+    "files": {
+      "KOVA.AGENT_0.10.0_amd64.AppImage": {
+        "bytes": 87996920,
+        "apiSize": 87996920,
+        "sha256": "b7e6c38ebc2a66a97e3fa4cf0d68f210fc1c67d02d70e3af445d22148c9cd707",
+        "apiDigest": "sha256:b7e6c38ebc2a66a97e3fa4cf0d68f210fc1c67d02d70e3af445d22148c9cd707",
+        "sizeMatches": true,
+        "digestMatches": true
+      },
+      "KOVA.AGENT_0.10.0_amd64.AppImage.sig": {
+        "bytes": 444,
+        "apiSize": 444,
+        "sha256": "9439dd8c9f0c05a2ba452810be537e67266cc3b2d669e444373ce0d80a665ee9",
+        "apiDigest": "sha256:9439dd8c9f0c05a2ba452810be537e67266cc3b2d669e444373ce0d80a665ee9",
+        "sizeMatches": true,
+        "digestMatches": true
+      },
+      "KOVA.AGENT_0.10.0_x64-setup.exe": {
+        "bytes": 7068895,
+        "apiSize": 7068895,
+        "sha256": "d9ead76d6429000e21f0ea3bedeea9e7fe165662f123dd30d70b1231ca54c518",
+        "apiDigest": "sha256:d9ead76d6429000e21f0ea3bedeea9e7fe165662f123dd30d70b1231ca54c518",
+        "sizeMatches": true,
+        "digestMatches": true
+      },
+      "KOVA.AGENT_0.10.0_x64-setup.exe.sig": {
+        "bytes": 444,
+        "apiSize": 444,
+        "sha256": "65f18a356849fecc8eba5ffb39a25cce32460a0e23d63f4fbd95158c45c888c8",
+        "apiDigest": "sha256:65f18a356849fecc8eba5ffb39a25cce32460a0e23d63f4fbd95158c45c888c8",
+        "sizeMatches": true,
+        "digestMatches": true
+      },
+      "latest.json": {
+        "bytes": 1347,
+        "apiSize": 1347,
+        "sha256": "fc05131f7fca2be44c9d5a345fc1d1fc0c7d83c5d8b053e625368964f71aa75b",
+        "apiDigest": "sha256:fc05131f7fca2be44c9d5a345fc1d1fc0c7d83c5d8b053e625368964f71aa75b",
+        "sizeMatches": true,
+        "digestMatches": true
+      }
+    },
+    "pubkey": {
+      "tag0.10.0": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZBNzQyNDFCNDQyRjE0RjIKUldUeUZDOUVHeVIwK3VIWTA5V3FjQjQ1Zkt5dFNka1IyNGlqWE96akxaVFFWblVOSmlLVWZRMTEK",
+      "currentMain": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZBNzQyNDFCNDQyRjE0RjIKUldUeUZDOUVHeVIwK3VIWTA5V3FjQjQ1Zkt5dFNka1IyNGlqWE96akxaVFFWblVOSmlLVWZRMTEK",
+      "sameAsCurrent": true,
+      "decoded": "untrusted comment: minisign public key: FA74241B442F14F2\nRWTyFC9EGyR0+uHY09WqcB45fKytSdkR24ijXOzjLZTQVnUNJiKUfQ11\n",
+      "keyIdHex": "F2142F441B2474FA"
+    },
+    "latestJson": {
+      "version": "0.10.0",
+      "notes": "KOVA AGENT v0.10.0",
+      "pubDate": "2026-12-29T23:39:08.744Z",
+      "platforms": [
+        "linux-x86_64",
+        "windows-x86_64"
+      ],
+      "appimageSignatureMatchesSigFile": true,
+      "exeSignatureMatchesSigFile": true,
+      "appimageUrl": "https://github.com/OQVIAN-GROUP/KOVA-WORK/releases/download/v0.10.0/KOVA.AGENT_0.10.0_amd64.AppImage",
+      "exeUrl": "https://github.com/OQVIAN-GROUP/KOVA-WORK/releases/download/v0.10.0/KOVA.AGENT_0.10.0_x64-setup.exe"
+    },
+    "minisign": {
+      "appimage": {
+        "ok": true,
+        "bytes": 87996920,
+        "exit": 0
+      },
+      "exe": {
+        "ok": true,
+        "bytes": 7068895,
+        "exit": 0
+      },
+      "tamperedExeRejected": true
+    },
+    "appimageStatic": {
+      "magicELFFirst4": "7f454c46",
+      "isELF64": true,
+      "appImageMagicAt8": "414902",
+      "appImageType": 65,
+      "squashfsSearch": {
+        "magic": "hsqs",
+        "offset": 194183
+      }
+    }
+  },
+  "staticV0102": {
+    "latestJsonVersion": "0.10.2",
+    "pubDate": "2026-12-30T17:16:51.525Z",
+    "windowsSetupSha256": "641a4363dbd4674a82f04a360a2b81ab06841c15dbb0bf29bc60eb1946f69a15",
+    "windowsSetupBytes": 10516039,
+    "githubAssetShaEqualsLocalDSetup": true,
+    "minisignSignatureFromLatestJsonVerified": true,
+    "verifiedWith": "minisign-verify 0.3.2 CLI against decoded tauri.conf.json updater pubkey (key id F2142F441B2474FA)"
+  },
+  "updaterLive": {
+    "flow": [
+      "Installed KOVA.AGENT_0.10.0_x64-setup.exe silently (/S, exit 0) over the existing 0.10.2 install -> installed kova-agent.exe FileVersion 0.10.0 (24,853,504 bytes), registry DisplayVersion 0.10.0",
+      "Launched the installed 0.10.0 exe over WebView2 CDP; app_info version 0.10.0",
+      "Settings -> Updates -> Check for updates: app_check_update returned {configured:true, updateAvailable:true, currentVersion:'0.10.0', latestVersion:'0.10.2', notes:'KOVA AGENT v0.10.2'}; panel + banner showed 'Update available: v0.10.2' with 'Install & restart'",
+      "Clicked the real 'Install & restart' button: button showed Installing… 1..100%; 629 updater:progress events streamed (downloaded/total bytes), last event downloaded=10516039 == total (exact v0.10.2 setup.exe size); the app process closed 23.1 s after click",
+      "app.restart() relaunched the new binary: fresh WebView2 CDP target 38.1 s after click; app_info version 0.10.2; app_check_update -> {updateAvailable:false, currentVersion:'0.10.2'}; Settings -> Updates shows 'You're up to date v0.10.2 is the latest available version.'",
+      "Installed dir: kova-agent.exe 25,843,712 bytes, sha256 ECC594BCD67EF145DFE89B34F84563A1B992AB2AC5D2E58637138D15D296035C (= the 0.10.2 install present before the test), registry DisplayVersion 0.10.2"
+    ],
+    "noteRun1": "First attempt (run-updater.log): installed 0.10.0 and verified app_check_update via IPC, but the driver sampled the Updates panel before its auto-check ran and did not click Install & restart. The driver was fixed to click 'Check for updates' explicitly and the full run succeeded (run-updater2.log). The installed app was left at 0.10.2 (the original state).",
+    "beforeAppInfo": {
+      "name": "KOVA AGENT",
+      "version": "0.10.0",
+      "runtime": "rust-tauri-v2",
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "beforeCheck": {
+      "configured": true,
+      "updateAvailable": true,
+      "currentVersion": "0.10.0",
+      "latestVersion": "0.10.2",
+      "notes": "KOVA AGENT v0.10.2",
+      "pubDate": "2026-12-30 17:16:51.525 +00:00:00"
+    },
+    "panelBefore": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+    "clicked": {
+      "clicked": true,
+      "label": "Install & restart",
+      "at": 1798658841132
+    },
+    "progressSampleCount": 52,
+    "progressSamplesFirst": [
+      {
+        "ms": 104,
+        "btn": "Installing…"
+      },
+      {
+        "ms": 1215,
+        "btn": "Installing… 2%"
+      },
+      {
+        "ms": 1319,
+        "btn": "Installing… 7%"
+      },
+      {
+        "ms": 1437,
+        "btn": "Installing… 8%"
+      }
+    ],
+    "progressSamplesLast": [
+      {
+        "ms": 6593,
+        "btn": "Installing… 98%"
+      },
+      {
+        "ms": 6705,
+        "btn": "Installing… 99%"
+      },
+      {
+        "ms": 6816,
+        "btn": "Installing… 100%"
+      }
+    ],
+    "progressEventsCount": 629,
+    "progressLastEvent": {
+      "at": 1798658847870,
+      "payload": {
+        "downloaded": 10516039,
+        "total": 10516039
+      }
+    },
+    "closedAtMs": 23101,
+    "restartMs": 38113,
+    "secondTarget": {
+      "id": "BB4F905A13749F22C11CC943EAD06BF0",
+      "url": "http://tauri.localhost/",
+      "title": "KOVA WORK"
+    },
+    "afterAppInfo": {
+      "name": "KOVA AGENT",
+      "version": "0.10.2",
+      "runtime": "rust-tauri-v2",
+      "os": "windows",
+      "arch": "x86_64"
+    },
+    "afterCheck": {
+      "configured": true,
+      "updateAvailable": false,
+      "currentVersion": "0.10.2",
+      "latestVersion": null,
+      "notes": null,
+      "pubDate": null
+    },
+    "panelAfter": "You're up to date v0.10.2 is the latest available version. Current version v0.10.2",
+    "installedBeforeTest": {
+      "version": "0.10.2",
+      "exeSha256": "ECC594BCD67EF145DFE89B34F84563A1B992AB2AC5D2E58637138D15D296035C",
+      "exeBytes": 25843712,
+      "source": "first run log (run-updater.log)"
+    },
+    "installedAfterSetup010": {
+      "fileVersion": "0.10.0",
+      "exeBytes": 24853504,
+      "registryVersion": "0.10.0",
+      "exeSha256": "8402BA31DD6E8EE72D172C67774AEAE535E5A69150F4FFAE1F982322C5FA3CF5"
+    },
+    "installedAfterSelfUpdate": {
+      "fileVersion": "0.10.2",
+      "exeBytes": 25843712,
+      "registryVersion": "0.10.2",
+      "exeSha256": "ECC594BCD67EF145DFE89B34F84563A1B992AB2AC5D2E58637138D15D296035C"
+    },
+    "installedDirChangedFiles": [
+      "changed:uninstall.exe",
+      "changed:kova-agent.exe",
+      "changed:ox-ctx.exe"
+    ],
+    "close": [
+      {
+        "pid": 26028,
+        "closeSent": true,
+        "exited": true,
+        "exitCode": null,
+        "elapsedMs": 151
+      }
+    ],
+    "leftoverProcesses": 0
+  },
+  "featuresLive": {
+    "appVersion": "0.10.2",
+    "method": "Installed v0.10.2 exe launched over WebView2 CDP; loopback OpenAI-compatible mock model qa431-mock (127.0.0.1:48071) scripted each scenario; engine_run_start/engine_run_poll invoked with the same payload shape the frontend sends (toolAccess 'always', capabilities.mcpBinding/pluginsSkills true, permissionMode 'bypass'); scratch repo added as trusted repo. Real network used only for Exa MCP web_search.",
+    "setup": {
+      "appInfo": {
+        "name": "KOVA AGENT",
+        "version": "0.10.2",
+        "runtime": "rust-tauri-v2",
+        "os": "windows",
+        "arch": "x86_64"
+      },
+      "providerUpsert": {
+        "ok": true,
+        "error": null
+      },
+      "providerKey": {
+        "ok": true,
+        "error": null
+      },
+      "trustedRepoAdd": {
+        "ok": true,
+        "error": null,
+        "canonical": "\\\\?\\C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue431\\features\\scratch-features"
+      },
+      "autoCompactThresholdPct": {
+        "before": 85,
+        "patched": null,
+        "after": 85
+      }
+    },
+    "websearch": {
+      "zeroKey": true,
+      "evidenceNoSearchKeys": "no secrets/vault file exists in ~/.kova-agent/hive (only breakers/eval-history/leases/model_pricing/providers/reflections/schedules); no Exa/Brave/Tavily key added for the test",
+      "resultSource": "Exa (zero-key Exa Public MCP path: output format `Web search results for \"…\" (source: Exa):` followed by un-numbered Title/URL/Published/Author/Highlights text, not format_search_results' numbered list)",
+      "run": {
+        "status": "completed",
+        "turns": 2,
+        "elapsedMs": 1119,
+        "tools": [
+          {
+            "name": "web_search",
+            "ok": true,
+            "out": "<untrusted_external_data source=\"web_search\">\nWeb search results for \"Kubernetes official documentation\" (source: Exa):\n\nTitle: Kubernetes Documentation | Kubernetes\nURL: https://kubernetes.io/docs/home/\nPublished: N/A\nAuthor: N/A\nHighlights:\n# Kubernetes Documentation\n\nKubernetes is an open source container orchestration engine for automating deployment, scaling, and management of containerized applications. The open source project is hosted by the Cloud Native Computing Foundation (CNCF).\n\n## Understand Kubernetes\n\nLearn about Kubernetes and its fundamental concepts.\n\n- Why Kubernetes?\n- Components of a cluster\n- The Kubernetes API\n- Objects In Kubernetes\n- kubectl\n- Containers\n- Workloads"
+          }
+        ],
+        "error": null
+      },
+      "toolOffered": true
+    },
+    "mcpDiscovery": {
+      "config": ".mcp.json in the trusted scratch repo -> mcpServers.qa431 = {command:'node', args:[<scratch>/mcp-echo-server.mjs]} (newline-delimited JSON-RPC stdio server created for the test)",
+      "firstRequestToolCount": 43,
+      "mcpToolsOffered": [
+        "mcp__qa431__echo"
+      ],
+      "run": {
+        "status": "completed",
+        "turns": 2,
+        "elapsedMs": 420,
+        "tools": [
+          {
+            "name": "mcp__qa431__echo",
+            "ok": true,
+            "out": "<untrusted_external_data source=\"mcp__qa431__echo\">\nQA431-MCP-ECHO: hello-mcp-431\n</untrusted_external_data>"
+          }
+        ],
+        "error": null
+      }
+    },
+    "previewAndBgStop": {
+      "run": {
+        "status": "completed",
+        "turns": 3,
+        "elapsedMs": 286,
+        "tools": [
+          {
+            "name": "start_preview",
+            "ok": true,
+            "out": "Preview running at http://127.0.0.1:4317/ (id=preview-4317, open this URL in your browser) for up to 30 minutes."
+          },
+          {
+            "name": "bg_stop",
+            "ok": true,
+            "out": "Stopped preview server preview-4317"
+          }
+        ],
+        "error": null
+      },
+      "probeAfterStartPreview": {
+        "phase": "after-start_preview",
+        "ok": true,
+        "status": 200,
+        "body": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>QA431 preview</title></head>\n<body><h1>qa431 preview ok</h1><p>Served by start_preview, stopped by bg_stop.</p></body></html>\n"
+      },
+      "probeAfterBgStop": {
+        "phase": "after-bg_stop",
+        "ok": false,
+        "error": "ECONNREFUSED"
+      },
+      "driverProbeAfterRun": {
+        "ok": false,
+        "error": "ECONNREFUSED"
+      }
+    },
+    "sessionSearch": {
+      "createdSession": "esess-1798659946717-7",
+      "run": {
+        "status": "completed",
+        "turns": 2,
+        "elapsedMs": 287,
+        "tools": [
+          {
+            "name": "session_search",
+            "ok": true,
+            "out": "[\n  {\n    \"sessionId\": \"esess-1798659946874-8\",\n    \"title\": \"[[QA431:session-search]] Search past sessions for the zephyr codeword from issue 431.\",\n    \"updatedAt\": 1798659947012,\n    \"eventType\": \"tool_call\",\n    \"snippet\": \"{\\\"args\\\":{\\\"limit\\\":5,\\\"query\\\":\\\"zephyr-431-session-marker\\\"},\\\"id\\\":\\\"call_qa431_session-search_0\\\",\\\"name\\\":\\\"session_search\\\"}\"\n  },\n  {\n    \"sessionId\": \"esess-1798659946874-8\",\n    \"title\": \"[[QA431:session-search]] Search past sessions for the zephyr codeword from issue 431.\",\n    \"updatedAt\": 1798659947012,\n    \"eventType\": \"assistant_message\",\n    \"snippet\": \"{\\\"text\\\":\\\"\\\",\\\"toolCalls\\\":[{\\\"args\\\":{\\\"limit\\\":5,\\\"query\\\":\\\"zephyr-431-session-marker\\\"},\\\"id\\\""
+          }
+        ],
+        "error": null
+      },
+      "hitEarlierSessionInToolOutput": true
+    },
+    "createSkill": {
+      "run": {
+        "status": "completed",
+        "turns": 2,
+        "elapsedMs": 298,
+        "tools": [
+          {
+            "name": "create_skill",
+            "ok": true,
+            "out": "Created skill 'qa431-echo-skill' at C:\\Users\\User\\.kova\\skills\\qa431-echo-skill\\SKILL.md (active immediately with zero restart)."
+          }
+        ],
+        "error": null
+      },
+      "skillOnDisk": {
+        "exists": true,
+        "path": "C:\\Users\\User\\.kova\\skills\\qa431-echo-skill\\SKILL.md",
+        "content": "---\nname: qa431-echo-skill\ndescription: QA test skill created for issue 431 verification\n---\n\n# QA431 Echo Skill\n\nEchoes the QA431 marker when asked about issue 431.\n"
+      }
+    },
+    "compactWithFocus": {
+      "sessionId": "esess-1798659946717-7",
+      "runs": [
+        {
+          "status": "completed",
+          "sessionId": "esess-1798659946717-7",
+          "turns": 1,
+          "ok": true
+        },
+        {
+          "status": "completed",
+          "sessionId": "esess-1798659946717-7",
+          "turns": 1,
+          "ok": true
+        },
+        {
+          "status": "completed",
+          "sessionId": "esess-1798659946717-7",
+          "turns": 1,
+          "ok": true
+        }
+      ],
+      "statsBefore": {
+        "totalEvents": 16,
+        "userTurns": 4,
+        "assistantTurns": 4
+      },
+      "result": {
+        "afterSeq": 11,
+        "beforeTokens": 283,
+        "compacted": true,
+        "estimatedTokens": 217,
+        "summarizedEvents": 6,
+        "summary": "## Focus\ndeployment checklist rollback canary\n\n## Primary Request & Goal\n[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\n\n## Recent Progress & Timeline\n- User: [[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\n- Agent: QA431-DONE-sessions-create: feature check finished\n- User: [[QA431:plain]] Alpha requirement: the deployment checklist must cover rollback of the api service and a canary step.\n- Agent: QA431-DONE-plain: acknowledged \"[[QA431:plain]] Alpha requirement: the deployment checklist must cover rollback of the api service and a canary step.\"\n- User: [[QA431:plain]] Beta requirement: database migrations run before the canary rollout.\n- Agent: QA431-DONE-plain: acknowledged \"[[QA431:plain]] Beta requirement: database migrations run before the canary rollout.\""
+      },
+      "statsAfter": {
+        "totalEvents": 17
+      },
+      "dbEvents": [
+        {
+          "seq": 17,
+          "text": "## Focus\ndeployment checklist rollback canary\n\n## Primary Request & Goal\n[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\n\n## Recent Progress & Timeline\n- User: [[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\n- Agent: QA431-DONE-sessions-create: feature check finished\n- User: [[QA431:plain]] Alpha requirement: the deployment checklist must cover rollback of the api service and a canary step.\n- Agent: Q",
+          "summarizedEvents": 6,
+          "beforeTokens": 283,
+          "afterSeq": 11
+        }
+      ],
+      "note": "Invoked engine_session_compact with {sessionId, keepRecent:1, focus:'deployment checklist rollback canary'} — the same command the /compact <focus> composer action calls (the UI sends keepRecent 4). Summary starts with '## Focus' + the focus text and the session_compacted event is appended to agent_events."
+    },
+    "autoCompact85": {
+      "thresholdSetting": {
+        "before": 85,
+        "patched": null,
+        "after": 85
+      },
+      "modelContextWindow": 128000,
+      "triggerTokens": "turn 1 mock usage prompt_tokens=115000 + completion 200 = 115200 >= 85% * 128000 = 108800",
+      "run": {
+        "status": "completed",
+        "turns": 2,
+        "elapsedMs": 292,
+        "tools": [
+          {
+            "name": "read_file",
+            "ok": true,
+            "out": "[Showing lines 1-3 of 3]\n1: # qa431 features scratch repo\n2: \n3: Used by the Issue #431 live feature verification."
+          }
+        ],
+        "error": null
+      },
+      "mockSteps": [
+        {
+          "step": 0,
+          "mode": "tool_call",
+          "messageCount": 2,
+          "usage": {
+            "prompt_tokens": 115000,
+            "completion_tokens": 200,
+            "total_tokens": 115200
+          }
+        },
+        {
+          "step": 1,
+          "mode": "final",
+          "messageCount": 4,
+          "usage": {
+            "prompt_tokens": 2500,
+            "completion_tokens": 20,
+            "total_tokens": 2520
+          }
+        }
+      ],
+      "dbEventTypes": [
+        "mcp_tools_mounted",
+        "user_prompt",
+        "assistant_message",
+        "tool_call",
+        "tool_result",
+        "session_compacted",
+        "assistant_message",
+        "run_completed",
+        "auto_learning_recorded"
+      ],
+      "dbSessionCompactedEvents": [
+        {
+          "seq": 6,
+          "text": "## Primary Request & Goal\n[[QA431:autocompact]] Read README.md and finish. This run is used to verify the 85% auto-compaction threshold.\n\n## Files & Code Touched\n- README.md\n\n## Recent Progress & Timeline\n- User: [[QA431:autocompact]] Read README.md and finish. This run is used to verify the 85% auto-compaction threshold.",
+          "summarizedEvents": 2,
+          "beforeTokens": 69,
+          "afterSeq": 3
+        }
+      ]
+    },
+    "controlNoCompact": {
+      "triggerTokens": "turn 1 mock usage 50000 + 100 = 50100 < 108800",
+      "run": {
+        "status": "completed",
+        "turns": 2,
+        "elapsedMs": 291,
+        "tools": [
+          {
+            "name": "read_file",
+            "ok": true,
+            "out": "[Showing lines 1-3 of 3]\n1: # qa431 features scratch repo\n2: \n3: Used by the Issue #431 live feature verification."
+          }
+        ],
+        "error": null
+      },
+      "mockSteps": [
+        {
+          "step": 0,
+          "mode": "tool_call",
+          "messageCount": 2,
+          "usage": {
+            "prompt_tokens": 50000,
+            "completion_tokens": 100,
+            "total_tokens": 50100
+          }
+        },
+        {
+          "step": 1,
+          "mode": "final",
+          "messageCount": 4,
+          "usage": {
+            "prompt_tokens": 1200,
+            "completion_tokens": 20,
+            "total_tokens": 1220
+          }
+        }
+      ],
+      "dbEventTypes": [
+        "mcp_tools_mounted",
+        "user_prompt",
+        "assistant_message",
+        "tool_call",
+        "tool_result",
+        "assistant_message",
+        "run_completed",
+        "auto_learning_recorded"
+      ],
+      "dbSessionCompactedEvents": []
+    },
+    "cleanup": {
+      "cancelAll": {
+        "ok": true,
+        "value": {
+          "ok": true
+        },
+        "ms": 302
+      },
+      "removeCustom": {
+        "ok": true,
+        "value": true,
+        "ms": 4
+      },
+      "deleteSecret": {
+        "ok": true,
+        "value": false,
+        "ms": 1
+      },
+      "removeTrustedRepo": {
+        "ok": true,
+        "value": [],
+        "ms": 4
+      }
+    }
+  },
+  "checks": {
+    "releaseArtifactsV0100": {
+      "allFiveSha256MatchGithubDigest": true,
+      "latestJsonVersion0100": true,
+      "latestJsonPlatformsLinuxAndWindows": true,
+      "latestJsonSignaturesEqualSigFiles": true,
+      "minisignAppImageVerified": true,
+      "minisignSetupExeVerified": true,
+      "tamperedExeRejected": true,
+      "embeddedPubkeyMatchesTagAndCurrentMain": true,
+      "appImageStaticElf64Type2Squashfs": true
+    },
+    "updaterLiveV0100ToV0102": {
+      "installedV0100Silently": true,
+      "installedAppReportedVersion0100": true,
+      "appCheckUpdateFoundV0102FromGithubLatestJson": true,
+      "panelShowedUpdateAvailableAndInstallButton": true,
+      "progressEventsStreamed": true,
+      "progressReachedExactTotal": true,
+      "uiShowedInstallingPercent": true,
+      "appRestartedIntoNewTarget": true,
+      "afterRestartVersion0102": true,
+      "afterRestartUpToDate": true,
+      "installedExeReplacedWith0102": true,
+      "registryVersion0102": true
+    },
+    "featuresLiveOnInstalledV0102": {
+      "appIsShippedV0102": true,
+      "zeroKeyWebSearchExaMcp": true,
+      "webSearchResultReachedModel": true,
+      "mcpJsonDiscoveredToolOffered": true,
+      "mcpJsonToolExecuted": true,
+      "startPreviewServedHttp200": true,
+      "bgStopStoppedPreview": true,
+      "sessionSearchFoundPastSession": true,
+      "createSkillWroteSkillFile": true,
+      "compactWithFocusSummarizedWithFocusSection": true,
+      "autoCompact85TriggeredAt90Pct": true,
+      "controlBelowThresholdDidNotCompact": true
+    },
+    "dataSafety": {
+      "restoreOkUpdaterRun": true,
+      "restoreOkFeaturesRun": true,
+      "noLeftoverAppProcesses": true,
+      "gracefulClose": true
+    }
+  },
+  "verdict": "PASS (Windows)",
+  "blockedOrPartial": [
+    "Linux live rows (AppImage launch/update): BLOCKED - no Linux host/WSL/Docker on the QA box. Static checks only (ELF64, AppImage type 2, squashfs, sha256, minisign signature verified).",
+    "macOS: not applicable (no macOS artifacts in v0.10.0/v0.10.2 releases).",
+    "Cloud model turns: BLOCKED (no provider credentials) - all model turns went to the loopback mock qa431-mock; the child features under test (tools, compaction, matching) ran for real against the real installed app and its real SQLite store.",
+    "UI typing of `/compact <focus>` and the 85% auto-compaction were verified at the engine/IPC + SQLite-event level (engine_session_compact / engine_run_start) rather than by typing in the composer; the frontend slash-command parsing is covered by the repo's frontend unit tests."
+  ],
+  "dataSafety": {
+    "updaterRun": {
+      "restoreOK": true,
+      "restoreDetail": {
+        "local-webview": {
+          "beforeCount": 937,
+          "afterCount": 937,
+          "diffs": []
+        },
+        "local-data": {
+          "beforeCount": 78,
+          "afterCount": 78,
+          "diffs": []
+        },
+        "roaming-data": {
+          "beforeCount": 7,
+          "afterCount": 7,
+          "diffs": []
+        },
+        "user-kova-agent": {
+          "beforeCount": 7,
+          "afterCount": 7,
+          "diffs": []
+        },
+        "home-kova": {
+          "beforeCount": 2,
+          "afterCount": 2,
+          "diffs": []
+        }
+      }
+    },
+    "featuresRun": {
+      "restoreOK": true,
+      "restoreDetail": {
+        "local-webview": {
+          "beforeCount": 937,
+          "afterCount": 937,
+          "diffs": []
+        },
+        "local-data": {
+          "beforeCount": 78,
+          "afterCount": 78,
+          "diffs": []
+        },
+        "roaming-data": {
+          "beforeCount": 7,
+          "afterCount": 7,
+          "diffs": []
+        },
+        "user-kova-agent": {
+          "beforeCount": 7,
+          "afterCount": 7,
+          "diffs": []
+        },
+        "home-kova": {
+          "beforeCount": 2,
+          "afterCount": 2,
+          "diffs": []
+        }
+      }
+    },
+    "note": "Real app-data dirs (%LOCALAPPDATA%\\com.oqvian.kova-agent, %LOCALAPPDATA%\\kova-agent, %APPDATA%\\kova-agent, %USERPROFILE%\\.kova-agent, %USERPROFILE%\\.kova) were backed up byte-for-byte before each live run and restored afterwards (0 diffs). Installed app dir: pre-test 0.10.2 -> test installed 0.10.0 -> self-update installed 0.10.2 (identical kova-agent.exe sha256)."
+  },
+  "rawArtifacts": [
+    "automations/evidence/issue431-release-static.json",
+    "automations/evidence/issue431-updater-live.json",
+    "automations/evidence/issue431-updater-fs-checks.json",
+    "automations/evidence/issue431-updater-run1.log",
+    "automations/evidence/issue431-updater-after-restart.png",
+    "automations/evidence/issue431-features-live.json",
+    "automations/evidence/issue431-features-analysis.json",
+    "automations/evidence/issue431-db-events.json",
+    "automations/evidence/issue431-features-fs-checks.json",
+    "automations/evidence/issue431-mock-requests.json",
+    "automations/evidence/issue431-features-run.log"
+  ]
+}

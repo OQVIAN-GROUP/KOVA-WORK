@@ -1,0 +1,145 @@
+﻿{
+    "restoreOK":  true,
+    "restoreDetail":  {
+                          "local-webview":  {
+                                                "beforeCount":  937,
+                                                "afterCount":  937,
+                                                "diffs":  [
+
+                                                          ]
+                                            },
+                          "local-data":  {
+                                             "beforeCount":  78,
+                                             "afterCount":  78,
+                                             "diffs":  [
+
+                                                       ]
+                                         },
+                          "roaming-data":  {
+                                               "beforeCount":  7,
+                                               "afterCount":  7,
+                                               "diffs":  [
+
+                                                         ]
+                                           },
+                          "user-kova-agent":  {
+                                                  "beforeCount":  7,
+                                                  "afterCount":  7,
+                                                  "diffs":  [
+
+                                                            ]
+                                              },
+                          "home-kova":  {
+                                            "beforeCount":  2,
+                                            "afterCount":  2,
+                                            "diffs":  [
+
+                                                      ]
+                                        }
+                      },
+    "installedBefore":  {
+                            "exeExists":  true,
+                            "exeBytes":  24853504,
+                            "exeSha256":  "8402BA31DD6E8EE72D172C67774AEAE535E5A69150F4FFAE1F982322C5FA3CF5",
+                            "fileVersion":  "0.10.0",
+                            "productVersion":  "0.10.0",
+                            "registryVersion":  "0.10.0",
+                            "installDir":  "\"C:\\Users\\User\\AppData\\Local\\KOVA AGENT\"",
+                            "files":  [
+                                          {
+                                              "Name":  "kova-agent.exe",
+                                              "Length":  24853504
+                                          },
+                                          {
+                                              "Name":  "kova.exe",
+                                              "Length":  10480128
+                                          },
+                                          {
+                                              "Name":  "ox-ctx.exe",
+                                              "Length":  1280512
+                                          },
+                                          {
+                                              "Name":  "uninstall.exe",
+                                              "Length":  81020
+                                          }
+                                      ]
+                        },
+    "installedAfterSetup010":  {
+                                   "exeExists":  true,
+                                   "exeBytes":  24853504,
+                                   "exeSha256":  "8402BA31DD6E8EE72D172C67774AEAE535E5A69150F4FFAE1F982322C5FA3CF5",
+                                   "fileVersion":  "0.10.0",
+                                   "productVersion":  "0.10.0",
+                                   "registryVersion":  "0.10.0",
+                                   "installDir":  "\"C:\\Users\\User\\AppData\\Local\\KOVA AGENT\"",
+                                   "files":  [
+                                                 {
+                                                     "Name":  "kova-agent.exe",
+                                                     "Length":  24853504
+                                                 },
+                                                 {
+                                                     "Name":  "kova.exe",
+                                                     "Length":  10480128
+                                                 },
+                                                 {
+                                                     "Name":  "ox-ctx.exe",
+                                                     "Length":  1280512
+                                                 },
+                                                 {
+                                                     "Name":  "uninstall.exe",
+                                                     "Length":  81020
+                                                 }
+                                             ]
+                               },
+    "installedAfterSelfUpdate":  {
+                                     "exeExists":  true,
+                                     "exeBytes":  25843712,
+                                     "exeSha256":  "ECC594BCD67EF145DFE89B34F84563A1B992AB2AC5D2E58637138D15D296035C",
+                                     "fileVersion":  "0.10.2",
+                                     "productVersion":  "0.10.2",
+                                     "registryVersion":  "0.10.2",
+                                     "installDir":  "\"C:\\Users\\User\\AppData\\Local\\KOVA AGENT\"",
+                                     "files":  [
+                                                   {
+                                                       "Name":  "kova-agent.exe",
+                                                       "Length":  25843712
+                                                   },
+                                                   {
+                                                       "Name":  "kova.exe",
+                                                       "Length":  10480128
+                                                   },
+                                                   {
+                                                       "Name":  "ox-ctx.exe",
+                                                       "Length":  1281024
+                                                   },
+                                                   {
+                                                       "Name":  "uninstall.exe",
+                                                       "Length":  81015
+                                                   }
+                                               ]
+                                 },
+    "installedDirChangedFiles":  [
+                                     "changed:uninstall.exe",
+                                     "changed:kova-agent.exe",
+                                     "changed:ox-ctx.exe"
+                                 ],
+    "kovaProcessesAfterDriver":  [
+                                     {
+                                         "id":  26028,
+                                         "path":  "C:\\Users\\User\\AppData\\Local\\KOVA AGENT\\kova-agent.exe",
+                                         "start":  "2026-12-31T01:27:33.7037728+06:00"
+                                     }
+                                 ],
+    "close":  [
+                  {
+                      "pid":  26028,
+                      "closeSent":  true,
+                      "exited":  true,
+                      "exitCode":  null,
+                      "elapsedMs":  151
+                  }
+              ],
+    "leftoverKovaAgentProcs":  0,
+    "setupExitCode":  0,
+    "cdpReady":  true
+}
