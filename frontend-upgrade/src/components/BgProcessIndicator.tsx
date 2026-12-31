@@ -97,12 +97,25 @@ export default function BgProcessIndicator({ variant, active = true, workspaceId
     setStopping(true);
     setError('');
     try {
-      await stopAllBgProcs();
-      setProcs([]);
+      const runningJobs = workspaceId ? jobs.filter(job => job.status === 'running') : [];
+      const results = await Promise.allSettled([
+        ...runningJobs.map(job =>
+          invoke<boolean>('background_subagent_cancel', { workspaceId, jobId: job.jobId }),
+        ),
+        stopAllBgProcs(),
+      ]);
+      const failures = results.filter(
+        (result): result is PromiseRejectedResult => result.status === 'rejected',
+      );
+      await refresh();
+      if (failures.length) {
+        setError(errorText(failures[0].reason, 'Failed to stop background work'));
+        return;
+      }
       setOpen(false);
     } catch (reason) {
       await refresh();
-      setError(errorText(reason, 'Failed to stop background processes'));
+      setError(errorText(reason, 'Failed to stop background work'));
     } finally {
       setStopping(false);
     }
@@ -167,10 +180,10 @@ export default function BgProcessIndicator({ variant, active = true, workspaceId
             <button
               type="button"
               className="bg-proc-stop"
-              disabled={stopping || procs.length === 0}
+              disabled={stopping || (procs.length === 0 && !jobs.some(job => job.status === 'running'))}
               onClick={() => void handleStopAll()}
             >
-              {stopping ? 'Stopping…' : 'Stop all processes'}
+              {stopping ? 'Stopping…' : 'Stop all background work'}
             </button>
           </div>
         </div>

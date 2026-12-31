@@ -17185,12 +17185,34 @@ pub(crate) fn rewind_session_with_files_inner(
         .filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or("No exact file checkpoint for this turn")?;
     let session = get_session(&conn, session_id)?;
-    drop(conn);
-    if rollback_files {
-        let repo = Path::new(repo_cwd.ok_or("Missing repository")?);
-        if repo.canonicalize().map_err(|e| e.to_string())? != Path::new(&session.repo_cwd).canonicalize().map_err(|e| e.to_string())? {
+    let repo = if rollback_files {
+        let repo = Path::new(repo_cwd.ok_or("Missing repository")?)
+            .canonicalize()
+            .map_err(|e| e.to_string())?;
+        if repo != Path::new(&session.repo_cwd).canonicalize().map_err(|e| e.to_string())? {
             return Err("Checkpoint belongs to a different repository".into());
         }
+        Some(repo)
+    } else {
+        None
+    };
+    let files_rolled_back = rollback_files;
+    let payload = json!({
+        "targetSeq": target_seq,
+        "gitRef": checkpoint_ref,
+        "filesRolledBack": files_rolled_back,
+    });
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("Failed starting rewind transaction: {e}"))?;
+    if rewind_chat {
+        let before_turn = events.iter().rev()
+            .find(|ev| ev.seq < target_seq && ev.event_type == "user_prompt")
+            .map_or(target_seq.saturating_sub(1), |ev| ev.seq.saturating_sub(1));
+        crate::agent_store::revert_session(&tx, session_id, before_turn)?;
+    }
+    append_event(&tx, session_id, "session_rewound", &payload.to_string())?;
+    if let Some(repo) = repo.as_deref() {
         let checkout = crate::util::no_window(Command::new("git"))
             .args(["checkout", &checkpoint_ref, "--", "."])
             .current_dir(repo)
@@ -17200,20 +17222,8 @@ pub(crate) fn rewind_session_with_files_inner(
             return Err("Git could not restore this checkpoint. Check the repository and snapshot.".into());
         }
     }
-    let files_rolled_back = rollback_files;
-    let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
-    let payload = json!({
-        "targetSeq": target_seq,
-        "gitRef": checkpoint_ref,
-        "filesRolledBack": files_rolled_back,
-    });
-    if rewind_chat {
-        let before_turn = events.iter().rev()
-            .find(|ev| ev.seq < target_seq && ev.event_type == "user_prompt")
-            .map_or(target_seq.saturating_sub(1), |ev| ev.seq.saturating_sub(1));
-        crate::agent_store::revert_session(&conn, session_id, before_turn)?;
-    }
-    append_event(&conn, session_id, "session_rewound", &payload.to_string())?;
+    tx.commit()
+        .map_err(|e| format!("Failed committing session rewind: {e}"))?;
     Ok(payload)
 }
 
@@ -24222,10 +24232,40 @@ mod tests {
                 &json!({ "turn": 1, "gitRef": snap_ref }).to_string(),
             )
             .unwrap();
+            append_event(
+                &conn,
+                &s.id,
+                "assistant_message",
+                &json!({ "content": "after checkpoint" }).to_string(),
+            )
+            .unwrap();
             s
         };
         assert!(rewind_session_with_files_inner(&store, &sess.id, 99, Some(&dir.to_string_lossy()), true, true).is_err());
         assert!(rewind_session_with_files_inner(&store, &sess.id, 1, Some("."), true, true).is_err());
+        {
+            let conn = store.0.lock().unwrap();
+            conn.execute_batch(
+                "CREATE TRIGGER fail_rewind_event_delete BEFORE DELETE ON agent_events
+                 WHEN OLD.seq > 1 BEGIN SELECT RAISE(ABORT, 'forced rewind failure'); END;",
+            )
+            .unwrap();
+        }
+        assert!(rewind_session_with_files_inner(
+            &store,
+            &sess.id,
+            1,
+            Some(&dir.to_string_lossy()),
+            true,
+            true,
+        )
+        .is_err());
+        assert_eq!(fs::read_to_string(dir.join("note.txt")).unwrap(), "v2-modified\n");
+        {
+            let conn = store.0.lock().unwrap();
+            assert_eq!(get_session(&conn, &sess.id).unwrap().head_seq, 2);
+            conn.execute_batch("DROP TRIGGER fail_rewind_event_delete").unwrap();
+        }
         let res = rewind_session_with_files_inner(
             &store,
             &sess.id,
