@@ -4,7 +4,6 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import {
   isWorkerJob,
   parseJobListResult,
-  parseWorkerJob,
   formatEpochMs,
 } from '../governorEvals';
 import type { WorkerJob } from '../governorEvals';
@@ -75,7 +74,7 @@ export default function Jobs({ workspaceId }: { workspaceId: string | null }) {
         workspaceId: workspaceId!,
         title: title.trim(),
         prompt: prompt.trim(),
-        priority: Number(priority) || 100,
+        priority: priority.trim() ? Number(priority) : 100,
         maxRetries: maxRetries.trim() ? Number(maxRetries) : 2,
       });
       if (!isWorkerJob(res)) throw new Error('Malformed enqueue response.');
@@ -233,15 +232,17 @@ export default function Jobs({ workspaceId }: { workspaceId: string | null }) {
                     {filtered.map((job) => (
                       <tr key={job.id}>
                         <td><strong>#{job.id}</strong></td>
-                        <td>{job.title}</td>
+                        <td>{job.title}{job.missionId && <div className="kova-ops-meta">Schedule · {job.missionId}</div>}</td>
                         <td><code>{job.prompt.slice(0, 80)}{job.prompt.length > 80 ? '…' : ''}</code></td>
                         <td>{statusBadge(job.status)}</td>
                         <td>{job.priority}</td>
-                        <td>{job.attempts}/{job.maxRetries}</td>
+                        <td>{job.attempts}/{job.maxRetries + 1}</td>
                         <td>{job.routedModel ?? '—'}</td>
                         <td>{job.assignedAgent ?? '—'}</td>
                         <td>{job.lastError ?? '—'}</td>
-                        <td>{formatEpochMs(job.createdAt)}</td>
+                        <td>{formatEpochMs(job.createdAt)}
+                          {job.updatedAt !== job.createdAt && <div className="kova-ops-meta">Updated {formatEpochMs(job.updatedAt)}</div>}
+                        </td>
                         <td>
                           <div className="kova-ops-row" style={{ gap: '6px', flexWrap: 'wrap' }}>
                             {job.status === 'queued' && (
@@ -297,7 +298,7 @@ export default function Jobs({ workspaceId }: { workspaceId: string | null }) {
                 </div>
                 <div className="kova-ops-field">
                   <label htmlFor="job-max-retries">Max retries</label>
-                  <input id="job-max-retries" type="number" value={maxRetries} min="0" max="10" onChange={e => setMaxRetries(e.target.value)} />
+                  <input id="job-max-retries" type="number" value={maxRetries} min="0" max="20" onChange={e => setMaxRetries(e.target.value)} />
                   <span className="ops-hint">Bounded requeue attempts on failure.</span>
                 </div>
               </div>

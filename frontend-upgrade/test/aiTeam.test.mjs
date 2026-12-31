@@ -7,6 +7,7 @@ import {
   extractWorkspaceAgents,
   formatAgentTime,
   isAiAgentRecord,
+  supervisorOptions,
   tasksForAgent,
   toAiAgentInput,
   updateAgentRecord,
@@ -199,4 +200,55 @@ test('agent task matching uses actor kind and case-insensitive names', () => {
     ['task-4'],
   );
   assert.equal(formatAgentTime(Number.NaN), 'Unknown time');
+});
+
+test('supervisor options exclude the agent and every indirect report', () => {
+  const lead = { ...agent, kind: 'employee', id: 'lead' };
+  const child = { ...lead, id: 'child', supervisorId: lead.id };
+  const junior = { ...lead, id: 'junior', supervisorId: child.id };
+  const other = { ...lead, id: 'other' };
+  const team = [agent, junior, child, lead, other];
+  assert.deepEqual(supervisorOptions(team, 'lead'), [agent, other]);
+  assert.deepEqual(supervisorOptions(team, agent.id), []);
+  assert.deepEqual(supervisorOptions([child, { ...lead, supervisorId: child.id }], 'lead'), []);
+});
+
+test('AI team saves and clears model and reporting links independently of profile edits', () => {
+  const employee = createAgentRecord('company', {
+    ...agent, workspace: 'company', kind: 'employee', name: 'Worker', supervisorId: agent.id, model: ' vendor/model ',
+  }, 1);
+  const edited = toAiAgentInput(updateAgentRecord(employee, { role: 'Designer' }, 2));
+  assert.equal(edited.supervisorId, agent.id);
+  assert.equal(edited.model, 'vendor/model');
+  const cleared = toAiAgentInput(updateAgentRecord(employee, { supervisorId: null, model: null }, 3));
+  assert.equal(cleared.supervisorId, null);
+  assert.equal(cleared.model, null);
+  for (const model of [' ', 123, 'a'.repeat(257), 'a\nb']) {
+    assert.equal(isAiAgentRecord({ ...employee, model }), false);
+  }
+  assert.equal(isAiAgentRecord({ ...agent, supervisorId: 'other' }), false);
+  assert.equal(isAiAgentRecord({ ...employee, supervisorId: employee.id }), false);
+  assert.equal(isAiAgentRecord({ ...employee, supervisorId: '../bad' }), false);
+});
+
+test('orchestrators can be created, promoted and demoted without retaining supervisors', () => {
+  const root = createAgentRecord('company', { ...agent, workspace: 'company' }, 1);
+  assert.equal(root.kind, 'orchestrator');
+  const worker = updateAgentRecord(root, { kind: 'employee', supervisorId: 'other' }, 2);
+  assert.throws(() => updateAgentRecord(worker, { kind: 'orchestrator' }, 3));
+  const promoted = updateAgentRecord(worker, { kind: 'orchestrator', supervisorId: null }, 4);
+  assert.equal(promoted.kind, 'orchestrator');
+  assert.equal(promoted.supervisorId, null);
+});
+
+test('profile fields survive edits and reject invalid images and oversized text', () => {
+  const profile = { bio: 'Designer', description: 'Layouts', goal: 'Clarity', avatar: 'orbit' };
+  const record = createAgentRecord('company', { ...agent, ...profile, workspace: 'company', kind: 'employee' }, 1);
+  assert.equal(record.kind, 'employee');
+  const input = toAiAgentInput(updateAgentRecord(record, { role: 'Lead' }, 2));
+  for (const [key, value] of Object.entries(profile)) assert.equal(input[key], value);
+  assert.equal(updateAgentRecord(record, { avatar: null }, 3).avatar, null);
+  assert.throws(() => updateAgentRecord(record, { bio: 'x'.repeat(241) }, 3));
+  assert.throws(() => updateAgentRecord(record, { avatar: 'https://example.org' }, 3));
+  assert.throws(() => updateAgentRecord(record, { avatar: 'data:image/jpeg;base64,AAAA' }, 3));
 });

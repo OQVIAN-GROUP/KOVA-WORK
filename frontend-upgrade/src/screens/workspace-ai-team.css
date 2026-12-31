@@ -238,3 +238,18 @@
   .app .ox-screen.ox-v1.astra-ai .ox-tab-panel--conversation { overflow: hidden; }
   .app .ox-screen.ox-v1.astra-ai .ox-thread { overflow-y: auto; overscroll-behavior: contain; }
 }
+
+.astra-ai-controls { flex-wrap: wrap; justify-content: flex-end; }
+.app .astra-ai-controls > select {
+  min-height: 36px;
+  width: auto;
+  max-width: min(240px, 55vw);
+  font: inherit;
+  font-weight: 500;
+  color: var(--text);
+  background-color: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding-inline: 12px 28px;
+  text-overflow: ellipsis;
+}

@@ -71,8 +71,11 @@ type EnginePoll = {
   usage: EngineUsage;
   contextTokens?: number;
   contextWindowTokens?: number;
+  compacting?: boolean;
+  autoCompacted?: boolean;
   contextCompacting?: boolean;
   contextCompactions?: number;
+  compactionSummary?: string;
   pendingApproval: PendingApproval | null;
   pendingQuestion?: PendingQuestion | null;
   steeredMessages?: string[];
@@ -144,6 +147,7 @@ type MessageTurn = {
   contextWindowTokens?: number;
   contextCompacting?: boolean;
   contextCompactions?: number;
+  compactionSummary?: string;
   compactStats?: string;
   permissionMode?: PermissionMode;
   steeredMessages?: string[];
@@ -1341,8 +1345,9 @@ function KovaWorkRun({
               usage: res.usage,
               contextTokens: res.contextTokens,
               contextWindowTokens: res.contextWindowTokens,
-              contextCompacting: !res.done && res.contextCompacting,
-              contextCompactions: res.contextCompactions,
+              contextCompacting: !res.done && (res.compacting || res.contextCompacting),
+              contextCompactions: res.contextCompactions ?? (res.autoCompacted ? 1 : 0),
+              compactionSummary: res.compactionSummary,
               steeredMessages: res.steeredMessages && res.steeredMessages.length > 0 ? res.steeredMessages : t.steeredMessages,
               sessionId: res.sessionId,
               fallbackFrom: typeof res.fallbackFrom === 'string' && res.fallbackFrom.trim()
@@ -1395,7 +1400,7 @@ function KovaWorkRun({
     });
     const queueEngineSnapshot = (res: EnginePoll) => {
       if (!isCurrent() || res.runId !== runId) return;
-      if (res.done || res.pendingApproval || res.pendingQuestion || res.contextCompacting) snapshotBatcher.pushImmediate(res);
+      if (res.done || res.pendingApproval || res.pendingQuestion || res.compacting || res.contextCompacting) snapshotBatcher.pushImmediate(res);
       else snapshotBatcher.push(res);
     };
 
@@ -2260,6 +2265,11 @@ function KovaWorkRun({
                         <img src={kovaLogo} alt="" width={20} height={20} />
                       </span>
                       <div className="kova-ai-body">
+                        {turn.contextCompacting ? <span className="kova-memory-pill" role="status">Compacting context…</span>
+                          : turn.compactionSummary ? <details className="kova-compact-summary">
+                            <summary>Context compacted</summary>
+                            <p>{turn.compactionSummary}</p>
+                          </details> : turn.contextCompactions ? <span className="kova-memory-pill">Context compacted</span> : null}
                         {turn.toolCalls?.some(tc => tc.ok && !tc.running && (tc.name === 'memory_save' || tc.name === 'memory_note_save')) && (
                           <button type="button" className="kova-memory-pill" onClick={() => onOpenMemory?.()}>
                             <Icon name="sparkle" size={12} />

@@ -1888,7 +1888,7 @@ export default function Settings({
               {activeSection === 'integrations' && (
                 <>
                   <IntegrationsPanel onNavigate={onNavigate} />
-                  <SettingsGatewayPanel />
+                  <SettingsGatewayPanel workspaces={workspaces} activeWorkspaceId={activeWorkspaceId} />
                 </>
               )}
               {activeSection === 'extensions' && <ExtensionsSettingsPanel onNavigate={onNavigate} />}

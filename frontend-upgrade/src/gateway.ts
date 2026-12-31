@@ -74,3 +74,15 @@ export function gatewayPlatformLabel(platform: string): string {
   };
   return labels[platform.toLowerCase()] ?? platform;
 }
+
+export function gatewaySettings(platform: GatewayPlatform, existing: GatewayConfig | undefined, fields: FormData): GatewayConfig {
+  const field = (name: string) => String(fields.get(name) ?? '').trim();
+  const allowedSenders = [...new Set(field('senders').split(/[,\n]/).map(id => id.trim()).filter(Boolean))];
+  if (allowedSenders.some(id => id.includes('*'))) throw new Error('Enter individual sender IDs without wildcards.');
+  return {
+    platform, enabled: existing?.enabled ?? false, allowedSenders,
+    workspaceId: field('workspaceId'), repoCwd: field('repoCwd'), provider: field('provider'), model: field('model'),
+    vaultKeyRef: field('vaultKeyRef'), webhookSecretRef: field('webhookSecretRef') || null,
+    permissionMode: field('permissionMode'), accountId: field('accountId') || null,
+  };
+}

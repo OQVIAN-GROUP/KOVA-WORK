@@ -501,6 +501,7 @@ export function parseRunnerRetryPlanResult(value: unknown): RunnerRetryPlanResul
 // ---------------------------------------------------------------------------
 
 export type WorkerJob = {
+  missionId?: string | null;
   id: number;
   workspaceId: string;
   title: string;
@@ -519,7 +520,8 @@ export type WorkerJob = {
 export function isWorkerJob(value: unknown): value is WorkerJob {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const j = value as Record<string, unknown>;
-  return typeof j.id === 'number' &&
+  return (j.missionId == null || typeof j.missionId === 'string') &&
+    typeof j.id === 'number' &&
     typeof j.workspaceId === 'string' &&
     typeof j.title === 'string' &&
     typeof j.prompt === 'string' &&

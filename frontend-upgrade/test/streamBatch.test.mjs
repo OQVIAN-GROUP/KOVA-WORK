@@ -125,7 +125,7 @@ test('KovaWorkRun routes engine updates through the batcher and flushes terminal
   const source = readFileSync(new URL('../src/KovaWorkRun.tsx', import.meta.url), 'utf8');
   assert.match(source, /import \{ createStreamBatcher \} from '\.\/streamBatch'/);
   assert.match(source, /const snapshotBatcher = createStreamBatcher<EnginePoll>/);
-  assert.match(source, /if \(res\.done \|\| res\.pendingApproval \|\| res\.pendingQuestion \|\| res\.contextCompacting\) snapshotBatcher\.pushImmediate\(res\);/);
+  assert.match(source, /if \(res\.done \|\| res\.pendingApproval \|\| res\.pendingQuestion \|\| res\.compacting \|\| res\.contextCompacting\) snapshotBatcher\.pushImmediate\(res\);/);
   assert.match(source, /else snapshotBatcher\.push\(res\);/);
   assert.match(source, /listen<EnginePoll>\('engine-run-update', ev => \{\s*queueEngineSnapshot\(ev\.payload\);/);
   assert.match(source, /invoke<EnginePoll>\('engine_run_poll', \{ runId \}\)\.then\(res => \{\s*if \(requested === revision \|\| res.done\) queueEngineSnapshot\(res\);/);

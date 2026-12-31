@@ -1153,21 +1153,29 @@ mod tests {
     fn bg_subagent_lifecycle_tracks_running_completed_and_cancel() {
         let cancel = Arc::new(AtomicBool::new(false));
         let job_id = format!("test-bg-{}", crate::util::now_epoch_ms());
-        bg_subagent_register(&job_id, "audit module", Arc::clone(&cancel)).unwrap();
-        let running = bg_subagent_status(Some(&job_id), 0);
+        bg_subagent_register("alpha", &job_id, "audit module", Arc::clone(&cancel)).unwrap();
+        let running = bg_subagent_status("alpha", Some(&job_id), 0);
         assert_eq!(running["found"], true);
         assert_eq!(running["status"], "running");
 
-        bg_subagent_finish(&job_id, Ok(json!({ "summary": "all clean" })));
-        let done = bg_subagent_status(Some(&job_id), 50);
+        bg_subagent_finish("alpha", &job_id, &cancel, Ok(json!({ "summary": "all clean" })));
+        let done = bg_subagent_status("alpha", Some(&job_id), 50);
         assert_eq!(done["status"], "completed");
         assert_eq!(done["result"]["summary"], "all clean");
 
         let cancel2 = Arc::new(AtomicBool::new(false));
         let job2 = format!("test-bg-cancel-{}", crate::util::now_epoch_ms());
-        bg_subagent_register(&job2, "long task", Arc::clone(&cancel2)).unwrap();
-        assert!(bg_subagent_cancel(&job2));
+        bg_subagent_register("alpha", &job2, "long task", Arc::clone(&cancel2)).unwrap();
+        assert!(!bg_subagent_cancel("beta", &job2));
+        assert!(!cancel2.load(Ordering::Relaxed));
+        assert_eq!(bg_subagent_status("beta", Some(&job_id), 0)["found"], false);
+        assert_eq!(background_subagents("beta".into()).unwrap()["jobs"], json!([]));
+        assert!(background_subagent_cancel("alpha".into(), job2.clone()).unwrap());
         assert!(cancel2.load(Ordering::Relaxed));
+        bg_subagent_register("alpha", &job2, "replacement", Arc::new(AtomicBool::new(false))).unwrap();
+        bg_subagent_finish("alpha", &job2, &cancel2, Ok(json!({})));
+        assert_eq!(bg_subagent_status("alpha", Some(&job2), 0)["status"], "running");
+        assert!(bg_subagent_cancel("alpha", &job2));
     }
 }
 
@@ -1188,13 +1196,16 @@ struct BgSubagentEntry {
     cancel: Arc<AtomicBool>,
 }
 
-fn bg_subagents() -> &'static Mutex<std::collections::HashMap<String, BgSubagentEntry>> {
-    static MAP: std::sync::OnceLock<Mutex<std::collections::HashMap<String, BgSubagentEntry>>> =
+type Registry = std::collections::HashMap<(String, String), BgSubagentEntry>;
+
+fn bg_subagents() -> &'static Mutex<Registry> {
+    static MAP: std::sync::OnceLock<Mutex<Registry>> =
         std::sync::OnceLock::new();
     MAP.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
 pub(crate) fn bg_subagent_register(
+    workspace_id: &str,
     job_id: &str,
     task: &str,
     cancel: Arc<AtomicBool>,
@@ -1202,7 +1213,11 @@ pub(crate) fn bg_subagent_register(
     let mut map = bg_subagents()
         .lock()
         .map_err(|_| "background subagent lock poisoned".to_string())?;
-    if map.len() >= MAX_BG_SUBAGENTS {
+    let key = (workspace_id.to_string(), job_id.to_string());
+    if map.get(&key).is_some_and(|job| job.status == "running") {
+        return Err("A background job with this task ID is already running.".into());
+    }
+    if map.len() >= MAX_BG_SUBAGENTS && !map.contains_key(&key) {
         if let Some(evict_id) = map
             .iter()
             .filter(|(_, e)| e.status != "running")
@@ -1210,11 +1225,13 @@ pub(crate) fn bg_subagent_register(
             .map(|(k, _)| k.clone())
         {
             map.remove(&evict_id);
+        } else {
+            return Err("Background subagent limit reached.".into());
         }
     }
-    let truncated_task: String = task.chars().take(160).collect();
+    let truncated_task: String = crate::secrets::scrub_credential_patterns(task).chars().take(160).collect();
     map.insert(
-        job_id.to_string(),
+        key,
         BgSubagentEntry {
             job_id: job_id.to_string(),
             task: truncated_task,
@@ -1229,10 +1246,10 @@ pub(crate) fn bg_subagent_register(
     Ok(())
 }
 
-pub(crate) fn bg_subagent_finish(job_id: &str, outcome: Result<Value, String>) {
+pub(crate) fn bg_subagent_finish(workspace_id: &str, job_id: &str, cancel: &Arc<AtomicBool>, outcome: Result<Value, String>) {
     if let Ok(mut map) = bg_subagents().lock() {
-        if let Some(entry) = map.get_mut(job_id) {
-            if entry.status == "cancelled" {
+        if let Some(entry) = map.get_mut(&(workspace_id.to_string(), job_id.to_string())) {
+            if entry.status == "cancelled" || !Arc::ptr_eq(&entry.cancel, cancel) {
                 return;
             }
             entry.finished_at_ms = Some(crate::util::now_epoch_ms());
@@ -1250,27 +1267,32 @@ pub(crate) fn bg_subagent_finish(job_id: &str, outcome: Result<Value, String>) {
     }
 }
 
-pub(crate) fn bg_subagent_cancel(job_id: &str) -> bool {
+pub(crate) fn bg_subagent_cancel(workspace_id: &str, job_id: &str) -> bool {
     if let Ok(mut map) = bg_subagents().lock() {
-        if let Some(entry) = map.get_mut(job_id) {
-            entry.cancel.store(true, Ordering::Relaxed);
-            if entry.status == "running" {
-                entry.status = "cancelled".to_string();
-                entry.finished_at_ms = Some(crate::util::now_epoch_ms());
+        if let Some(entry) = map.get_mut(&(workspace_id.to_string(), job_id.to_string())) {
+            if entry.status != "running" {
+                return false;
             }
+            entry.cancel.store(true, Ordering::Relaxed);
+            entry.status = "cancelled".to_string();
+            entry.finished_at_ms = Some(crate::util::now_epoch_ms());
             return true;
         }
     }
     false
 }
 
-pub(crate) fn bg_subagent_status(job_id: Option<&str>, wait_ms: u64) -> Value {
+pub(crate) fn bg_subagent_status(workspace_id: &str, job_id: Option<&str>, wait_ms: u64) -> Value {
     let Some(id) = job_id.map(str::trim).filter(|s| !s.is_empty()) else {
         let jobs: Vec<Value> = bg_subagents()
             .lock()
             .map(|map| {
-                map.values()
-                    .map(|e| {
+                let mut jobs: Vec<_> = map.iter()
+                    .filter(|((ws, _), _)| ws == workspace_id)
+                    .map(|(_, e)| e)
+                    .collect();
+                jobs.sort_by_key(|e| std::cmp::Reverse(e.started_at_ms));
+                jobs.into_iter().map(|e| {
                         json!({
                             "jobId": e.job_id,
                             "task": e.task,
@@ -1283,10 +1305,11 @@ pub(crate) fn bg_subagent_status(job_id: Option<&str>, wait_ms: u64) -> Value {
             .unwrap_or_default();
         return json!({ "jobs": jobs });
     };
+    let key = (workspace_id.to_string(), id.to_string());
     let deadline = Instant::now() + Duration::from_millis(wait_ms.min(30_000));
     loop {
         let snapshot = bg_subagents().lock().ok().and_then(|map| {
-            map.get(id).map(|e| {
+            map.get(&key).map(|e| {
                 (
                     e.status.clone(),
                     json!({
@@ -1311,4 +1334,20 @@ pub(crate) fn bg_subagent_status(job_id: Option<&str>, wait_ms: u64) -> Value {
             }
         }
     }
+}
+
+#[tauri::command]
+pub fn background_subagents(workspace_id: String) -> Result<Value, String> {
+    if !crate::job_queue::is_valid_workspace_id(&workspace_id) {
+        return Err("Invalid workspace ID.".into());
+    }
+    Ok(bg_subagent_status(&workspace_id, None, 0))
+}
+
+#[tauri::command]
+pub fn background_subagent_cancel(workspace_id: String, job_id: String) -> Result<bool, String> {
+    if !crate::job_queue::is_valid_workspace_id(&workspace_id) || job_id.trim().is_empty() {
+        return Err("Invalid workspace or job ID.".into());
+    }
+    Ok(bg_subagent_cancel(&workspace_id, &job_id))
 }

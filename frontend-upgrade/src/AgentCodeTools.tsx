@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  getRepoOverview, getRepoGitSummary, getModelProfile, previewSandboxCommand,
   getWorktreeSubagentDiff, listWorktreeSubagents, mergeWorktreeSubagent,
   cleanupWorktreeSubagent, startWorktreeSubagentBatch, searchCodebaseRanked,
   queryCodeSymbols, type WorktreeSubagentStatus, type WorktreeDiffSummary,
@@ -13,7 +14,8 @@ export default function AgentCodeTools({ repoCwd, workspaceId, provider, model, 
   repoCwd: string; workspaceId: string; provider: string; model: string; onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
-  const [tab, setTab] = useState<'search' | 'agents'>('search');
+  const [tab, setTab] = useState<'search' | 'agents' | 'overview'>('search');
+  const [overview, setOverview] = useState<string[][]>([]);
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('');
   const [hits, setHits] = useState<RankedCodeHit[]>([]);
@@ -39,6 +41,23 @@ export default function AgentCodeTools({ repoCwd, workspaceId, provider, model, 
     finally { setBusy(false); }
   }
   async function refresh() { setAgents(await listWorktreeSubagents(repoCwd)); }
+  function inspect() {
+    setTab('overview');
+    void perform(async () => {
+      const [repo, git, profile, sandbox] = await Promise.all([
+        getRepoOverview(repoCwd), getRepoGitSummary(repoCwd), getModelProfile(provider, model),
+        previewSandboxCommand('git', ['status'], repoCwd),
+      ]);
+      setOverview([
+        ['Stack', repo.stack || 'Unknown'],
+        ['Git', git.isGitRepo ? `${git.branch} · ${git.staged} staged · ${git.unstaged} unstaged · ${git.untracked} untracked` : 'No branch detected'],
+        ['Instructions', repo.instructionFiles.join(', ') || 'None at root'],
+        ['Scripts', repo.npmScripts.join(', ') || 'None'],
+        ['Model', `${model || provider} · ${profile.family} · up to ${profile.maxToolsPerTurn} tools per turn`],
+        ['Sandbox preview for git status', `${sandbox.mode} · ${sandbox.backend} · ${sandbox.enforced ? 'enforced' : 'not enforced'} · network ${sandbox.allowNetwork ? 'allowed' : 'restricted'}`],
+      ]);
+    });
+  }
   function search() {
     void perform(async () => {
       const [ranked, found] = await Promise.all([
@@ -87,8 +106,10 @@ export default function AgentCodeTools({ repoCwd, workspaceId, provider, model, 
     <nav aria-label="Repository tools">
       <button type="button" aria-pressed={tab === 'search'} onClick={() => setTab('search')}>Code search</button>
       <button type="button" aria-pressed={tab === 'agents'} onClick={() => { setTab('agents'); void perform(refresh); }}>Worktree subagents</button>
+      <button type="button" aria-pressed={tab === 'overview'} disabled={busy || !repoCwd} onClick={inspect}>Overview</button>
     </nav>
-    {tab === 'search' ? <form onSubmit={e => { e.preventDefault(); search(); }}>
+    {tab === 'overview' ? <dl>{overview.map(([key, value]) =>
+      <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl> : tab === 'search' ? <form onSubmit={e => { e.preventDefault(); search(); }}>
       <label>Search query <input value={query} onChange={e => setQuery(e.target.value)} /></label>
       <label>Symbol file filter <input value={filter} onChange={e => setFilter(e.target.value)} /></label>
       <button disabled={busy || !repoCwd || (!query.trim() && !filter.trim())}>Search</button>

@@ -974,11 +974,11 @@ mod tests {
         let entries = audit_entries();
         let claimed = entries.iter().any(|e| {
             e["category"] == "jobs" && e["action"] == "claimed" && e["actor"] == "job-worker"
-                && e["detail"]["jobId"] == job.id
+                && e["detail"]["jobId"] == job.id && e["detail"]["missionId"] == "m1"
         });
         let completed = entries.iter().find(|e| {
             e["category"] == "jobs" && e["action"] == "completed" && e["actor"] == "job-worker"
-                && e["detail"]["jobId"] == job.id
+                && e["detail"]["jobId"] == job.id && e["detail"]["missionId"] == "m1"
         });
         assert!(claimed, "missing audit claimed entry for job {}", job.id);
         let completed = completed.expect("missing audit completed entry");
@@ -989,7 +989,7 @@ mod tests {
         // Event stream notifications.
         let events = crate::events::event_stream_recent(Some(500));
         let ev_completed = events.iter().find(|e| {
-            e.kind == "job_completed" && e.actor == "job-worker" && e.payload["jobId"] == job.id
+            e.kind == "job_completed" && e.actor == "job-worker" && e.payload["jobId"] == job.id && e.payload["missionId"] == "m1"
         });
         let ev_completed = ev_completed.expect("missing job_completed event");
         assert_eq!(ev_completed.payload["summary"], "finished the task");

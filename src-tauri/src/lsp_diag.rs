@@ -951,18 +951,20 @@ pub fn lsp_warm_post_edit_diagnostics(
 }
 
 #[tauri::command]
-pub fn harness_lsp_query(
+pub async fn harness_lsp_query(
     repo_cwd: String,
     file_path: String,
     line: u32,
     character: u32,
     action: String,
 ) -> Result<Value, String> {
-    let root = Path::new(repo_cwd.trim());
-    let target = if Path::new(&file_path).is_absolute() {
-        PathBuf::from(&file_path)
-    } else {
-        root.join(&file_path)
-    };
-    lsp_query_inner(root, &target, line, character, &action)
+    crate::util::run_blocking(move || {
+        let trusted = crate::harness::read_trusted_repos()?;
+        let root = crate::harness::resolve_trusted_repo_with_list(Some(repo_cwd), &trusted)?;
+        let target = crate::agent_engine::resolve_contained_path(&root, &file_path, false)?;
+        if !target.is_file() {
+            return Err("Choose a regular source file.".into());
+        }
+        lsp_query_inner(&root, &target, line, character, &action)
+    }).await
 }

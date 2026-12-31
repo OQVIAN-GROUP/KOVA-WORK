@@ -1,8 +1,10 @@
 /// <reference types="vite/client" />
+import type { PromptBarModel } from './components/PromptBar';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { extractReleaseUpdate } from './engineRouting';
 import { type OperationsTab } from './screens/OperationsHub';
-import WorkspaceSwitcher from './WorkspaceSwitcher';
+import type { ModelCatalogResult, ProviderStatus } from './providersCatalog';
+import WorkspaceSwitcher, { TeamWorkspaceSelect, useWorkspaceController } from './WorkspaceSwitcher';
 const CommandPalette = React.lazy(() => import('./CommandPalette'));
 const FirstRunWizard = React.lazy(() => import('./FirstRunWizard'));
 const OperationsHub = React.lazy(() => import('./screens/OperationsHub'));
@@ -171,6 +173,7 @@ function App() {
     setHomeCompactSignal(s => s + 1);
   }, []);
   const [recentRelayTick,setRecentRelayTick] = useState(0);
+  const [teamModels, setTeamModels] = useState<PromptBarModel[]>([]);
   const [savedModel,setSavedModel] = useState<LastModelSelection>(() => loadLastModel() ?? UNCONFIGURED_MODEL);
   const [homeModel,setHomeModel] = useState(() => savedModel.label);
   const [homeProviderId,setHomeProviderId] = useState<string>(() => {
@@ -817,6 +820,44 @@ function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [showThreadLibrary]);
 
+  const workspaceController = useWorkspaceController(selected => {
+    if (workspaceId !== selected.id) {
+      setHomeDraft('');
+      threadDrafts.current.clear();
+      setPreviewTasks(null);
+      setAgentRequest(null);
+      setFocusMode(false);
+      setThreadPeekOpen(false);
+      setSessionQuery('');
+    }
+    setWorkspaceId(selected.id);
+    setWorkspace(selected.kind);
+  });
+
+  useEffect(() => {
+    if (!available || section !== 'AI Team') return;
+    let active = true;
+    setTeamModels([]);
+    Promise.all([
+      invoke<ModelCatalogResult>('providers_fetch_catalog').then(c => c.models).catch(() => []),
+      invoke<ProviderStatus[]>('providers_list').catch(() => []),
+    ]).then(([models, providers]) => {
+      if (!active) return;
+      const choices: PromptBarModel[] = models.map(m => ({
+        key: `${m.providerId}::${m.id}`, name: m.name, group: m.providerLabel, free: m.free,
+      }));
+      // Some signed-in CLIs can run their default model but cannot enumerate models.
+      const listed = new Set(models.map(m => m.providerId));
+      for (const p of providers) {
+        if (p.ready && p.enabled && p.id.endsWith('-sub') && !listed.has(p.id)) {
+          choices.push({ key: p.id, name: p.label, group: p.label });
+        }
+      }
+      setTeamModels(choices);
+    });
+    return () => { active = false; };
+  }, [available, section]);
+
   function toggleShellMenu(kind: 'profile' | 'pages', trigger: HTMLButtonElement) {
     menuTriggerRef.current = trigger;
     setMenu(current => current === kind ? null : kind);
@@ -987,19 +1028,7 @@ function App() {
           <KovaMark /><span>KOVA WORK</span>
         </button>
         <div className="astra-workspace-context">
-          <WorkspaceSwitcher onChange={selected => {
-            if (workspaceId !== selected.id) {
-              setHomeDraft('');
-              threadDrafts.current.clear();
-              setPreviewTasks(null);
-              setAgentRequest(null);
-              setFocusMode(false);
-              setThreadPeekOpen(false);
-              setSessionQuery('');
-            }
-            setWorkspaceId(selected.id);
-            setWorkspace(selected.kind);
-          }} />
+          <WorkspaceSwitcher controller={workspaceController} />
         </div>
         {activeThread && inChat && layout !== 'focus' && (
           <span className="astra-thread-title" title={activeThread.title}>{activeThread.title}</span>
@@ -1136,7 +1165,7 @@ function App() {
       {section === 'Connected' && <Connected key={workspaceId ?? workspace} workspaceId={workspaceId} workspace={workspace} />}
       {section === 'Groups' && <Groups key={workspaceId ?? workspace} workspaceId={workspaceId} workspace={workspace} />}
       {section === 'Webhook server' && <WebhookServer workspace={workspace} workspaceId={workspaceId} />}
-      {section === 'Harness tools' && <HarnessTools />}
+      {section === 'Harness tools' && <HarnessTools workspaceId={workspaceId} />}
       {section === 'Context explorer' && <ContextExplorer />}
       {section === 'Terminal' && <Terminal />}
       {section === 'Extensions' && <Extensions onInsertDraft={insertDraft} onOpenVault={() => openSettingsSection('vault')} />}
@@ -1155,7 +1184,7 @@ function App() {
           onPreviewTasksChange={setPreviewTasks} onOpenAgent={request => { setAgentRequest(request); navigateSection('AI Team'); }} />
       </div>
       <div hidden={section !== 'AI Team'}>
-        <AiTeamView key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onOpenTasks={openTasksFromTeam}
+        <AiTeamView workspaceSelect={<TeamWorkspaceSelect controller={workspaceController} />} models={teamModels} key={workspaceId ?? workspace} workspace={workspace} workspaceId={workspaceId} onOpenTasks={openTasksFromTeam}
           taskAgentRequest={agentRequest} onTaskAgentRequestHandled={() => setAgentRequest(null)} />
       </div>
     </div>

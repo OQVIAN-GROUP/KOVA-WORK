@@ -739,7 +739,18 @@ function HooksEditorPanel({ repo }: { repo: string }) {
   );
 }
 
-export default function HarnessTools() {
+type Persona = { name: string; description: string; source: string; model?: string; tools: string[]; disallowedTools: string[] };
+type Distillation = {
+  workspaceId: string;
+  ts: number;
+  entries: { kind: string; action: string; title: string }[];
+};
+
+export default function HarnessTools({ workspaceId }: { workspaceId: string | null }) {
+  const [personas, setPersonas] = useState<Persona[] | null>(null);
+  const [recent, setRecent] = useState<Distillation[] | null>(null);
+  const updates = recent?.filter(item => item.workspaceId === workspaceId);
+
   const [budgetRevision, setBudgetRevision] = useState(0);
   const [repos, setRepos] = useState<string[]>([]);
   const [repo, setRepo] = useState('');
@@ -773,7 +784,7 @@ export default function HarnessTools() {
       .then(list => { setRepos(list); setRepo(list[0] ?? ''); }, reason => setError(String(reason)));
   }, []);
   useEffect(() => {
-    setTrees([]); setChecks(null);
+    setTrees([]); setChecks(null); setPersonas(null);
     if (!repo) return;
     let active = true;
     void invoke<Worktree[]>('harness_worktree_list', { repoCwd: repo })
@@ -868,6 +879,23 @@ export default function HarnessTools() {
         <button disabled={busy || !repo || !task.trim()}>Create worktree</button></form>
       {trees.length ? <ul>{trees.map(tree => <li key={tree.taskId}>{tree.branch} · {tree.path} <button disabled={busy} onClick={() => removeTree(tree, false)}>Remove</button>{dirtyTaskId === tree.taskId && <> <button disabled={busy} onClick={() => removeTree(tree, true)}>Force remove</button></>}</li>)}</ul> : <p>No worktrees listed.</p>}
     </section>
+    <section className="kova-ops-panel">
+      <div className="kova-ops-head">
+        <h2>Subagent personas</h2>
+        <button disabled={busy} onClick={() => void run(async () => {
+          setPersonas(await invoke<Persona[]>('subagent_personas_list', { repoRoot: repo || null }));
+        })}>{personas ? 'Refresh' : 'List personas'}</button>
+      </div>
+      <p className="ops-hint">{repo ? 'Global personas and overrides from the selected repository.' : 'Select a trusted repository above to include project personas.'}</p>
+      {personas?.length === 0 && <p role="status">No custom personas found.</p>}
+      {personas?.map(persona => <details key={persona.name}>
+        <summary>{persona.name} · {persona.source}</summary>
+        <p>{persona.description}</p>
+        <p>Model · {persona.model || 'Inherited'}</p>
+        {!!persona.tools.length && <p>Allowed tools · {persona.tools.join(', ')}</p>}
+        {!!persona.disallowedTools.length && <p>Blocked tools · {persona.disallowedTools.join(', ')}</p>}
+      </details>)}
+    </section>
     <TaskOrchestrationPanel repo={repo} onWorktreesChanged={() => { void refreshTrees().catch(reason => setError(String(reason))); }} />
     <LeasePanel />
     <HandoffPanel />
@@ -883,6 +911,20 @@ export default function HarnessTools() {
       <ul>{desktopTools.map(tool => <li key={tool.id}>{tool.id} · {tool.installed
         ? tool.id === 'deskdive' ? (tool.doctorOk ? 'Doctor passed' : 'Doctor needs attention') : 'Installed'
         : 'Not installed'} {tool.id === 'deskdive' && tool.doctorIssues.length > 0 ? ` — failed: ${tool.doctorIssues.join(', ')}` : ''} {!tool.installed && tool.installHint}</li>)}</ul>
+    </section>
+    <section className="kova-ops-panel">
+      <div className="kova-ops-head">
+        <h2>Post-task learning</h2>
+        <button disabled={busy || !workspaceId} onClick={() => void run(async () => {
+          setRecent((await invoke<Distillation[]>('post_task_distillations_recent', { limit: 20 })).reverse());
+        })}>{recent ? 'Refresh' : 'Show recent changes'}</button>
+      </div>
+      <p className="ops-hint">Skills, memories and preferences saved automatically for this workspace since launch.</p>
+      {updates?.length === 0 && <p role="status">No recent changes in this workspace.</p>}
+      {updates?.map((item, i) => <div key={i}>
+        <small>{new Date(item.ts).toLocaleString()}</small>
+        <ul>{item.entries.map((entry, j) => <li key={j}>{entry.title} · {entry.kind} {entry.action}</li>)}</ul>
+      </div>)}
     </section>
     <section className="kova-ops-panel"><h2>Skill drafts</h2>
       <p>Suggestions use global reflection history. Review each draft for project-specific or sensitive content before saving.</p>

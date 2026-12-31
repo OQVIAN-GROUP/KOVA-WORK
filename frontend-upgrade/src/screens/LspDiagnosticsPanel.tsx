@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
-import { sanitizeContextError, validateRepoCwd } from '../contextExplorer';
-import { parseLspReport } from '../lspDiagnostics';
+import { sanitizeContextError, validateRelativePath, validateRepoCwd } from '../contextExplorer';
+import { formatLspQuery, parseLspReport } from '../lspDiagnostics';
 import type { LspLanguage, LspReport, LspSeverity } from '../lspDiagnostics';
 import { createRequestGate } from '../governorEvals';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 
 export default function LspDiagnosticsPanel() {
   const [repo, setRepo] = useState('');
+  const [query, setQuery] = useState(false);
+  const [action, setAction] = useState('definition');
+  const [lines, setLines] = useState<string[] | null>(null);
   const [lang, setLang] = useState<LspLanguage>('all');
   const [fileFilter, setFileFilter] = useState('');
   const [severity, setSeverity] = useState<LspSeverity>('all');
@@ -19,16 +22,27 @@ export default function LspDiagnosticsPanel() {
 
   function clear() {
     setReport(null);
+    setLines(null);
     setError('');
   }
 
-  async function run() {
+  async function run(form: HTMLFormElement) {
     if (loading) return;
     const token = gate.current.next();
     clear();
     setLoading(true);
     try {
       const repoCwd = validateRepoCwd(repo);
+      if (query) {
+        if (!repoCwd) throw new Error('Enter a trusted repository root.');
+        const values = new FormData(form);
+        const result = formatLspQuery(await invoke('harness_lsp_query', {
+          repoCwd, action, filePath: validateRelativePath(values.get('file')),
+          line: Number(values.get('line') ?? 1) - 1, character: Number(values.get('column') ?? 1) - 1,
+        }));
+        if (gate.current.isCurrent(token)) setLines(result);
+        return;
+      }
       const result = parseLspReport(await invoke<unknown>('harness_lsp_diagnostics', {
         repoCwd, lang, fileFilter: fileFilter.trim() || null, severityFilter: severity,
       }));
@@ -41,17 +55,41 @@ export default function LspDiagnosticsPanel() {
   }
 
   return <div className="ctx-panel">
-    <form className="kova-ops-panel ctx-form" aria-labelledby="ctx-lsp-heading" onSubmit={e => { e.preventDefault(); void run(); }} noValidate>
+    <form className="kova-ops-panel ctx-form" aria-labelledby="ctx-lsp-heading" onSubmit={e => { e.preventDefault(); void run(e.currentTarget); }} onChange={clear}>
       <div className="kova-ops-head"><div>
-        <h2 id="ctx-lsp-heading">Compiler diagnostics</h2>
+        <h2 id="ctx-lsp-heading">Code diagnostics</h2>
         <p className="ops-hint">Run local Rust, TypeScript and Python checks for a trusted repository.</p>
-      </div></div>
+      </div>
+        <div className="kova-ops-row" role="group" aria-label="Diagnostic mode">
+          {['Compiler checks', 'Language server'].map((label, i) =>
+            <button key={label} type="button" disabled={loading} aria-pressed={query === Boolean(i)}
+              className={`ops-btn ${query === Boolean(i) ? 'kova-ops-primary' : ''}`}
+              onClick={() => { setQuery(Boolean(i)); clear(); }}>{label}</button>)}
+        </div>
+      </div>
       <div className="ctx-fields">
         <div className="kova-ops-field ctx-field--wide">
-          <label htmlFor="ctx-lsp-repo">Repository root (optional)</label>
+          <label htmlFor="ctx-lsp-repo">Repository root{!query && ' (optional)'}</label>
           <input id="ctx-lsp-repo" value={repo} maxLength={1024} disabled={loading} autoComplete="off" spellCheck={false}
-            placeholder="Backend working directory" onChange={e => { setRepo(e.target.value); clear(); }} />
+            required={query} placeholder={query ? 'Trusted repository path' : 'Backend working directory'} onChange={e => { setRepo(e.target.value); clear(); }} />
         </div>
+        {query ? <>
+          <label className="kova-ops-field ctx-field--wide">Source file
+            <input name="file" required disabled={loading} placeholder="src/main.ts" spellCheck={false} />
+          </label>
+          <label className="kova-ops-field">Query
+            <select value={action} disabled={loading} onChange={e => setAction(e.target.value)}>
+              <option value="definition">Definition</option>
+              <option value="references">References</option>
+              <option value="hover">Hover information</option>
+              <option value="diagnostics">File diagnostics</option>
+            </select>
+          </label>
+          {action !== 'diagnostics' && ['line', 'column'].map(field => <label key={field} className="kova-ops-field">
+            {field === 'line' ? 'Line' : 'Column'}
+            <input name={field} type="number" required min={1} max={4294967296} defaultValue="1" disabled={loading} />
+          </label>)}
+        </> : <>
         <div className="kova-ops-field">
           <label htmlFor="ctx-lsp-lang">Toolchain</label>
           <select id="ctx-lsp-lang" value={lang} disabled={loading}
@@ -75,16 +113,23 @@ export default function LspDiagnosticsPanel() {
               disabled={loading} onClick={() => { setSeverity(item); clear(); }}>{item}</button>)}
           </div>
         </div>
+        </>}
       </div>
       <div className="kova-ops-row">
         <button type="submit" className="ops-btn ctx-primary" disabled={loading}>
-          {loading ? 'Running checks…' : 'Run diagnostics'}
+          {loading ? 'Running…' : query ? 'Query language server' : 'Run diagnostics'}
         </button>
-        <span className="ops-hint">Compiler checks run locally and may execute project build scripts.</span>
+        <span className="ops-hint">{query ? 'Starts a local language server and reads the saved file. Line and column start at 1.' : 'Compiler checks run locally and may execute project build scripts.'}</span>
       </div>
     </form>
-    {loading && <LoadingSkeleton label="Running compiler checks…" count={3} variant="row" />}
+    {loading && <LoadingSkeleton label="Running checks…" count={3} variant="row" />}
     {error && <div className="ops-alert" role="alert">{error}</div>}
+    {lines && <section className="kova-ops-panel ctx-form" aria-label="Language server results">
+      <h2>Language server results</h2>
+      {lines.length ? <pre className="ctx-code ctx-preview-code">{lines.join('\n')}</pre> :
+        <p role="status">No results returned. The server may still be indexing.</p>}
+      {lines.length === 100 && <small>Showing up to 100 results.</small>}
+    </section>}
     {report && <section className="kova-ops-panel ctx-form" aria-labelledby="ctx-lsp-results">
       <div className="kova-ops-head">
         <h2 id="ctx-lsp-results">Diagnostic results</h2>

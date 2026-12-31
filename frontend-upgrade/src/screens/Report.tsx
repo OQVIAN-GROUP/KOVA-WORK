@@ -1,3 +1,4 @@
+import { getUsageAnalytics } from '../engineRuntimeIpc';
 import { useEffect, useMemo, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { extractWorkspaceTasks, TASK_STATUSES, type TaskRecord, type TaskStatus } from '../tasks';
@@ -15,6 +16,7 @@ type ReportData = {
   people?: number;
   meetings?: number;
   usage?: { turns: number; cost: number };
+  cache?: { runs: number; cacheHitRatePct: number; cacheReadTokens: number; estimatedCacheSavingsUsd: number };
   errors: string[];
 };
 
@@ -44,6 +46,13 @@ export default function Report({ workspaceId, previewTasks, onNavigate }: {
         const raw = await invoke<unknown>('meetings_list', { workspaceId: id });
         if (!Array.isArray(raw)) throw new Error('Invalid response');
         data.meetings = raw.filter(isMeetingRecord).filter(meeting => meeting.workspaceId === id).length;
+      }),
+      load('Prompt cache', async () => {
+        const raw = await getUsageAnalytics(id, 30);
+        const totals = raw.totals as ReportData['cache'];
+        if (raw.workspaceId !== id || !totals || ![totals.runs, totals.cacheHitRatePct, totals.cacheReadTokens,
+          totals.estimatedCacheSavingsUsd].every(n => Number.isFinite(n) && n >= 0)) throw new Error('Invalid response');
+        data.cache = totals;
       }),
       load('Agent usage', async () => {
         const raw = await invoke<unknown>('usage_summary', { workspaceId: id });
@@ -107,6 +116,10 @@ export default function Report({ workspaceId, previewTasks, onNavigate }: {
     <div className="report-functions">
       <section className="report-section"><div className="report-section-head"><h2>Agents</h2><button onClick={() => onNavigate('AI Team')}>Open AI Team ›</button></div>
         <p>{data?.usage ? `${data.usage.turns} recorded turns · ${formatUsdCost(data.usage.cost)}` : loading ? 'Loading usage…' : 'Usage unavailable'}</p>
+        {data?.cache && <details>
+          <summary>Prompt cache · 30 days</summary>
+          <p>{data.cache.runs ? `${data.cache.cacheHitRatePct}% hit rate · ${data.cache.cacheReadTokens.toLocaleString()} tokens reused · ${formatUsdCost(data.cache.estimatedCacheSavingsUsd)} estimated savings` : 'No recorded runs in this period.'}</p>
+        </details>}
         <button onClick={() => onNavigate('Evals')}>Evaluations ›</button>
       </section>
       <section className="report-section"><div className="report-section-head"><h2>Meetings</h2><button onClick={() => onNavigate('Meetings')}>Open Meetings ›</button></div><p>{data?.meetings !== undefined ? `${data.meetings} saved meetings` : loading ? 'Loading…' : '— saved meetings'}</p></section>

@@ -288,6 +288,8 @@ test('job guards validate worker job payloads and parse job list results', () =>
     updatedAt: 1000,
   };
   assert.equal(isWorkerJob(validJob), true);
+  assert.equal(isWorkerJob({ ...validJob, missionId: 'daily-check' }), true);
+  assert.equal(isWorkerJob({ ...validJob, missionId: 12 }), false);
 
   assert.equal(isWorkerJob({ ...validJob, status: 'paused' }), false);
   assert.equal(isWorkerJob({ ...validJob, id: '7' }), false);

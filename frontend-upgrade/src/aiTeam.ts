@@ -72,7 +72,14 @@ export type AiAgentMemoryItem = {
   value: string;
 };
 
-export type AiAgentRecord = {
+type AgentProfile = {
+  bio?: string | null;
+  description?: string | null;
+  goal?: string | null;
+  avatar?: string | null;
+};
+
+export type AiAgentRecord = AgentProfile & {
   workspaceId: string;
   id: string;
   name: string;
@@ -81,6 +88,8 @@ export type AiAgentRecord = {
   department: string;
   icon: AiAgentIcon;
   provider: string;
+  supervisorId?: string | null;
+  model?: string | null;
   device: string;
   online: boolean;
   status: AiAgentStatus;
@@ -93,18 +102,25 @@ export type AiAgentRecord = {
   updatedAt: number;
 };
 
-export type AiAgentFormPatch = {
+export type AiAgentFormPatch = AgentProfile & {
+  kind?: AiAgentKind;
   name: string;
   role: string;
   provider: string;
+  supervisorId?: string | null;
+  model?: string | null;
   device: string;
 };
 
 export type AiAgentPatch = Partial<Pick<
   AiAgentRecord,
+  | keyof AgentProfile
   | 'name'
   | 'role'
+  | 'kind'
   | 'provider'
+  | 'supervisorId'
+  | 'model'
   | 'device'
   | 'online'
   | 'status'
@@ -116,10 +132,15 @@ export type AiAgentPatch = Partial<Pick<
 >>;
 
 export const AI_AGENT_MAX_ID_CHARS = 96;
+export const AI_AGENT_MAX_BIO = 240;
+export const AI_AGENT_MAX_DESCRIPTION = 2000;
+export const AI_AGENT_MAX_GOAL = 2000;
+export const AI_AGENT_MAX_AVATAR = 65536;
 export const AI_AGENT_MAX_NAME = 80;
 export const AI_AGENT_MAX_ROLE = 120;
 export const AI_AGENT_MAX_DEPARTMENT = 64;
 export const AI_AGENT_MAX_PROVIDER = 64;
+export const AI_AGENT_MAX_MODEL = 256;
 export const AI_AGENT_MAX_DEVICE = 120;
 export const AI_AGENT_MAX_ACTION_LABEL = 80;
 export const AI_AGENT_MAX_MEMORY_ITEMS = 50;
@@ -163,6 +184,18 @@ export function isAiAgentMemoryItem(value: unknown): value is AiAgentMemoryItem 
     isStringWithin(item.value, 1, AI_AGENT_MAX_MEMORY_VALUE);
 }
 
+function validAvatar(value: unknown): boolean {
+  if (value == null || value === 'orbit' || value === 'spark' || value === 'wave') return true;
+  const prefix = 'data:image/jpeg;base64,';
+  if (typeof value !== 'string' || value.length > AI_AGENT_MAX_AVATAR || !value.startsWith(prefix)) return false;
+  try {
+    const bytes = atob(value.slice(prefix.length));
+    return bytes.startsWith('\xff\xd8\xff') && bytes.endsWith('\xff\xd9');
+  } catch {
+    return false;
+  }
+}
+
 /** Mirrors the validated SQLite AI team record returned by the Rust backend. */
 export function isAiAgentRecord(value: unknown): value is AiAgentRecord {
   if (!value || typeof value !== 'object') return false;
@@ -174,7 +207,14 @@ export function isAiAgentRecord(value: unknown): value is AiAgentRecord {
     isAiAgentKind(agent.kind) &&
     isStringWithin(agent.department, 1, AI_AGENT_MAX_DEPARTMENT) &&
     isAiAgentIcon(agent.icon) &&
+    (agent.bio == null || isStringWithin(agent.bio, 1, AI_AGENT_MAX_BIO)) &&
+    (agent.description == null || isStringWithin(agent.description, 1, AI_AGENT_MAX_DESCRIPTION)) &&
+    (agent.goal == null || isStringWithin(agent.goal, 1, AI_AGENT_MAX_GOAL)) &&
+    validAvatar(agent.avatar) &&
     isStringWithin(agent.provider, 1, AI_AGENT_MAX_PROVIDER) &&
+    (agent.model == null || (isStringWithin(agent.model, 1, AI_AGENT_MAX_MODEL) && !/\p{Cc}/u.test(agent.model))) &&
+    (agent.supervisorId == null || (agent.kind !== 'orchestrator' &&
+      isValidAiAgentId(agent.supervisorId) && agent.supervisorId !== agent.id)) &&
     isStringWithin(agent.device, 1, AI_AGENT_MAX_DEVICE) &&
     typeof agent.online === 'boolean' &&
     isOneOf(agent.status, AI_AGENT_STATUSES) &&
@@ -249,6 +289,30 @@ export function agentIdFromName(name: string, existingIds: Iterable<string> = []
   return candidate;
 }
 
+// A department roster may still have implicit links from before supervisor IDs were stored.
+export function supervisorOptions<T extends { id: string; name: string; kind: string; supervisorId?: string | null }>(
+  agents: readonly T[], id: string,
+): T[] {
+  const root = agents.find(agent => agent.kind === 'orchestrator');
+  const reports = new Map<string, string[]>();
+  for (const agent of agents) {
+    if (agent.kind === 'orchestrator') {
+      if (agent.id === id) return [];
+      continue;
+    }
+    const parent = agent.supervisorId ?? root?.id;
+    if (!parent) continue;
+    const children = reports.get(parent);
+    if (children) children.push(agent.id);
+    else reports.set(parent, [agent.id]);
+  }
+  const excluded = new Set([id]);
+  for (const parent of excluded) {
+    for (const child of reports.get(parent) ?? []) excluded.add(child);
+  }
+  return agents.filter(agent => !excluded.has(agent.id));
+}
+
 export function toAiAgentInput(agent: AiAgentRecord) {
   return {
     id: agent.id,
@@ -258,6 +322,12 @@ export function toAiAgentInput(agent: AiAgentRecord) {
     department: agent.department,
     icon: agent.icon,
     provider: agent.provider,
+    supervisorId: agent.supervisorId,
+    model: agent.model,
+    bio: agent.bio,
+    description: agent.description,
+    goal: agent.goal,
+    avatar: agent.avatar,
     device: agent.device,
     online: agent.online,
     status: agent.status,
@@ -300,10 +370,16 @@ export function createAgentRecord(
     id,
     name,
     role,
-    kind: 'employee',
+    kind: input.kind ?? 'employee',
     department,
     icon: 'sparkle',
     provider,
+    supervisorId: input.supervisorId,
+    model: input.model?.trim() ?? null,
+    bio: input.bio?.trim() || null,
+    description: input.description?.trim() || null,
+    goal: input.goal?.trim() || null,
+    avatar: input.avatar?.trim() || null,
     device,
     online: true,
     status: 'Ready',
@@ -327,6 +403,13 @@ export function updateAgentRecord(
   const next: AiAgentRecord = {
     ...agent,
     ...patch,
+    kind: patch.kind ?? agent.kind,
+    bio: patch.bio === undefined ? agent.bio : patch.bio?.trim() || null,
+    description: patch.description === undefined ? agent.description : patch.description?.trim() || null,
+    goal: patch.goal === undefined ? agent.goal : patch.goal?.trim() || null,
+    avatar: patch.avatar === undefined ? agent.avatar : patch.avatar?.trim() || null,
+    supervisorId: patch.supervisorId === undefined ? agent.supervisorId : patch.supervisorId,
+    model: patch.model === undefined ? agent.model : patch.model?.trim() ?? null,
     name: patch.name !== undefined ? patch.name.trim() : agent.name,
     role: patch.role !== undefined ? patch.role.trim() : agent.role,
     provider: patch.provider !== undefined ? patch.provider.trim() : agent.provider,

@@ -1048,7 +1048,7 @@ pub fn run_login_command(args: &[String]) -> i32 {
             Ok(val) => {
                 println!(
                     "Connected OpenRouter (saved to Vault secret {}).",
-                    val["secretName"].as_str().unwrap_or("OPENROUTER_API_KEY")
+                    val["secretName"].as_str().unwrap_or("openrouter_api_key")
                 );
                 EXIT_OK
             }
@@ -1057,7 +1057,7 @@ pub fn run_login_command(args: &[String]) -> i32 {
                 EXIT_RUNTIME_ERROR
             }
         },
-        "github" => match crate::oauth::oauth_github_device_start(None) {
+        "github" => match crate::oauth::oauth_github_device_start_blocking(None) {
             Ok(start) => {
                 let device_code = start["deviceCode"].as_str().unwrap_or("").to_string();
                 let user_code = start["userCode"].as_str().unwrap_or("");
@@ -1068,7 +1068,7 @@ pub fn run_login_command(args: &[String]) -> i32 {
                 println!("Visit {uri} and enter code: {user_code}");
                 for _ in 0..60 {
                     std::thread::sleep(Duration::from_secs(interval));
-                    match crate::oauth::oauth_github_device_poll(None, device_code.clone()) {
+                    match crate::oauth::oauth_github_device_poll_blocking(None, device_code.clone()) {
                         Ok(res) => match res["state"].as_str() {
                             Some("completed") => {
                                 println!(

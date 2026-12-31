@@ -68,7 +68,7 @@ export default function OperationsHub({
       </div>
 
       <div className="ops-hub-body" role="tabpanel" key={activeTab}>
-        {activeTab === 'Live dashboard' && <LiveDashboard />}
+        {activeTab === 'Live dashboard' && <LiveDashboard workspaceId={workspaceId} />}
         {activeTab === 'Governor' && <Governor />}
         {activeTab === 'Evals' && <Evals />}
         {activeTab === 'Audit log' && <AuditLog />}

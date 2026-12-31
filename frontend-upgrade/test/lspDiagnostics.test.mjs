@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseLspReport } from '../src/lspDiagnostics.ts';
+import { formatLspQuery, parseLspReport } from '../src/lspDiagnostics.ts';
 
 const diagnostic = { file: 'src/App.tsx', line: 18, column: 4, severity: 'error', message: 'Type mismatch', source: 'tsc' };
 const report = { ok: false, toolsRun: ['tsc'], toolsSkipped: ['rustc'], errorCount: 1, warningCount: 0, diagnostics: [diagnostic] };
@@ -29,4 +29,13 @@ test('compiler reports accept Python tools and filtered results', () => {
   assert.deepEqual(parseLspReport({ ...report, toolsRun: [], toolsSkipped: ['rustc', 'tsc', 'python'],
     errorCount: 0, diagnostics: [] }).toolsSkipped, ['rustc', 'tsc', 'python']);
   assert.equal(parseLspReport({ ...report, errorCount: 0, diagnostics: [] }).ok, false);
+});
+
+test('language server queries use human-readable positions, hover and empty results', () => {
+  const range = { start: { line: 2, character: 0 } };
+  assert.deepEqual(formatLspQuery({ result: [{ targetUri: 'file:///a.rs', targetSelectionRange: range }] }), ['file:///a.rs · Line 3, column 1']);
+  assert.deepEqual(formatLspQuery({ result: { diagnostics: [{ message: 'missing', range }] } }), ['Line 3, column 1 · missing']);
+  assert.deepEqual(formatLspQuery({ result: { contents: { value: 'struct A' } } }), ['struct A']);
+  assert.deepEqual(formatLspQuery({ result: null }), []);
+  assert.throws(() => formatLspQuery({}));
 });
