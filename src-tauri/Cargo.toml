@@ -14,6 +14,10 @@ path = "src/bin/kova.rs"
 name = "kova_agent_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "kova-acp"
+path = "src/bin/kova_acp.rs"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
