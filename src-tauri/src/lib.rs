@@ -34,6 +34,7 @@ mod relay;
 pub mod router;
 mod runner;
 pub mod scheduler;
+pub mod subagent_exec;
 mod secrets;
 pub mod skills_auto;
 mod usage;
@@ -340,6 +341,8 @@ pub fn run() {
             extensions::plugin_bundle_add,
             extensions::plugin_bundle_set_enabled,
             extensions::plugin_bundle_remove,
+            extensions::custom_commands_list,
+            extensions::custom_command_expand,
             bundle::workspace_bundle_export,
             bundle::workspace_bundle_import,
             lsp_diag::harness_lsp_diagnostics,

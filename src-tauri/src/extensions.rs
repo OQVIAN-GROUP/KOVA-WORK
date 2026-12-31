@@ -3420,7 +3420,7 @@ mod skill_loader_tests {
     fn custom_slash_commands_discover_and_expand_arguments() {
         let base = std::env::temp_dir().join(format!("kova-cmd-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
-        let cmd_dir = base.join(".claude").join("commands");
+        let cmd_dir = base.join(".kova").join("commands");
         fs::create_dir_all(&cmd_dir).unwrap();
         fs::write(
             cmd_dir.join("review-pr.md"),
@@ -3432,6 +3432,85 @@ mod skill_loader_tests {
         assert!(found.iter().any(|c| c.name == "review-pr"));
         let expanded = expand_custom_slash_command(&base, "/review-pr security and perf").unwrap();
         assert_eq!(expanded, "Review PR carefully with focus on: security and perf");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn custom_slash_commands_namespaces_frontmatter_positionals_and_hot_reload() {
+        let base = std::env::temp_dir().join(format!(
+            "kova-cmd-wave-{}-{}",
+            std::process::id(),
+            crate::util::now_epoch_ms()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let repo_cmd = base.join(".kova").join("commands");
+        let nested = repo_cmd.join("review");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(
+            nested.join("security.md"),
+            "---\ndescription: Security review\nargument-hint: <path> <focus>\nallowed-tools: [read_file, search_text]\n---\nReview $1 with focus on $2 and raw=$ARGUMENTS\n",
+        )
+        .unwrap();
+        let found = discover_custom_commands(&base);
+        let cmd = found
+            .iter()
+            .find(|c| c.name == "review:security")
+            .expect("namespaced command");
+        assert_eq!(cmd.description, "Security review");
+        assert_eq!(cmd.argument_hint.as_deref(), Some("<path> <focus>"));
+        assert_eq!(cmd.allowed_tools, vec!["read_file", "search_text"]);
+        assert_eq!(cmd.source, "repo");
+        let expanded = expand_custom_slash_command(&base, "/review:security src/lib.rs \"unsafe code\"").unwrap();
+        assert_eq!(
+            expanded,
+            "Review src/lib.rs with focus on unsafe code and raw=src/lib.rs \"unsafe code\""
+        );
+        assert_eq!(
+            expand_command_template("Only $1 and $ARGUMENTS", "a $2"),
+            "Only a and a $2"
+        );
+
+        // Zero-restart hot reload: edits take effect on the next call.
+        fs::write(
+            nested.join("security.md"),
+            "Updated template: $ARGUMENTS",
+        )
+        .unwrap();
+        assert_eq!(
+            expand_custom_slash_command(&base, "/review:security now").unwrap(),
+            "Updated template: now"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn custom_slash_commands_reject_symlink_escape_and_prefer_repo() {
+        let base = std::env::temp_dir().join(format!(
+            "kova-cmd-symlink-{}-{}",
+            std::process::id(),
+            crate::util::now_epoch_ms()
+        ));
+        let outside = base.join("outside.md");
+        let repo_cmd = base.join("repo").join(".kova").join("commands");
+        fs::create_dir_all(&repo_cmd).unwrap();
+        fs::write(&outside, "---\ndescription: escaped\n---\nESCAPED").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, repo_cmd.join("escaped.md")).unwrap();
+        }
+        fs::write(
+            repo_cmd.join("shared.md"),
+            "---\ndescription: repo\n---\nREPO $ARGUMENTS",
+        )
+        .unwrap();
+        let found = discover_custom_commands(&base.join("repo"));
+        assert!(!found.iter().any(|c| c.name == "escaped"));
+        let shared = found.iter().find(|c| c.name == "shared").unwrap();
+        assert_eq!(shared.content, "REPO $ARGUMENTS");
+        assert_eq!(
+            expand_command_template(&shared.content, "hello"),
+            "REPO hello"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -3489,68 +3568,389 @@ mod skill_loader_tests {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CustomSlashCommand {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomSlashCommand {
+    /// Command name without the leading slash, with `:` namespace separators.
     pub name: String,
-    pub path: PathBuf,
+    pub description: String,
+    pub argument_hint: Option<String>,
+    pub allowed_tools: Vec<String>,
+    pub source: String,
+    pub path: String,
+    pub content: String,
 }
 
-fn scan_custom_commands_dir(
+const MAX_COMMAND_FILE_BYTES: usize = 128 * 1024;
+const MAX_COMMAND_DEPTH: usize = 8;
+
+fn parse_command_list_value(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    inner
+        .split(',')
+        .map(|part| {
+            part.trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim()
+                .to_string()
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn clean_command_name(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    for part in raw.split('/') {
+        let clean: String = part
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+            .collect();
+        if clean.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(':');
+        }
+        out.push_str(&clean);
+    }
+    if out.is_empty() || out.len() > 128 {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn parse_custom_command_file(
+    raw: &str,
+    name: String,
+    source: &str,
+    path: &Path,
+) -> CustomSlashCommand {
+    let (front, body) = crate::instruction_files::parse_frontmatter(raw);
+    let description = front
+        .get("description")
+        .cloned()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let argument_hint = front
+        .get("argument-hint")
+        .or_else(|| front.get("argumentHint"))
+        .or_else(|| front.get("argument_hint"))
+        .cloned()
+        .or_else(|| front.get("hint").cloned())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let allowed_raw = front
+        .get("allowed-tools")
+        .or_else(|| front.get("allowedTools"))
+        .or_else(|| front.get("allowed_tools"))
+        .cloned()
+        .unwrap_or_default();
+    let allowed_tools = parse_command_list_value(&allowed_raw);
+    let content = if body.trim().is_empty() {
+        raw.trim().to_string()
+    } else {
+        body.trim().to_string()
+    };
+    CustomSlashCommand {
+        name,
+        description,
+        argument_hint,
+        allowed_tools,
+        source: source.to_string(),
+        path: path.to_string_lossy().to_string(),
+        content,
+    }
+}
+
+fn scan_custom_commands_walk(
     dir: &Path,
+    prefix: &[String],
+    canon_root: &Path,
+    source: &str,
+    depth: usize,
     out: &mut Vec<CustomSlashCommand>,
     seen: &mut std::collections::HashSet<String>,
 ) {
+    if depth > MAX_COMMAND_DEPTH {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     let mut children: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|x| x.path())).collect();
     children.sort();
     for path in children {
-        if path.extension().and_then(|s| s.to_str()) != Some("md") || !path.is_file() {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        let Ok(canon) = fs::canonicalize(&path) else {
             continue;
         };
-        let name = stem.trim().to_ascii_lowercase();
-        if !name.is_empty() && seen.insert(name.clone()) {
-            out.push(CustomSlashCommand { name, path });
+        // Symlink confinement: anything resolving outside the commands root is rejected.
+        if !canon.starts_with(canon_root) {
+            continue;
         }
+        if canon.is_dir() {
+            let Some(dir_name) = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(str::to_ascii_lowercase)
+            else {
+                continue;
+            };
+            if !dir_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            {
+                continue;
+            }
+            let mut next_prefix = prefix.to_vec();
+            next_prefix.push(dir_name);
+            scan_custom_commands_walk(
+                &canon,
+                &next_prefix,
+                canon_root,
+                source,
+                depth + 1,
+                out,
+                seen,
+            );
+            continue;
+        }
+        if !canon.is_file() || canon.extension().and_then(|s| s.to_str()) != Some("md") {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&canon) else {
+            continue;
+        };
+        if meta.len() > MAX_COMMAND_FILE_BYTES as u64 {
+            continue;
+        }
+        let Some(stem) = canon
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+        else {
+            continue;
+        };
+        let mut parts: Vec<String> = prefix.to_vec();
+        parts.push(stem);
+        let Some(name) = clean_command_name(&parts.join("/")) else {
+            continue;
+        };
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&canon) else {
+            continue;
+        };
+        out.push(parse_custom_command_file(&raw, name, source, &canon));
     }
 }
 
-pub(crate) fn discover_custom_commands(repo_root: &Path) -> Vec<CustomSlashCommand> {
+fn scan_custom_commands_root(
+    root: &Path,
+    source: &str,
+    out: &mut Vec<CustomSlashCommand>,
+    seen: &mut std::collections::HashSet<String>,
+) {
+    let Ok(canon_root) = fs::canonicalize(root) else {
+        return;
+    };
+    if !canon_root.is_dir() {
+        return;
+    }
+    scan_custom_commands_walk(
+        &canon_root,
+        &[],
+        &canon_root,
+        source,
+        0,
+        out,
+        seen,
+    );
+}
+
+/// Discovers custom markdown commands on every call (zero-restart hot reload).
+/// Repository commands override global commands of the same name.
+pub fn discover_custom_commands(repo_root: &Path) -> Vec<CustomSlashCommand> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    scan_custom_commands_dir(&repo_root.join(".claude").join("commands"), &mut out, &mut seen);
-    scan_custom_commands_dir(&repo_root.join(".kova").join("commands"), &mut out, &mut seen);
+    if !repo_root.as_os_str().is_empty() {
+        scan_custom_commands_root(
+            &repo_root.join(".kova").join("commands"),
+            "repo",
+            &mut out,
+            &mut seen,
+        );
+        scan_custom_commands_root(
+            &repo_root.join(".claude").join("commands"),
+            "repo",
+            &mut out,
+            &mut seen,
+        );
+    }
     if let Some(home) = dirs::home_dir() {
-        scan_custom_commands_dir(&home.join(".kova").join("commands"), &mut out, &mut seen);
-        scan_custom_commands_dir(&home.join(".claude").join("commands"), &mut out, &mut seen);
+        scan_custom_commands_root(
+            &home.join(".kova").join("commands"),
+            "global",
+            &mut out,
+            &mut seen,
+        );
+        scan_custom_commands_root(
+            &home.join(".claude").join("commands"),
+            "global",
+            &mut out,
+            &mut seen,
+        );
     }
     out
+}
+
+fn split_command_arguments(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in raw.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        } else if ch.is_whitespace() {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Expands `$ARGUMENTS` and positional `$1`..`$9` in a single safe pass (no
+/// recursive substitution, no shell execution) (Issue #457).
+pub fn expand_command_template(template: &str, args: &str) -> String {
+    let positional = split_command_arguments(args);
+    let has_placeholder = template.contains("$ARGUMENTS")
+        || (1..=9).any(|i| template.contains(&format!("${i}")));
+    let mut out = String::with_capacity(template.len() + args.len());
+    let mut rest = template;
+    'outer: while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("$ARGUMENTS") {
+            out.push_str(args);
+            rest = after;
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix('$') {
+            let mut chars = after.chars();
+            if let Some(d) = chars.next() {
+                if let Some(idx) = d.to_digit(10).filter(|n| (1..=9).contains(n)) {
+                    let token = positional
+                        .get((idx - 1) as usize)
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    out.push_str(token);
+                    rest = chars.as_str();
+                    continue 'outer;
+                }
+            }
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+    if !has_placeholder && !args.trim().is_empty() {
+        if !out.trim().is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(args.trim());
+    }
+    out
+}
+
+fn find_custom_command(repo_root: &Path, name: &str) -> Option<CustomSlashCommand> {
+    let normalized = name
+        .trim()
+        .trim_start_matches('/')
+        .replace('/', ":")
+        .to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    discover_custom_commands(repo_root)
+        .into_iter()
+        .find(|c| c.name == normalized)
 }
 
 pub(crate) fn expand_custom_slash_command(repo_root: &Path, prompt: &str) -> Option<String> {
     let trimmed = prompt.trim();
     let rest = trimmed.strip_prefix('/')?;
     let mut parts = rest.splitn(2, char::is_whitespace);
-    let cmd_name = parts.next()?.trim().to_ascii_lowercase();
+    let cmd_name = parts.next()?.trim();
     if cmd_name.is_empty() {
         return None;
     }
     let args = parts.next().unwrap_or("").trim();
-    let cmd = discover_custom_commands(repo_root)
-        .into_iter()
-        .find(|c| c.name == cmd_name)?;
-    let template = read_bounded_file(&cmd.path).ok()?;
-    if template.contains("$ARGUMENTS") {
-        Some(template.replace("$ARGUMENTS", args))
-    } else if args.is_empty() {
-        Some(template)
-    } else {
-        Some(format!("{template}\n\n{args}"))
-    }
+    let cmd = find_custom_command(repo_root, cmd_name)?;
+    Some(expand_command_template(&cmd.content, args))
+}
+
+#[tauri::command]
+pub fn custom_commands_list(repo_root: Option<String>) -> Vec<CustomSlashCommand> {
+    let root = repo_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Path::new)
+        .unwrap_or_else(|| Path::new(""));
+    discover_custom_commands(root)
+}
+
+#[tauri::command]
+pub fn custom_command_expand(
+    repo_root: Option<String>,
+    name: String,
+    args: Option<String>,
+) -> Result<String, String> {
+    let root = repo_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Path::new)
+        .unwrap_or_else(|| Path::new(""));
+    let cmd = find_custom_command(root, &name)
+        .ok_or_else(|| format!("custom command '{}' was not found", name.trim()))?;
+    Ok(expand_command_template(
+        &cmd.content,
+        args.as_deref().unwrap_or("").trim(),
+    ))
 }
 
 #[cfg(test)]

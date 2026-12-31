@@ -1,0 +1,5023 @@
+{
+  "issue": 431,
+  "startedAt": "2026-12-30T19:27:17.470Z",
+  "cdpPort": 9371,
+  "errors": [],
+  "checks": {
+    "before": {
+      "appInfo": {
+        "ok": true,
+        "value": {
+          "name": "KOVA AGENT",
+          "version": "0.10.0",
+          "runtime": "rust-tauri-v2",
+          "os": "windows",
+          "arch": "x86_64"
+        },
+        "ms": 1
+      },
+      "listenerRegistered": true,
+      "panelInitial": {
+        "settingsOpen": true,
+        "title": "Updates",
+        "status": "Not checked yetCheck GitHub Releases for a newer version of KOVA.Current version Unknown",
+        "statusClass": "sp-update-status sp-update-status--neutral",
+        "meta": "Current version Unknown",
+        "notes": null,
+        "error": null,
+        "restart": null,
+        "actions": [],
+        "headerButtons": [
+          "Check for updates"
+        ],
+        "banner": null,
+        "bannerButtons": [],
+        "hash": "#settings=updates"
+      },
+      "checkClick": {
+        "clicked": true
+      },
+      "resolved": true,
+      "panel": {
+        "settingsOpen": true,
+        "title": "Updates",
+        "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+        "statusClass": "sp-update-status sp-update-status--available",
+        "meta": "Current version v0.10.0 · Latest v0.10.2",
+        "notes": "KOVA AGENT v0.10.2",
+        "error": null,
+        "restart": null,
+        "actions": [
+          "Install & restart"
+        ],
+        "headerButtons": [
+          "Check for updates"
+        ],
+        "banner": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Install & restartDismiss",
+        "bannerButtons": [
+          "Install & restart",
+          "Dismiss"
+        ],
+        "hash": "#settings=updates"
+      },
+      "check": {
+        "ok": true,
+        "value": {
+          "configured": true,
+          "updateAvailable": true,
+          "currentVersion": "0.10.0",
+          "latestVersion": "0.10.2",
+          "notes": "KOVA AGENT v0.10.2",
+          "pubDate": "2026-12-30 17:16:51.525 +00:00:00"
+        },
+        "ms": 563
+      },
+      "shot": {
+        "saved": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue431\\updater\\shots\\updater-before-install.png",
+        "bytes": 90511
+      }
+    },
+    "installAndRestart": {
+      "clicked": {
+        "clicked": true,
+        "label": "Install & restart",
+        "at": 1798658841132
+      },
+      "samples": [
+        {
+          "ms": 104,
+          "key": "[\"Installing…\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing…",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 1215,
+          "key": "[\"Installing… 2%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 2%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 1319,
+          "key": "[\"Installing… 7%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 7%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 1437,
+          "key": "[\"Installing… 8%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 8%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 1548,
+          "key": "[\"Installing… 11%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 11%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 1659,
+          "key": "[\"Installing… 13%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 13%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 1769,
+          "key": "[\"Installing… 15%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 15%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 1883,
+          "key": "[\"Installing… 17%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 17%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 1993,
+          "key": "[\"Installing… 19%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 19%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 2104,
+          "key": "[\"Installing… 20%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 20%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 2215,
+          "key": "[\"Installing… 22%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 22%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 2334,
+          "key": "[\"Installing… 24%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 24%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 2445,
+          "key": "[\"Installing… 26%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 26%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 2556,
+          "key": "[\"Installing… 28%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 28%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 2668,
+          "key": "[\"Installing… 30%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 30%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 2778,
+          "key": "[\"Installing… 32%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 32%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 2886,
+          "key": "[\"Installing… 34%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 34%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 2997,
+          "key": "[\"Installing… 35%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 35%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 3106,
+          "key": "[\"Installing… 38%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 38%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 3217,
+          "key": "[\"Installing… 39%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 39%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 3328,
+          "key": "[\"Installing… 41%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 41%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 3446,
+          "key": "[\"Installing… 43%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 43%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 3560,
+          "key": "[\"Installing… 45%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 45%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 3669,
+          "key": "[\"Installing… 47%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 47%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 3778,
+          "key": "[\"Installing… 49%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 49%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 3884,
+          "key": "[\"Installing… 51%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 51%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 3996,
+          "key": "[\"Installing… 53%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 53%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 4108,
+          "key": "[\"Installing… 55%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 55%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 4217,
+          "key": "[\"Installing… 57%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 57%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 4333,
+          "key": "[\"Installing… 59%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 59%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 4448,
+          "key": "[\"Installing… 61%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 61%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 4559,
+          "key": "[\"Installing… 62%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 62%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 4669,
+          "key": "[\"Installing… 64%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 64%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 4780,
+          "key": "[\"Installing… 66%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 66%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 4901,
+          "key": "[\"Installing… 68%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 68%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 5013,
+          "key": "[\"Installing… 70%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 70%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 5125,
+          "key": "[\"Installing… 72%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 72%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 5235,
+          "key": "[\"Installing… 74%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 74%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 5353,
+          "key": "[\"Installing… 76%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 76%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 5465,
+          "key": "[\"Installing… 78%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 78%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 5578,
+          "key": "[\"Installing… 79%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 79%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 5687,
+          "key": "[\"Installing… 82%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 82%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 5798,
+          "key": "[\"Installing… 84%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 84%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 5919,
+          "key": "[\"Installing… 85%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 85%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 6030,
+          "key": "[\"Installing… 88%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 88%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 6141,
+          "key": "[\"Installing… 89%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 89%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 6251,
+          "key": "[\"Installing… 91%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 91%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 6363,
+          "key": "[\"Installing… 93%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 93%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 6484,
+          "key": "[\"Installing… 96%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 96%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 6593,
+          "key": "[\"Installing… 98%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 98%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 6705,
+          "key": "[\"Installing… 99%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 99%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        },
+        {
+          "ms": 6816,
+          "key": "[\"Installing… 100%\",\"Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2\",null,null]",
+          "btn": "Installing… 100%",
+          "status": "Update available: v0.10.2You're on v0.10.0. Install the update to finish upgrading.Current version v0.10.0 · Latest v0.10.2",
+          "err": null,
+          "installed": null,
+          "listening": true
+        }
+      ],
+      "closedAtMs": 23101,
+      "secondTarget": {
+        "id": "BB4F905A13749F22C11CC943EAD06BF0",
+        "url": "http://tauri.localhost/",
+        "title": "KOVA WORK"
+      },
+      "restartMs": 38113
+    },
+    "afterRestart": {
+      "appInfo": {
+        "ok": true,
+        "value": {
+          "name": "KOVA AGENT",
+          "version": "0.10.2",
+          "runtime": "rust-tauri-v2",
+          "os": "windows",
+          "arch": "x86_64"
+        },
+        "ms": 1
+      },
+      "check": {
+        "ok": true,
+        "value": {
+          "configured": true,
+          "updateAvailable": false,
+          "currentVersion": "0.10.2",
+          "latestVersion": null,
+          "notes": null,
+          "pubDate": null
+        },
+        "ms": 1097
+      },
+      "panel": {
+        "settingsOpen": true,
+        "title": "Updates",
+        "status": "You're up to date v0.10.2 is the latest available version. Current version v0.10.2",
+        "statusClass": "sp-update-status sp-update-status--success",
+        "meta": "Current version v0.10.2",
+        "notes": null,
+        "error": null,
+        "restart": null,
+        "actions": [],
+        "headerButtons": [
+          "Check for updates"
+        ],
+        "banner": null,
+        "bannerButtons": [],
+        "hash": "#settings=updates"
+      },
+      "shot": {
+        "saved": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue431\\updater\\shots\\updater-after-restart.png",
+        "bytes": 32962
+      },
+      "targetId": "BB4F905A13749F22C11CC943EAD06BF0"
+    }
+  },
+  "firstTarget": {
+    "id": "DE22A875DD098A4BFD51DD96FA0D19A7",
+    "url": "http://tauri.localhost/",
+    "title": "KOVA WORK"
+  },
+  "progressEvents": [
+    {
+      "at": 1798658842304,
+      "payload": {
+        "downloaded": 4134,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842304,
+      "payload": {
+        "downloaded": 12326,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842305,
+      "payload": {
+        "downloaded": 12402,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842307,
+      "payload": {
+        "downloaded": 16384,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842307,
+      "payload": {
+        "downloaded": 19140,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842311,
+      "payload": {
+        "downloaded": 20518,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842311,
+      "payload": {
+        "downloaded": 23274,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842311,
+      "payload": {
+        "downloaded": 24652,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842312,
+      "payload": {
+        "downloaded": 32768,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842316,
+      "payload": {
+        "downloaded": 49152,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842324,
+      "payload": {
+        "downloaded": 65536,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842324,
+      "payload": {
+        "downloaded": 81920,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842328,
+      "payload": {
+        "downloaded": 98304,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842334,
+      "payload": {
+        "downloaded": 114688,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842338,
+      "payload": {
+        "downloaded": 131072,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842339,
+      "payload": {
+        "downloaded": 147456,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842341,
+      "payload": {
+        "downloaded": 163840,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842344,
+      "payload": {
+        "downloaded": 180224,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842344,
+      "payload": {
+        "downloaded": 196608,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842348,
+      "payload": {
+        "downloaded": 212992,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842348,
+      "payload": {
+        "downloaded": 229376,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842355,
+      "payload": {
+        "downloaded": 245760,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842355,
+      "payload": {
+        "downloaded": 262144,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842359,
+      "payload": {
+        "downloaded": 278528,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842360,
+      "payload": {
+        "downloaded": 294912,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842360,
+      "payload": {
+        "downloaded": 311296,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842365,
+      "payload": {
+        "downloaded": 327680,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842365,
+      "payload": {
+        "downloaded": 344064,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842367,
+      "payload": {
+        "downloaded": 360448,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842370,
+      "payload": {
+        "downloaded": 376832,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842370,
+      "payload": {
+        "downloaded": 393216,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842371,
+      "payload": {
+        "downloaded": 409600,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842376,
+      "payload": {
+        "downloaded": 425984,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842379,
+      "payload": {
+        "downloaded": 442368,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842381,
+      "payload": {
+        "downloaded": 475136,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842386,
+      "payload": {
+        "downloaded": 491520,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842391,
+      "payload": {
+        "downloaded": 507904,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842393,
+      "payload": {
+        "downloaded": 524288,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842401,
+      "payload": {
+        "downloaded": 540672,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842402,
+      "payload": {
+        "downloaded": 557056,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842402,
+      "payload": {
+        "downloaded": 573440,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842404,
+      "payload": {
+        "downloaded": 589824,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842409,
+      "payload": {
+        "downloaded": 606208,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842410,
+      "payload": {
+        "downloaded": 622592,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842415,
+      "payload": {
+        "downloaded": 638976,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842415,
+      "payload": {
+        "downloaded": 655360,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842420,
+      "payload": {
+        "downloaded": 671744,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842431,
+      "payload": {
+        "downloaded": 688128,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842438,
+      "payload": {
+        "downloaded": 704512,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842447,
+      "payload": {
+        "downloaded": 720896,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842455,
+      "payload": {
+        "downloaded": 737280,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842466,
+      "payload": {
+        "downloaded": 753664,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842474,
+      "payload": {
+        "downloaded": 770048,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842487,
+      "payload": {
+        "downloaded": 786432,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842494,
+      "payload": {
+        "downloaded": 802816,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842513,
+      "payload": {
+        "downloaded": 819200,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842513,
+      "payload": {
+        "downloaded": 835584,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842521,
+      "payload": {
+        "downloaded": 851968,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842527,
+      "payload": {
+        "downloaded": 868352,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842650,
+      "payload": {
+        "downloaded": 884736,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842653,
+      "payload": {
+        "downloaded": 901120,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842666,
+      "payload": {
+        "downloaded": 917504,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842668,
+      "payload": {
+        "downloaded": 933888,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842670,
+      "payload": {
+        "downloaded": 950272,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842670,
+      "payload": {
+        "downloaded": 966656,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842671,
+      "payload": {
+        "downloaded": 999424,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842673,
+      "payload": {
+        "downloaded": 1097728,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842673,
+      "payload": {
+        "downloaded": 1114112,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842674,
+      "payload": {
+        "downloaded": 1130496,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842680,
+      "payload": {
+        "downloaded": 1146880,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842691,
+      "payload": {
+        "downloaded": 1163264,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842701,
+      "payload": {
+        "downloaded": 1179648,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842708,
+      "payload": {
+        "downloaded": 1196032,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842718,
+      "payload": {
+        "downloaded": 1212416,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842726,
+      "payload": {
+        "downloaded": 1228800,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842734,
+      "payload": {
+        "downloaded": 1245184,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842742,
+      "payload": {
+        "downloaded": 1261568,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842752,
+      "payload": {
+        "downloaded": 1277952,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842764,
+      "payload": {
+        "downloaded": 1294336,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842772,
+      "payload": {
+        "downloaded": 1310720,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842781,
+      "payload": {
+        "downloaded": 1327104,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842788,
+      "payload": {
+        "downloaded": 1343488,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842805,
+      "payload": {
+        "downloaded": 1359872,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842807,
+      "payload": {
+        "downloaded": 1376256,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842815,
+      "payload": {
+        "downloaded": 1392640,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842827,
+      "payload": {
+        "downloaded": 1409024,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842836,
+      "payload": {
+        "downloaded": 1425408,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842842,
+      "payload": {
+        "downloaded": 1441792,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842850,
+      "payload": {
+        "downloaded": 1458176,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842863,
+      "payload": {
+        "downloaded": 1474560,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842868,
+      "payload": {
+        "downloaded": 1490944,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842880,
+      "payload": {
+        "downloaded": 1507328,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842885,
+      "payload": {
+        "downloaded": 1523712,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842896,
+      "payload": {
+        "downloaded": 1540096,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842906,
+      "payload": {
+        "downloaded": 1556480,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842922,
+      "payload": {
+        "downloaded": 1572864,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842926,
+      "payload": {
+        "downloaded": 1589248,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842931,
+      "payload": {
+        "downloaded": 1605632,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842940,
+      "payload": {
+        "downloaded": 1622016,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842949,
+      "payload": {
+        "downloaded": 1638400,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842960,
+      "payload": {
+        "downloaded": 1654784,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842971,
+      "payload": {
+        "downloaded": 1671168,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842982,
+      "payload": {
+        "downloaded": 1687552,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842994,
+      "payload": {
+        "downloaded": 1703936,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658842998,
+      "payload": {
+        "downloaded": 1720320,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843009,
+      "payload": {
+        "downloaded": 1736704,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843015,
+      "payload": {
+        "downloaded": 1753088,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843025,
+      "payload": {
+        "downloaded": 1769472,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843032,
+      "payload": {
+        "downloaded": 1785856,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843042,
+      "payload": {
+        "downloaded": 1802240,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843051,
+      "payload": {
+        "downloaded": 1818624,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843061,
+      "payload": {
+        "downloaded": 1835008,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843069,
+      "payload": {
+        "downloaded": 1851392,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843080,
+      "payload": {
+        "downloaded": 1867776,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843088,
+      "payload": {
+        "downloaded": 1884160,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843099,
+      "payload": {
+        "downloaded": 1900544,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843109,
+      "payload": {
+        "downloaded": 1916928,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843114,
+      "payload": {
+        "downloaded": 1933312,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843125,
+      "payload": {
+        "downloaded": 1949696,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843134,
+      "payload": {
+        "downloaded": 1966080,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843144,
+      "payload": {
+        "downloaded": 1982464,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843152,
+      "payload": {
+        "downloaded": 1998848,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843159,
+      "payload": {
+        "downloaded": 2015232,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843170,
+      "payload": {
+        "downloaded": 2031616,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843179,
+      "payload": {
+        "downloaded": 2048000,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843187,
+      "payload": {
+        "downloaded": 2064384,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843196,
+      "payload": {
+        "downloaded": 2080768,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843206,
+      "payload": {
+        "downloaded": 2097152,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843216,
+      "payload": {
+        "downloaded": 2113536,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843223,
+      "payload": {
+        "downloaded": 2129920,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843232,
+      "payload": {
+        "downloaded": 2146304,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843242,
+      "payload": {
+        "downloaded": 2162688,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843249,
+      "payload": {
+        "downloaded": 2179072,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843262,
+      "payload": {
+        "downloaded": 2195456,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843267,
+      "payload": {
+        "downloaded": 2211840,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843277,
+      "payload": {
+        "downloaded": 2228224,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843287,
+      "payload": {
+        "downloaded": 2244608,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843294,
+      "payload": {
+        "downloaded": 2260992,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843303,
+      "payload": {
+        "downloaded": 2277376,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843313,
+      "payload": {
+        "downloaded": 2293760,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843323,
+      "payload": {
+        "downloaded": 2310144,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843331,
+      "payload": {
+        "downloaded": 2326528,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843341,
+      "payload": {
+        "downloaded": 2342912,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843348,
+      "payload": {
+        "downloaded": 2359296,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843358,
+      "payload": {
+        "downloaded": 2375680,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843366,
+      "payload": {
+        "downloaded": 2392064,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843375,
+      "payload": {
+        "downloaded": 2408448,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843386,
+      "payload": {
+        "downloaded": 2424832,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843393,
+      "payload": {
+        "downloaded": 2441216,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843404,
+      "payload": {
+        "downloaded": 2457600,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843416,
+      "payload": {
+        "downloaded": 2473984,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843420,
+      "payload": {
+        "downloaded": 2490368,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843553,
+      "payload": {
+        "downloaded": 2523136,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843559,
+      "payload": {
+        "downloaded": 2621440,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843559,
+      "payload": {
+        "downloaded": 2719744,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843560,
+      "payload": {
+        "downloaded": 2736128,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843569,
+      "payload": {
+        "downloaded": 2752512,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843579,
+      "payload": {
+        "downloaded": 2768896,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843588,
+      "payload": {
+        "downloaded": 2785280,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843595,
+      "payload": {
+        "downloaded": 2801664,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843609,
+      "payload": {
+        "downloaded": 2818048,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843614,
+      "payload": {
+        "downloaded": 2834432,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843626,
+      "payload": {
+        "downloaded": 2850816,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843638,
+      "payload": {
+        "downloaded": 2867200,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843644,
+      "payload": {
+        "downloaded": 2883584,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843654,
+      "payload": {
+        "downloaded": 2899968,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843663,
+      "payload": {
+        "downloaded": 2916352,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843671,
+      "payload": {
+        "downloaded": 2932736,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843682,
+      "payload": {
+        "downloaded": 2949120,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843691,
+      "payload": {
+        "downloaded": 2965504,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843698,
+      "payload": {
+        "downloaded": 2981888,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843710,
+      "payload": {
+        "downloaded": 2998272,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843716,
+      "payload": {
+        "downloaded": 3014656,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843729,
+      "payload": {
+        "downloaded": 3031040,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843734,
+      "payload": {
+        "downloaded": 3047424,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843743,
+      "payload": {
+        "downloaded": 3063808,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843755,
+      "payload": {
+        "downloaded": 3080192,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843761,
+      "payload": {
+        "downloaded": 3096576,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843772,
+      "payload": {
+        "downloaded": 3112960,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843779,
+      "payload": {
+        "downloaded": 3129344,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843790,
+      "payload": {
+        "downloaded": 3145728,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843799,
+      "payload": {
+        "downloaded": 3162112,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843812,
+      "payload": {
+        "downloaded": 3178496,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843820,
+      "payload": {
+        "downloaded": 3194880,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843829,
+      "payload": {
+        "downloaded": 3211264,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843839,
+      "payload": {
+        "downloaded": 3227648,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843849,
+      "payload": {
+        "downloaded": 3244032,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843855,
+      "payload": {
+        "downloaded": 3260416,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843863,
+      "payload": {
+        "downloaded": 3276800,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843873,
+      "payload": {
+        "downloaded": 3293184,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843886,
+      "payload": {
+        "downloaded": 3309568,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843892,
+      "payload": {
+        "downloaded": 3325952,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843901,
+      "payload": {
+        "downloaded": 3342336,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843913,
+      "payload": {
+        "downloaded": 3358720,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843920,
+      "payload": {
+        "downloaded": 3375104,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843929,
+      "payload": {
+        "downloaded": 3391488,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843938,
+      "payload": {
+        "downloaded": 3407872,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843950,
+      "payload": {
+        "downloaded": 3424256,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843955,
+      "payload": {
+        "downloaded": 3440640,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843965,
+      "payload": {
+        "downloaded": 3457024,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843974,
+      "payload": {
+        "downloaded": 3473408,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843982,
+      "payload": {
+        "downloaded": 3489792,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658843991,
+      "payload": {
+        "downloaded": 3506176,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844001,
+      "payload": {
+        "downloaded": 3522560,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844009,
+      "payload": {
+        "downloaded": 3538944,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844017,
+      "payload": {
+        "downloaded": 3555328,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844030,
+      "payload": {
+        "downloaded": 3571712,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844039,
+      "payload": {
+        "downloaded": 3588096,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844045,
+      "payload": {
+        "downloaded": 3604480,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844054,
+      "payload": {
+        "downloaded": 3620864,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844063,
+      "payload": {
+        "downloaded": 3637248,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844070,
+      "payload": {
+        "downloaded": 3653632,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844083,
+      "payload": {
+        "downloaded": 3670016,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844105,
+      "payload": {
+        "downloaded": 3686400,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844136,
+      "payload": {
+        "downloaded": 3702784,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844148,
+      "payload": {
+        "downloaded": 3735552,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844156,
+      "payload": {
+        "downloaded": 3751936,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844156,
+      "payload": {
+        "downloaded": 3768320,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844159,
+      "payload": {
+        "downloaded": 3784704,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844160,
+      "payload": {
+        "downloaded": 3801088,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844166,
+      "payload": {
+        "downloaded": 3817472,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844170,
+      "payload": {
+        "downloaded": 3833856,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844179,
+      "payload": {
+        "downloaded": 3850240,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844190,
+      "payload": {
+        "downloaded": 3866624,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844199,
+      "payload": {
+        "downloaded": 3883008,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844207,
+      "payload": {
+        "downloaded": 3899392,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844217,
+      "payload": {
+        "downloaded": 3915776,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844224,
+      "payload": {
+        "downloaded": 3932160,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844237,
+      "payload": {
+        "downloaded": 3948544,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844243,
+      "payload": {
+        "downloaded": 3964928,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844252,
+      "payload": {
+        "downloaded": 3981312,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844261,
+      "payload": {
+        "downloaded": 3997696,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844270,
+      "payload": {
+        "downloaded": 4014080,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844279,
+      "payload": {
+        "downloaded": 4030464,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844289,
+      "payload": {
+        "downloaded": 4046848,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844297,
+      "payload": {
+        "downloaded": 4063232,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844308,
+      "payload": {
+        "downloaded": 4079616,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844315,
+      "payload": {
+        "downloaded": 4096000,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844323,
+      "payload": {
+        "downloaded": 4112384,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844337,
+      "payload": {
+        "downloaded": 4128768,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844340,
+      "payload": {
+        "downloaded": 4145152,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844352,
+      "payload": {
+        "downloaded": 4161536,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844361,
+      "payload": {
+        "downloaded": 4177920,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844369,
+      "payload": {
+        "downloaded": 4194304,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844378,
+      "payload": {
+        "downloaded": 4210688,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844387,
+      "payload": {
+        "downloaded": 4227072,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844398,
+      "payload": {
+        "downloaded": 4243456,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844405,
+      "payload": {
+        "downloaded": 4259840,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844415,
+      "payload": {
+        "downloaded": 4276224,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844429,
+      "payload": {
+        "downloaded": 4292608,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844433,
+      "payload": {
+        "downloaded": 4308992,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844444,
+      "payload": {
+        "downloaded": 4325376,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844451,
+      "payload": {
+        "downloaded": 4341760,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844461,
+      "payload": {
+        "downloaded": 4358144,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844471,
+      "payload": {
+        "downloaded": 4374528,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844480,
+      "payload": {
+        "downloaded": 4390912,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844493,
+      "payload": {
+        "downloaded": 4407296,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844501,
+      "payload": {
+        "downloaded": 4423680,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844508,
+      "payload": {
+        "downloaded": 4440064,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844518,
+      "payload": {
+        "downloaded": 4456448,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844527,
+      "payload": {
+        "downloaded": 4472832,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844537,
+      "payload": {
+        "downloaded": 4489216,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844544,
+      "payload": {
+        "downloaded": 4505600,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844553,
+      "payload": {
+        "downloaded": 4521984,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844563,
+      "payload": {
+        "downloaded": 4538368,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844571,
+      "payload": {
+        "downloaded": 4554752,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844583,
+      "payload": {
+        "downloaded": 4571136,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844590,
+      "payload": {
+        "downloaded": 4587520,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844598,
+      "payload": {
+        "downloaded": 4603904,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844606,
+      "payload": {
+        "downloaded": 4620288,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844618,
+      "payload": {
+        "downloaded": 4636672,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844626,
+      "payload": {
+        "downloaded": 4653056,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844635,
+      "payload": {
+        "downloaded": 4669440,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844645,
+      "payload": {
+        "downloaded": 4685824,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844653,
+      "payload": {
+        "downloaded": 4702208,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844664,
+      "payload": {
+        "downloaded": 4718592,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844678,
+      "payload": {
+        "downloaded": 4734976,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844686,
+      "payload": {
+        "downloaded": 4751360,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844694,
+      "payload": {
+        "downloaded": 4767744,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844707,
+      "payload": {
+        "downloaded": 4784128,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844711,
+      "payload": {
+        "downloaded": 4800512,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844720,
+      "payload": {
+        "downloaded": 4816896,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844729,
+      "payload": {
+        "downloaded": 4833280,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844738,
+      "payload": {
+        "downloaded": 4849664,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844748,
+      "payload": {
+        "downloaded": 4866048,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844756,
+      "payload": {
+        "downloaded": 4882432,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844766,
+      "payload": {
+        "downloaded": 4898816,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844775,
+      "payload": {
+        "downloaded": 4915200,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844783,
+      "payload": {
+        "downloaded": 4931584,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844793,
+      "payload": {
+        "downloaded": 4947968,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844800,
+      "payload": {
+        "downloaded": 4964352,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844810,
+      "payload": {
+        "downloaded": 4980736,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844821,
+      "payload": {
+        "downloaded": 4997120,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844830,
+      "payload": {
+        "downloaded": 5013504,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844837,
+      "payload": {
+        "downloaded": 5029888,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844848,
+      "payload": {
+        "downloaded": 5046272,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844854,
+      "payload": {
+        "downloaded": 5062656,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844868,
+      "payload": {
+        "downloaded": 5079040,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844873,
+      "payload": {
+        "downloaded": 5095424,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844885,
+      "payload": {
+        "downloaded": 5111808,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844892,
+      "payload": {
+        "downloaded": 5128192,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844900,
+      "payload": {
+        "downloaded": 5144576,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844911,
+      "payload": {
+        "downloaded": 5160960,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844919,
+      "payload": {
+        "downloaded": 5177344,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844927,
+      "payload": {
+        "downloaded": 5193728,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844940,
+      "payload": {
+        "downloaded": 5210112,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844948,
+      "payload": {
+        "downloaded": 5226496,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844955,
+      "payload": {
+        "downloaded": 5242880,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844967,
+      "payload": {
+        "downloaded": 5259264,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844974,
+      "payload": {
+        "downloaded": 5275648,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844982,
+      "payload": {
+        "downloaded": 5292032,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658844993,
+      "payload": {
+        "downloaded": 5308416,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845000,
+      "payload": {
+        "downloaded": 5324800,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845008,
+      "payload": {
+        "downloaded": 5341184,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845017,
+      "payload": {
+        "downloaded": 5357568,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845028,
+      "payload": {
+        "downloaded": 5373952,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845036,
+      "payload": {
+        "downloaded": 5390336,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845045,
+      "payload": {
+        "downloaded": 5406720,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845055,
+      "payload": {
+        "downloaded": 5423104,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845063,
+      "payload": {
+        "downloaded": 5439488,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845077,
+      "payload": {
+        "downloaded": 5455872,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845080,
+      "payload": {
+        "downloaded": 5472256,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845093,
+      "payload": {
+        "downloaded": 5488640,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845099,
+      "payload": {
+        "downloaded": 5505024,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845110,
+      "payload": {
+        "downloaded": 5521408,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845119,
+      "payload": {
+        "downloaded": 5537792,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845128,
+      "payload": {
+        "downloaded": 5554176,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845136,
+      "payload": {
+        "downloaded": 5570560,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845145,
+      "payload": {
+        "downloaded": 5586944,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845157,
+      "payload": {
+        "downloaded": 5603328,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845169,
+      "payload": {
+        "downloaded": 5619712,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845173,
+      "payload": {
+        "downloaded": 5636096,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845184,
+      "payload": {
+        "downloaded": 5652480,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845192,
+      "payload": {
+        "downloaded": 5668864,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845203,
+      "payload": {
+        "downloaded": 5685248,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845210,
+      "payload": {
+        "downloaded": 5701632,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845217,
+      "payload": {
+        "downloaded": 5718016,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845230,
+      "payload": {
+        "downloaded": 5734400,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845236,
+      "payload": {
+        "downloaded": 5750784,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845250,
+      "payload": {
+        "downloaded": 5767168,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845260,
+      "payload": {
+        "downloaded": 5783552,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845265,
+      "payload": {
+        "downloaded": 5799936,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845273,
+      "payload": {
+        "downloaded": 5816320,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845282,
+      "payload": {
+        "downloaded": 5832704,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845289,
+      "payload": {
+        "downloaded": 5849088,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845299,
+      "payload": {
+        "downloaded": 5865472,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845308,
+      "payload": {
+        "downloaded": 5881856,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845320,
+      "payload": {
+        "downloaded": 5898240,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845325,
+      "payload": {
+        "downloaded": 5914624,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845336,
+      "payload": {
+        "downloaded": 5931008,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845344,
+      "payload": {
+        "downloaded": 5947392,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845355,
+      "payload": {
+        "downloaded": 5963776,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845363,
+      "payload": {
+        "downloaded": 5980160,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845371,
+      "payload": {
+        "downloaded": 5996544,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845380,
+      "payload": {
+        "downloaded": 6012928,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845392,
+      "payload": {
+        "downloaded": 6029312,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845397,
+      "payload": {
+        "downloaded": 6045696,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845408,
+      "payload": {
+        "downloaded": 6062080,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845418,
+      "payload": {
+        "downloaded": 6078464,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845426,
+      "payload": {
+        "downloaded": 6094848,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845433,
+      "payload": {
+        "downloaded": 6111232,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845442,
+      "payload": {
+        "downloaded": 6127616,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845452,
+      "payload": {
+        "downloaded": 6144000,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845465,
+      "payload": {
+        "downloaded": 6160384,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845472,
+      "payload": {
+        "downloaded": 6176768,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845482,
+      "payload": {
+        "downloaded": 6193152,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845488,
+      "payload": {
+        "downloaded": 6209536,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845496,
+      "payload": {
+        "downloaded": 6225920,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845507,
+      "payload": {
+        "downloaded": 6242304,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845517,
+      "payload": {
+        "downloaded": 6258688,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845527,
+      "payload": {
+        "downloaded": 6275072,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845535,
+      "payload": {
+        "downloaded": 6291456,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845542,
+      "payload": {
+        "downloaded": 6307840,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845553,
+      "payload": {
+        "downloaded": 6324224,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845559,
+      "payload": {
+        "downloaded": 6340608,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845570,
+      "payload": {
+        "downloaded": 6356992,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845578,
+      "payload": {
+        "downloaded": 6373376,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845588,
+      "payload": {
+        "downloaded": 6389760,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845597,
+      "payload": {
+        "downloaded": 6406144,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845605,
+      "payload": {
+        "downloaded": 6422528,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845615,
+      "payload": {
+        "downloaded": 6438912,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845632,
+      "payload": {
+        "downloaded": 6455296,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845635,
+      "payload": {
+        "downloaded": 6471680,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845643,
+      "payload": {
+        "downloaded": 6488064,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845657,
+      "payload": {
+        "downloaded": 6504448,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845660,
+      "payload": {
+        "downloaded": 6520832,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845671,
+      "payload": {
+        "downloaded": 6537216,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845681,
+      "payload": {
+        "downloaded": 6553600,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845689,
+      "payload": {
+        "downloaded": 6569984,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845699,
+      "payload": {
+        "downloaded": 6586368,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845707,
+      "payload": {
+        "downloaded": 6602752,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845715,
+      "payload": {
+        "downloaded": 6619136,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845727,
+      "payload": {
+        "downloaded": 6635520,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845737,
+      "payload": {
+        "downloaded": 6651904,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845743,
+      "payload": {
+        "downloaded": 6668288,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845752,
+      "payload": {
+        "downloaded": 6684672,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845761,
+      "payload": {
+        "downloaded": 6701056,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845771,
+      "payload": {
+        "downloaded": 6717440,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845779,
+      "payload": {
+        "downloaded": 6733824,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845790,
+      "payload": {
+        "downloaded": 6750208,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845798,
+      "payload": {
+        "downloaded": 6766592,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845806,
+      "payload": {
+        "downloaded": 6782976,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845815,
+      "payload": {
+        "downloaded": 6799360,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845825,
+      "payload": {
+        "downloaded": 6815744,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845839,
+      "payload": {
+        "downloaded": 6832128,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845844,
+      "payload": {
+        "downloaded": 6848512,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845851,
+      "payload": {
+        "downloaded": 6864896,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845862,
+      "payload": {
+        "downloaded": 6881280,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845874,
+      "payload": {
+        "downloaded": 6897664,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845881,
+      "payload": {
+        "downloaded": 6914048,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845889,
+      "payload": {
+        "downloaded": 6930432,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845898,
+      "payload": {
+        "downloaded": 6946816,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845906,
+      "payload": {
+        "downloaded": 6963200,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845913,
+      "payload": {
+        "downloaded": 6979584,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845924,
+      "payload": {
+        "downloaded": 6995968,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845940,
+      "payload": {
+        "downloaded": 7012352,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845941,
+      "payload": {
+        "downloaded": 7028736,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845952,
+      "payload": {
+        "downloaded": 7045120,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845965,
+      "payload": {
+        "downloaded": 7061504,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845976,
+      "payload": {
+        "downloaded": 7077888,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845978,
+      "payload": {
+        "downloaded": 7094272,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845987,
+      "payload": {
+        "downloaded": 7110656,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658845998,
+      "payload": {
+        "downloaded": 7127040,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846005,
+      "payload": {
+        "downloaded": 7143424,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846014,
+      "payload": {
+        "downloaded": 7159808,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846023,
+      "payload": {
+        "downloaded": 7176192,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846033,
+      "payload": {
+        "downloaded": 7192576,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846043,
+      "payload": {
+        "downloaded": 7208960,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846050,
+      "payload": {
+        "downloaded": 7225344,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846060,
+      "payload": {
+        "downloaded": 7241728,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846070,
+      "payload": {
+        "downloaded": 7258112,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846080,
+      "payload": {
+        "downloaded": 7274496,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846088,
+      "payload": {
+        "downloaded": 7290880,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846100,
+      "payload": {
+        "downloaded": 7307264,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846106,
+      "payload": {
+        "downloaded": 7323648,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846113,
+      "payload": {
+        "downloaded": 7340032,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846126,
+      "payload": {
+        "downloaded": 7356416,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846140,
+      "payload": {
+        "downloaded": 7372800,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846151,
+      "payload": {
+        "downloaded": 7389184,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846154,
+      "payload": {
+        "downloaded": 7405568,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846165,
+      "payload": {
+        "downloaded": 7421952,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846169,
+      "payload": {
+        "downloaded": 7438336,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846183,
+      "payload": {
+        "downloaded": 7454720,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846187,
+      "payload": {
+        "downloaded": 7471104,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846199,
+      "payload": {
+        "downloaded": 7487488,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846205,
+      "payload": {
+        "downloaded": 7503872,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846227,
+      "payload": {
+        "downloaded": 7520256,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846230,
+      "payload": {
+        "downloaded": 7536640,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846232,
+      "payload": {
+        "downloaded": 7553024,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846260,
+      "payload": {
+        "downloaded": 7569408,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846263,
+      "payload": {
+        "downloaded": 7585792,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846264,
+      "payload": {
+        "downloaded": 7602176,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846271,
+      "payload": {
+        "downloaded": 7618560,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846286,
+      "payload": {
+        "downloaded": 7634944,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846287,
+      "payload": {
+        "downloaded": 7651328,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846303,
+      "payload": {
+        "downloaded": 7667712,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846306,
+      "payload": {
+        "downloaded": 7684096,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846318,
+      "payload": {
+        "downloaded": 7700480,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846328,
+      "payload": {
+        "downloaded": 7716864,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846336,
+      "payload": {
+        "downloaded": 7733248,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846359,
+      "payload": {
+        "downloaded": 7749632,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846360,
+      "payload": {
+        "downloaded": 7766016,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846362,
+      "payload": {
+        "downloaded": 7782400,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846373,
+      "payload": {
+        "downloaded": 7798784,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846384,
+      "payload": {
+        "downloaded": 7815168,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846398,
+      "payload": {
+        "downloaded": 7831552,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846398,
+      "payload": {
+        "downloaded": 7847936,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846408,
+      "payload": {
+        "downloaded": 7864320,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846416,
+      "payload": {
+        "downloaded": 7880704,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846424,
+      "payload": {
+        "downloaded": 7897088,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846435,
+      "payload": {
+        "downloaded": 7913472,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846446,
+      "payload": {
+        "downloaded": 7929856,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846465,
+      "payload": {
+        "downloaded": 7946240,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846468,
+      "payload": {
+        "downloaded": 7962624,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846476,
+      "payload": {
+        "downloaded": 7979008,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846478,
+      "payload": {
+        "downloaded": 7995392,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846496,
+      "payload": {
+        "downloaded": 8011776,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846501,
+      "payload": {
+        "downloaded": 8028160,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846506,
+      "payload": {
+        "downloaded": 8044544,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846514,
+      "payload": {
+        "downloaded": 8060928,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846523,
+      "payload": {
+        "downloaded": 8077312,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846533,
+      "payload": {
+        "downloaded": 8093696,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846541,
+      "payload": {
+        "downloaded": 8110080,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846567,
+      "payload": {
+        "downloaded": 8126464,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846568,
+      "payload": {
+        "downloaded": 8142848,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846570,
+      "payload": {
+        "downloaded": 8159232,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846581,
+      "payload": {
+        "downloaded": 8175616,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846599,
+      "payload": {
+        "downloaded": 8192000,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846604,
+      "payload": {
+        "downloaded": 8208384,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846610,
+      "payload": {
+        "downloaded": 8224768,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846616,
+      "payload": {
+        "downloaded": 8241152,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846622,
+      "payload": {
+        "downloaded": 8257536,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846664,
+      "payload": {
+        "downloaded": 8273920,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846667,
+      "payload": {
+        "downloaded": 8290304,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846674,
+      "payload": {
+        "downloaded": 8306688,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846675,
+      "payload": {
+        "downloaded": 8323072,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846679,
+      "payload": {
+        "downloaded": 8339456,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846737,
+      "payload": {
+        "downloaded": 8355840,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846737,
+      "payload": {
+        "downloaded": 8372224,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846738,
+      "payload": {
+        "downloaded": 8388608,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846740,
+      "payload": {
+        "downloaded": 8404992,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846741,
+      "payload": {
+        "downloaded": 8421376,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846759,
+      "payload": {
+        "downloaded": 8437760,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846782,
+      "payload": {
+        "downloaded": 8454144,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846797,
+      "payload": {
+        "downloaded": 8470528,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846799,
+      "payload": {
+        "downloaded": 8486912,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846800,
+      "payload": {
+        "downloaded": 8503296,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846802,
+      "payload": {
+        "downloaded": 8519680,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846805,
+      "payload": {
+        "downloaded": 8536064,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846811,
+      "payload": {
+        "downloaded": 8552448,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846816,
+      "payload": {
+        "downloaded": 8568832,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846820,
+      "payload": {
+        "downloaded": 8585216,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846820,
+      "payload": {
+        "downloaded": 8601600,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846826,
+      "payload": {
+        "downloaded": 8617984,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846830,
+      "payload": {
+        "downloaded": 8634368,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846842,
+      "payload": {
+        "downloaded": 8650752,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846872,
+      "payload": {
+        "downloaded": 8667136,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846880,
+      "payload": {
+        "downloaded": 8683520,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846887,
+      "payload": {
+        "downloaded": 8699904,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846887,
+      "payload": {
+        "downloaded": 8716288,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846889,
+      "payload": {
+        "downloaded": 8732672,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846897,
+      "payload": {
+        "downloaded": 8749056,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846902,
+      "payload": {
+        "downloaded": 8765440,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846914,
+      "payload": {
+        "downloaded": 8781824,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846921,
+      "payload": {
+        "downloaded": 8798208,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846943,
+      "payload": {
+        "downloaded": 8814592,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846944,
+      "payload": {
+        "downloaded": 8830976,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846947,
+      "payload": {
+        "downloaded": 8847360,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846962,
+      "payload": {
+        "downloaded": 8863744,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846974,
+      "payload": {
+        "downloaded": 8880128,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846975,
+      "payload": {
+        "downloaded": 8896512,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658846989,
+      "payload": {
+        "downloaded": 8912896,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847000,
+      "payload": {
+        "downloaded": 8929280,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847018,
+      "payload": {
+        "downloaded": 8945664,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847033,
+      "payload": {
+        "downloaded": 8962048,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847035,
+      "payload": {
+        "downloaded": 8978432,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847084,
+      "payload": {
+        "downloaded": 8994816,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847103,
+      "payload": {
+        "downloaded": 9011200,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847104,
+      "payload": {
+        "downloaded": 9027584,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847109,
+      "payload": {
+        "downloaded": 9043968,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847110,
+      "payload": {
+        "downloaded": 9060352,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847110,
+      "payload": {
+        "downloaded": 9076736,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847113,
+      "payload": {
+        "downloaded": 9093120,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847114,
+      "payload": {
+        "downloaded": 9109504,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847118,
+      "payload": {
+        "downloaded": 9125888,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847120,
+      "payload": {
+        "downloaded": 9142272,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847131,
+      "payload": {
+        "downloaded": 9158656,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847150,
+      "payload": {
+        "downloaded": 9175040,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847152,
+      "payload": {
+        "downloaded": 9191424,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847152,
+      "payload": {
+        "downloaded": 9207808,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847157,
+      "payload": {
+        "downloaded": 9224192,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847184,
+      "payload": {
+        "downloaded": 9240576,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847185,
+      "payload": {
+        "downloaded": 9256960,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847192,
+      "payload": {
+        "downloaded": 9273344,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847192,
+      "payload": {
+        "downloaded": 9289728,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847203,
+      "payload": {
+        "downloaded": 9306112,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847209,
+      "payload": {
+        "downloaded": 9322496,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847221,
+      "payload": {
+        "downloaded": 9338880,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847243,
+      "payload": {
+        "downloaded": 9355264,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847243,
+      "payload": {
+        "downloaded": 9371648,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847282,
+      "payload": {
+        "downloaded": 9388032,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847286,
+      "payload": {
+        "downloaded": 9404416,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847286,
+      "payload": {
+        "downloaded": 9420800,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847291,
+      "payload": {
+        "downloaded": 9437184,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847294,
+      "payload": {
+        "downloaded": 9453568,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847297,
+      "payload": {
+        "downloaded": 9469952,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847298,
+      "payload": {
+        "downloaded": 9486336,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847312,
+      "payload": {
+        "downloaded": 9502720,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847319,
+      "payload": {
+        "downloaded": 9519104,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847329,
+      "payload": {
+        "downloaded": 9535488,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847339,
+      "payload": {
+        "downloaded": 9551872,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847347,
+      "payload": {
+        "downloaded": 9568256,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847359,
+      "payload": {
+        "downloaded": 9584640,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847396,
+      "payload": {
+        "downloaded": 9601024,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847397,
+      "payload": {
+        "downloaded": 9617408,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847404,
+      "payload": {
+        "downloaded": 9633792,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847404,
+      "payload": {
+        "downloaded": 9650176,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847409,
+      "payload": {
+        "downloaded": 9666560,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847416,
+      "payload": {
+        "downloaded": 9682944,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847425,
+      "payload": {
+        "downloaded": 9699328,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847428,
+      "payload": {
+        "downloaded": 9715712,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847435,
+      "payload": {
+        "downloaded": 9732096,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847445,
+      "payload": {
+        "downloaded": 9748480,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847456,
+      "payload": {
+        "downloaded": 9764864,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847464,
+      "payload": {
+        "downloaded": 9781248,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847487,
+      "payload": {
+        "downloaded": 9797632,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847489,
+      "payload": {
+        "downloaded": 9814016,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847493,
+      "payload": {
+        "downloaded": 9830400,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847514,
+      "payload": {
+        "downloaded": 9846784,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847515,
+      "payload": {
+        "downloaded": 9863168,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847536,
+      "payload": {
+        "downloaded": 9879552,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847536,
+      "payload": {
+        "downloaded": 9895936,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847538,
+      "payload": {
+        "downloaded": 9912320,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847601,
+      "payload": {
+        "downloaded": 9945088,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847603,
+      "payload": {
+        "downloaded": 9961472,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847605,
+      "payload": {
+        "downloaded": 9977856,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847609,
+      "payload": {
+        "downloaded": 9994240,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847609,
+      "payload": {
+        "downloaded": 10010624,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847614,
+      "payload": {
+        "downloaded": 10027008,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847615,
+      "payload": {
+        "downloaded": 10043392,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847618,
+      "payload": {
+        "downloaded": 10059776,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847625,
+      "payload": {
+        "downloaded": 10076160,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847638,
+      "payload": {
+        "downloaded": 10092544,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847644,
+      "payload": {
+        "downloaded": 10108928,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847652,
+      "payload": {
+        "downloaded": 10125312,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847660,
+      "payload": {
+        "downloaded": 10141696,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847682,
+      "payload": {
+        "downloaded": 10158080,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847688,
+      "payload": {
+        "downloaded": 10174464,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847690,
+      "payload": {
+        "downloaded": 10190848,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847696,
+      "payload": {
+        "downloaded": 10207232,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847706,
+      "payload": {
+        "downloaded": 10223616,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847718,
+      "payload": {
+        "downloaded": 10240000,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847722,
+      "payload": {
+        "downloaded": 10256384,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847733,
+      "payload": {
+        "downloaded": 10272768,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847744,
+      "payload": {
+        "downloaded": 10289152,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847750,
+      "payload": {
+        "downloaded": 10305536,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847759,
+      "payload": {
+        "downloaded": 10321920,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847771,
+      "payload": {
+        "downloaded": 10338304,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847784,
+      "payload": {
+        "downloaded": 10354688,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847786,
+      "payload": {
+        "downloaded": 10371072,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847794,
+      "payload": {
+        "downloaded": 10387456,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847808,
+      "payload": {
+        "downloaded": 10403840,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847813,
+      "payload": {
+        "downloaded": 10420224,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847826,
+      "payload": {
+        "downloaded": 10436608,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847830,
+      "payload": {
+        "downloaded": 10452992,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847844,
+      "payload": {
+        "downloaded": 10469376,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847847,
+      "payload": {
+        "downloaded": 10485760,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847862,
+      "payload": {
+        "downloaded": 10502144,
+        "total": 10516039
+      }
+    },
+    {
+      "at": 1798658847870,
+      "payload": {
+        "downloaded": 10516039,
+        "total": 10516039
+      }
+    }
+  ],
+  "finishedAt": "2026-12-30T19:28:03.552Z"
+}
