@@ -24187,6 +24187,7 @@ mod tests {
             assert!(status.success(), "git {args:?} failed");
         };
         git_ok(&["init", "-q"]);
+        git_ok(&["config", "core.autocrlf", "false"]);
         fs::write(dir.join("note.txt"), "v1\n").unwrap();
         git_ok(&["add", "note.txt"]);
         git_ok(&[
