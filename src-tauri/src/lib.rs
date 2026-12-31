@@ -34,6 +34,7 @@ mod relay;
 pub mod router;
 mod runner;
 pub mod scheduler;
+pub mod subagent_exec;
 mod secrets;
 pub mod skills_auto;
 mod usage;
@@ -120,6 +121,7 @@ pub fn run() {
         .manage(workspaces::WorkspaceLock::default())
         .manage(secrets::SecretVaultLock::default())
         .manage(webhooks::WebhookServerState::default())
+        .manage(messaging_gateway::TelegramPollingState::default())
         .manage(db_state)
         .manage(comms_state)
         .manage(usage_state)
@@ -340,6 +342,8 @@ pub fn run() {
             extensions::plugin_bundle_add,
             extensions::plugin_bundle_set_enabled,
             extensions::plugin_bundle_remove,
+            extensions::custom_commands_list,
+            extensions::custom_command_expand,
             bundle::workspace_bundle_export,
             bundle::workspace_bundle_import,
             lsp_diag::harness_lsp_diagnostics,
@@ -405,10 +409,14 @@ pub fn run() {
             messaging_gateway::gateway_config_set,
             messaging_gateway::gateway_credential_set,
             messaging_gateway::gateway_ingest_webhook,
+            messaging_gateway::gateway_telegram_poll_start,
+            messaging_gateway::gateway_telegram_poll_stop,
+            messaging_gateway::gateway_telegram_poll_status,
         ])
         .setup(|app| {
             browser::init_app_handle(app.handle().clone());
             post_task::init_app_handle(app.handle().clone());
+            extensions::init_app_handle(app.handle().clone());
             harness::spawn_routine_scheduler(app.handle().clone());
             // Background job worker: claims queued scheduler/webhook/Jobs jobs and
             // executes them via agent_engine (Issue #427).
@@ -438,6 +446,9 @@ pub fn run() {
                 }
                 if let Some(wh) = app_handle.try_state::<webhooks::WebhookServerState>() {
                     wh.stop();
+                }
+                if let Some(tg) = app_handle.try_state::<messaging_gateway::TelegramPollingState>() {
+                    tg.stop();
                 }
                 if let Some(rl) = app_handle.try_state::<relay::RelayState>() {
                     rl.stop();

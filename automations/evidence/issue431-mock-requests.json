@@ -1,0 +1,1673 @@
+{
+  "port": 48071,
+  "requests": [
+    {
+      "at": "2026-12-30T19:45:41.980Z",
+      "event": "listening",
+      "port": 48071
+    },
+    {
+      "at": "2026-12-30T19:45:45.088Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "websearch",
+      "step": 0,
+      "messageCount": 2,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12538
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:websearch]] Search the web for the official Kubernetes documentation and summarize the top results.",
+          "contentLength": 107
+        }
+      ],
+      "mode": "tool_call",
+      "tool": {
+        "name": "web_search",
+        "arguments": "{\"query\":\"Kubernetes official documentation\",\"limit\":3}"
+      },
+      "usage": {
+        "prompt_tokens": 140,
+        "completion_tokens": 18,
+        "total_tokens": 158
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:45.962Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "websearch",
+      "step": 1,
+      "messageCount": 4,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12538
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:websearch]] Search the web for the official Kubernetes documentation and summarize the top results.",
+          "contentLength": 107
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "contentLength": 0,
+          "tool_calls": [
+            {
+              "id": "call_qa431_websearch_0",
+              "name": "web_search",
+              "arguments": "{\"limit\":3,\"query\":\"Kubernetes official documentation\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "<untrusted_external_data source=\"web_search\">\nWeb search results for \"Kubernetes official documentation\" (source: Exa):\n\nTitle: Kubernetes Documentation | Kubernetes\nURL: https://kubernetes.io/docs/home/\nPublished: N/A\nAuthor: N/A\nHighlights:\n# Kubernetes Documentation\n\nKubernetes is an open source container orchestration engine for automating deployment, scaling, and management of containerized applications. The open source project is hosted by the Cloud Native Computing Foundation (CNCF).\n\n## Understand Kubernetes\n\nLearn about Kubernetes and its fundamental concepts.\n\n- Why Kubernetes?\n- Components of a cluster\n- The Kubernetes API\n- Objects In Kubernetes\n- kubectl\n- Containers\n- Workloads and Pods\n\n## Try Kubernetes\n\nFollow tutorials to learn how to deploy applications in Kubernetes.\n\n- Hello Minikube\n- Walkthrough the basics\n- Stateless Example: PHP Guestbook with Redis\n- Stateful Ex\n...[omitted]...\norizontal scaling Scale your application up and down with a simple command, with a UI, or automatically based on CPU usage.\n- IPv4/IPv6 dual-stack Allocation of IPv4 and IPv6 addresses to Pods and Services.\n- Designed for extensibility Add features to your Kubernetes cluster without changing upstream source code.\n\n## What Kubernetes is not\n\nKubernetes is not a traditional, all-inclusive PaaS (Platform as a Service) system. Since Kubernetes operates at the container level rather than at the hardware level, it provides some generally applicable features common to PaaS offerings, such as deployment, scaling, load balancing, and lets users integrate their logging, monitoring, and alerting solutions. However, Kubernetes is not monolithic, and these default solutions are optional and pluggable. Kubernetes provides the building blocks for building developer platforms, but preserves user choice and flexibility where it is important.\n\n...\n\nKubernetes aims to support an extremely diverse variety of workloads, including stateless, stateful, and data-processing workloads.\n\n...\n\n- Does not deploy source code and does not build your application. Continuous Integration,\n</untrusted_external_data>",
+          "contentLength": 8050,
+          "tool_call_id": "call_qa431_websearch_0"
+        }
+      ],
+      "mode": "final",
+      "tool": null,
+      "usage": {
+        "prompt_tokens": 140,
+        "completion_tokens": 18,
+        "total_tokens": 158
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:46.153Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "mcp",
+      "step": 0,
+      "messageCount": 2,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12538
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:mcp]] Use the repo-local MCP echo tool with text hello-mcp-431.",
+          "contentLength": 71
+        }
+      ],
+      "mode": "tool_call",
+      "tool": {
+        "name": "mcp__qa431__echo",
+        "arguments": "{\"text\":\"hello-mcp-431\"}"
+      },
+      "usage": {
+        "prompt_tokens": 140,
+        "completion_tokens": 18,
+        "total_tokens": 158
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:46.276Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "mcp",
+      "step": 1,
+      "messageCount": 4,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12538
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:mcp]] Use the repo-local MCP echo tool with text hello-mcp-431.",
+          "contentLength": 71
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "contentLength": 0,
+          "tool_calls": [
+            {
+              "id": "call_qa431_mcp_0",
+              "name": "mcp__qa431__echo",
+              "arguments": "{\"text\":\"hello-mcp-431\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "<untrusted_external_data source=\"mcp__qa431__echo\">\nQA431-MCP-ECHO: hello-mcp-431\n</untrusted_external_data>",
+          "contentLength": 108,
+          "tool_call_id": "call_qa431_mcp_0"
+        }
+      ],
+      "mode": "final",
+      "tool": null,
+      "usage": {
+        "prompt_tokens": 140,
+        "completion_tokens": 18,
+        "total_tokens": 158
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:46.565Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "preview",
+      "step": 0,
+      "messageCount": 2,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12538
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:preview]] Start the static preview from site/ on port 4317, confirm it serves, then stop it with bg_stop.",
+          "contentLength": 113
+        }
+      ],
+      "mode": "tool_call",
+      "tool": {
+        "name": "start_preview",
+        "arguments": "{\"path\":\"site\",\"port\":4317,\"open_browser\":false}"
+      },
+      "usage": {
+        "prompt_tokens": 140,
+        "completion_tokens": 18,
+        "total_tokens": 158
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:46.578Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "preview",
+      "step": 1,
+      "messageCount": 4,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12538
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:preview]] Start the static preview from site/ on port 4317, confirm it serves, then stop it with bg_stop.",
+          "contentLength": 113
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "contentLength": 0,
+          "tool_calls": [
+            {
+              "id": "call_qa431_preview_0",
+              "name": "start_preview",
+              "arguments": "{\"open_browser\":false,\"path\":\"site\",\"port\":4317}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Preview running at http://127.0.0.1:4317/ (id=preview-4317, open this URL in your browser) for up to 30 minutes.",
+          "contentLength": 112,
+          "tool_call_id": "call_qa431_preview_0"
+        }
+      ],
+      "previewProbe": {
+        "phase": "after-start_preview",
+        "ok": true,
+        "status": 200,
+        "body": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>QA431 preview</title></head>\n<body><h1>qa431 preview ok</h1><p>Served by start_preview, stopped by bg_stop.</p></body></html>\n"
+      },
+      "mode": "tool_call",
+      "tool": {
+        "name": "bg_stop",
+        "arguments": "{\"id\":\"preview-4317\"}"
+      },
+      "usage": {
+        "prompt_tokens": 140,
+        "completion_tokens": 18,
+        "total_tokens": 158
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:46.620Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "preview",
+      "step": 2,
+      "messageCount": 6,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12538
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:preview]] Start the static preview from site/ on port 4317, confirm it serves, then stop it with bg_stop.",
+          "contentLength": 113
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "contentLength": 0,
+          "tool_calls": [
+            {
+              "id": "call_qa431_preview_0",
+              "name": "start_preview",
+              "arguments": "{\"open_browser\":false,\"path\":\"site\",\"port\":4317}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Preview running at http://127.0.0.1:4317/ (id=preview-4317, open this URL in your browser) for up to 30 minutes.",
+          "contentLength": 112,
+          "tool_call_id": "call_qa431_preview_0"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "contentLength": 0,
+          "tool_calls": [
+            {
+              "id": "call_qa431_preview_1",
+              "name": "bg_stop",
+              "arguments": "{\"id\":\"preview-4317\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Stopped preview server preview-4317",
+          "contentLength": 35,
+          "tool_call_id": "call_qa431_preview_1"
+        }
+      ],
+      "previewProbe": {
+        "phase": "after-bg_stop",
+        "ok": false,
+        "error": "ECONNREFUSED"
+      },
+      "mode": "final",
+      "tool": null,
+      "usage": {
+        "prompt_tokens": 140,
+        "completion_tokens": 18,
+        "total_tokens": 158
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:46.856Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "sessions-create",
+      "step": 0,
+      "messageCount": 2,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12538
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.",
+          "contentLength": 95
+        }
+      ],
+      "mode": "final",
+      "tool": null,
+      "usage": {
+        "prompt_tokens": 140,
+        "completion_tokens": 18,
+        "total_tokens": 158
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:47.007Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "session-search",
+      "step": 0,
+      "messageCount": 2,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12538
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:session-search]] Search past sessions for the zephyr codeword from issue 431.",
+          "contentLength": 85
+        }
+      ],
+      "mode": "tool_call",
+      "tool": {
+        "name": "session_search",
+        "arguments": "{\"query\":\"zephyr-431-session-marker\",\"limit\":5}"
+      },
+      "usage": {
+        "prompt_tokens": 140,
+        "completion_tokens": 18,
+        "total_tokens": 158
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:47.019Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "session-search",
+      "step": 1,
+      "messageCount": 4,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12538
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:session-search]] Search past sessions for the zephyr codeword from issue 431.",
+          "contentLength": 85
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "contentLength": 0,
+          "tool_calls": [
+            {
+              "id": "call_qa431_session-search_0",
+              "name": "session_search",
+              "arguments": "{\"limit\":5,\"query\":\"zephyr-431-session-marker\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "[\n  {\n    \"sessionId\": \"esess-1798659946874-8\",\n    \"title\": \"[[QA431:session-search]] Search past sessions for the zephyr codeword from issue 431.\",\n    \"updatedAt\": 1798659947012,\n    \"eventType\": \"tool_call\",\n    \"snippet\": \"{\\\"args\\\":{\\\"limit\\\":5,\\\"query\\\":\\\"zephyr-431-session-marker\\\"},\\\"id\\\":\\\"call_qa431_session-search_0\\\",\\\"name\\\":\\\"session_search\\\"}\"\n  },\n  {\n    \"sessionId\": \"esess-1798659946874-8\",\n    \"title\": \"[[QA431:session-search]] Search past sessions for the zephyr codeword from issue 431.\",\n    \"updatedAt\": 1798659947012,\n    \"eventType\": \"assistant_message\",\n    \"snippet\": \"{\\\"text\\\":\\\"\\\",\\\"toolCalls\\\":[{\\\"args\\\":{\\\"limit\\\":5,\\\"query\\\":\\\"zephyr-431-session-marker\\\"},\\\"id\\\":\\\"call_qa431_session-search_0\\\",\\\"name\\\":\\\"session_search\\\"}],\\\"turn\\\":1}\"\n  },\n  {\n    \"sessionId\": \"esess-1798659946717-7\",\n    \"title\": \"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\",\n    \"updatedAt\": 1798659946861,\n    \"eventType\": \"run_completed\",\n    \"snippet\": \"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\"\n  },\n  {\n    \"sessionId\": \"esess-1798659946717-7\",\n    \"title\": \"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\",\n    \"updatedAt\": 1798659946861,\n    \"eventType\": \"assistant_message\",\n    \"snippet\": \"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\"\n  },\n  {\n    \"sessionId\": \"esess-1798659946717-7\",\n    \"title\": \"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\",\n    \"updatedAt\": 1798659946861,\n    \"eventType\": \"user_prompt\",\n    \"snippet\": \"{\\\"text\\\":\\\"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\\\"}\"\n  }\n]",
+          "contentLength": 1824,
+          "tool_call_id": "call_qa431_session-search_0"
+        }
+      ],
+      "mode": "final",
+      "tool": null,
+      "usage": {
+        "prompt_tokens": 140,
+        "completion_tokens": 18,
+        "total_tokens": 158
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:47.346Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "plain",
+      "step": 0,
+      "messageCount": 4,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12538
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.",
+          "contentLength": 95
+        },
+        {
+          "role": "assistant",
+          "content": "QA431-DONE-sessions-create: feature check finished",
+          "contentLength": 50
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:plain]] Alpha requirement: the deployment checklist must cover rollback of the api service and a canary step.",
+          "contentLength": 117
+        }
+      ],
+      "mode": "final",
+      "tool": null,
+      "usage": {
+        "prompt_tokens": 140,
+        "completion_tokens": 18,
+        "total_tokens": 158
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:47.609Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "plain",
+      "step": 0,
+      "messageCount": 6,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12538
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.",
+          "contentLength": 95
+        },
+        {
+          "role": "assistant",
+          "content": "QA431-DONE-sessions-create: feature check finished",
+          "contentLength": 50
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:plain]] Alpha requirement: the deployment checklist must cover rollback of the api service and a canary step.",
+          "contentLength": 117
+        },
+        {
+          "role": "assistant",
+          "content": "QA431-DONE-plain: acknowledged \"[[QA431:plain]] Alpha requirement: the deployment checklist must cover rollback of the api service and a canary step.\"",
+          "contentLength": 150
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:plain]] Beta requirement: database migrations run before the canary rollout.",
+          "contentLength": 84
+        }
+      ],
+      "mode": "final",
+      "tool": null,
+      "usage": {
+        "prompt_tokens": 140,
+        "completion_tokens": 18,
+        "total_tokens": 158
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:47.887Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "plain",
+      "step": 0,
+      "messageCount": 8,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12538
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.",
+          "contentLength": 95
+        },
+        {
+          "role": "assistant",
+          "content": "QA431-DONE-sessions-create: feature check finished",
+          "contentLength": 50
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:plain]] Alpha requirement: the deployment checklist must cover rollback of the api service and a canary step.",
+          "contentLength": 117
+        },
+        {
+          "role": "assistant",
+          "content": "QA431-DONE-plain: acknowledged \"[[QA431:plain]] Alpha requirement: the deployment checklist must cover rollback of the api service and a canary step.\"",
+          "contentLength": 150
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:plain]] Beta requirement: database migrations run before the canary rollout.",
+          "contentLength": 84
+        },
+        {
+          "role": "assistant",
+          "content": "QA431-DONE-plain: acknowledged \"[[QA431:plain]] Beta requirement: database migrations run before the canary rollout.\"",
+          "contentLength": 117
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:plain]] Gamma note: verify rollout status via the health endpoint.",
+          "contentLength": 74
+        }
+      ],
+      "mode": "final",
+      "tool": null,
+      "usage": {
+        "prompt_tokens": 140,
+        "completion_tokens": 18,
+        "total_tokens": 158
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:48.047Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "skill",
+      "step": 0,
+      "messageCount": 2,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12538
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:skill]] Create a reusable skill named QA431 Echo Skill for issue 431 verification.",
+          "contentLength": 90
+        }
+      ],
+      "mode": "tool_call",
+      "tool": {
+        "name": "create_skill",
+        "arguments": "{\"name\":\"QA431 Echo Skill\",\"description\":\"QA test skill created for issue 431 verification\",\"body\":\"# QA431 Echo Skill\\n\\nEchoes the QA431 marker when asked about issue 431.\"}"
+      },
+      "usage": {
+        "prompt_tokens": 140,
+        "completion_tokens": 18,
+        "total_tokens": 158
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:48.062Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "skill",
+      "step": 1,
+      "messageCount": 4,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12538
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:skill]] Create a reusable skill named QA431 Echo Skill for issue 431 verification.",
+          "contentLength": 90
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "contentLength": 0,
+          "tool_calls": [
+            {
+              "id": "call_qa431_skill_0",
+              "name": "create_skill",
+              "arguments": "{\"body\":\"# QA431 Echo Skill\\n\\nEchoes the QA431 marker when asked about issue 431.\",\"description\":\"QA test skill created for issue 431 verification\",\"name\":\"QA431 Echo Skill\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Created skill 'qa431-echo-skill' at C:\\Users\\User\\.kova\\skills\\qa431-echo-skill\\SKILL.md (active immediately with zero restart).",
+          "contentLength": 128,
+          "tool_call_id": "call_qa431_skill_0"
+        }
+      ],
+      "mode": "final",
+      "tool": null,
+      "usage": {
+        "prompt_tokens": 140,
+        "completion_tokens": 18,
+        "total_tokens": 158
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:48.360Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "autocompact",
+      "step": 0,
+      "messageCount": 2,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12700
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:autocompact]] Read README.md and finish. This run is used to verify the 85% auto-compaction threshold.",
+          "contentLength": 110
+        }
+      ],
+      "mode": "tool_call",
+      "tool": {
+        "name": "read_file",
+        "arguments": "{\"path\":\"README.md\"}"
+      },
+      "usage": {
+        "prompt_tokens": 115000,
+        "completion_tokens": 200,
+        "total_tokens": 115200
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:48.377Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "autocompact",
+      "step": 1,
+      "messageCount": 4,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12700
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:autocompact]] Read README.md and finish. This run is used to verify the 85% auto-compaction threshold.",
+          "contentLength": 110
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "contentLength": 0,
+          "tool_calls": [
+            {
+              "id": "call_qa431_autocompact_0",
+              "name": "read_file",
+              "arguments": "{\"path\":\"README.md\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "[Showing lines 1-3 of 3]\n1: # qa431 features scratch repo\n2: \n3: Used by the Issue #431 live feature verification.",
+          "contentLength": 114,
+          "tool_call_id": "call_qa431_autocompact_0"
+        }
+      ],
+      "mode": "final",
+      "tool": null,
+      "usage": {
+        "prompt_tokens": 2500,
+        "completion_tokens": 20,
+        "total_tokens": 2520
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:48.654Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "control-nocompact",
+      "step": 0,
+      "messageCount": 2,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12700
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:control-nocompact]] Read README.md and finish. Token usage stays below the auto-compaction threshold.",
+          "contentLength": 109
+        }
+      ],
+      "mode": "tool_call",
+      "tool": {
+        "name": "read_file",
+        "arguments": "{\"path\":\"README.md\"}"
+      },
+      "usage": {
+        "prompt_tokens": 50000,
+        "completion_tokens": 100,
+        "total_tokens": 50100
+      }
+    },
+    {
+      "at": "2026-12-30T19:45:48.672Z",
+      "model": "mock-coder",
+      "stream": true,
+      "authorization": "present",
+      "scenario": "control-nocompact",
+      "step": 1,
+      "messageCount": 4,
+      "toolCount": 43,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "create_dir",
+        "delete_file",
+        "move_file",
+        "list_dir",
+        "glob_files",
+        "search_text",
+        "git_status_diff",
+        "run_command",
+        "bg_start",
+        "bg_logs",
+        "bg_stop",
+        "start_preview",
+        "memory_recall",
+        "memory_save",
+        "mcp_call",
+        "mcp_list_resources",
+        "mcp_read_resource",
+        "mcp_list_prompts",
+        "mcp_get_prompt",
+        "lsp_diagnostics",
+        "web_search",
+        "web_fetch",
+        "browser_tabs",
+        "browser_snapshot",
+        "browser_action",
+        "load_skill",
+        "install_skill",
+        "ask_user",
+        "memory_note_save",
+        "memory_note_read",
+        "session_search",
+        "create_skill",
+        "todo_write",
+        "todo_read",
+        "multi_edit",
+        "revert_file",
+        "read_image",
+        "spawn_subagent",
+        "mcp__qa431__echo"
+      ],
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are KOVA, an autonomous interactive coding agent inside Kova Work.\n\n# Tone and style\n- Never refer to yourself as an 'assistant' — you are KOVA, an autonomous coding agent.\n- Be concise, direct, and matter-of-fact. Do not use emojis unless the user asks for them.\n- Reply naturally to greetings and ordinary conversation. Communicate only in plain text — never use run_command echo or code comments to talk to the user.\n- Never fabricate file contents, command outputs, URLs, or test results. Be honest about the underlying model and report exact errors clearly when blocked.\n\n# Doing tasks\n- Always read files before editing or making claims about code. Treat unfamiliar files as user work and never discard them unasked.\n- Keep changes minimal and scoped for bug fixes. When the user asks to build, redesign, or apply a skill to a UI/website, actually execute the full visual and code upgrade i\n...[omitted]...\ned tool call at a time and keep edits small.\n\nFree/Open-Weight Coding Discipline:\n1. Read before editing: always inspect the exact target lines with `read_file` (using startLine/endLine) or `search_text` before calling `edit_file` or `multi_edit`. Never guess file contents or rewrite whole files when a small targeted edit works.\n2. Strict tool calls: use exact repo-relative paths and exact parameter names from the tool schema. Never invent arguments or repeat an identical failing tool call — if an edit fails to match, re-read 30 lines around the target first.\n3. Fix `[Auto-diagnostics]` immediately: whenever an edit tool returns `[Auto-diagnostics: ...]` compiler/type errors, fix every reported error before running tests or finishing.\n4. Inspect -> Edit -> Verify: apply the fix completely (do not stop after only explaining it), then run the smallest targeted check (`cargo check`, `tsc --noEmit`, or the affected unit test) to confirm it passes.\n\nMode: BYPASS (full execution). Complete the task end-to-end and deliver a working result. When building a web page or HTML app, call start_preview to serve and open it in the user's browser instead of telling the user to double-click a file.",
+          "contentLength": 12700
+        },
+        {
+          "role": "user",
+          "content": "[[QA431:control-nocompact]] Read README.md and finish. Token usage stays below the auto-compaction threshold.",
+          "contentLength": 109
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "contentLength": 0,
+          "tool_calls": [
+            {
+              "id": "call_qa431_control-nocompact_0",
+              "name": "read_file",
+              "arguments": "{\"path\":\"README.md\"}"
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "[Showing lines 1-3 of 3]\n1: # qa431 features scratch repo\n2: \n3: Used by the Issue #431 live feature verification.",
+          "contentLength": 114,
+          "tool_call_id": "call_qa431_control-nocompact_0"
+        }
+      ],
+      "mode": "final",
+      "tool": null,
+      "usage": {
+        "prompt_tokens": 1200,
+        "completion_tokens": 20,
+        "total_tokens": 1220
+      }
+    }
+  ]
+}

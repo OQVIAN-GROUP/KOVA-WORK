@@ -138,6 +138,11 @@ pub(crate) fn open_jobs_db(path: &Path) -> Result<Connection, String> {
             last_job_id INTEGER,
             updated_at INTEGER NOT NULL,
             PRIMARY KEY (platform, chat_id, thread_key)
+        );
+        CREATE TABLE IF NOT EXISTS gateway_telegram_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            last_update_id INTEGER NOT NULL DEFAULT 0,
+            updated_at INTEGER NOT NULL
         );",
     )
     .map_err(|e| format!("jobs schema init failed: {e}"))?;
