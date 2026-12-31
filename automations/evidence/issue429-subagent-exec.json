@@ -1,0 +1,141 @@
+{
+  "issue": 429,
+  "title": "[Backend/Agent] Implement real isolated child execution for spawn_subagent (execute: true)",
+  "date": "2026-12-31",
+  "tester": "@hsaif2208-a11y",
+  "host": {
+    "os": "Windows 11 Home 10.0.26300 x64",
+    "linux": "no Linux host - Rust unit tests are cross-platform and run in CI"
+  },
+  "repoPath": "D:\\Kova\\KOVA-AGENT",
+  "base": {
+    "branch": "main",
+    "commit": "134603c",
+    "prCommit": "5761c9c"
+  },
+  "before": {
+    "summary": "spawn_subagent declares \"execute\": boolean in its schema but the executor never reads it; it only builds the static JSON handoff packet. No subagent_exec.rs module exists; no test exercises a child loop.",
+    "schemaExecuteLine": 1049,
+    "executorReadsExecute": false,
+    "childLoopTests": 0
+  },
+  "after": {
+    "summary": "execute:true runs run_subagent_child_loop: bounded (maxTurns 1..=8 default 8, timeoutSecs 5..=600 default 180), isolated (clean history, store None, child session id), read-only (ToolTier::ReadOnly schemas for OpenAI-compatible/Gemini/Anthropic + Plan-mode gate + optional persona tool allow-list), cancellation-propagating (watcher raises child flag on parent cancel/timeout; pre-call guard) and depth-capped (max depth 1). Returns packet fields executed/readOnly/status/summary/turnLimitReached/turns/maxTurns/timeoutSecs/elapsedMs/toolMetrics/usage/error. execute:false keeps the legacy packet.",
+    "newFiles": [
+      "src-tauri/src/subagent_exec.rs",
+      "docs/SUBAGENT-EXECUTION.md"
+    ],
+    "touchedFiles": [
+      "src-tauri/src/agent_engine.rs",
+      "src-tauri/src/lib.rs",
+      "docs/ARCHITECTURE.md"
+    ]
+  },
+  "tests": {
+    "new": [
+      {
+        "name": "subagent_exec::tests::limits_parse_clamp_turn_cap_and_timeout",
+        "status": "ok"
+      },
+      {
+        "name": "subagent_exec::tests::exec_ctx_depth_gates_nested_spawns",
+        "status": "ok"
+      },
+      {
+        "name": "subagent_exec::tests::child_loop_runs_with_clean_history_read_only_tools_and_returns_metrics",
+        "status": "ok"
+      },
+      {
+        "name": "subagent_exec::tests::child_loop_enforces_turn_cap_allowlist_and_untrusted_guard",
+        "status": "ok"
+      },
+      {
+        "name": "subagent_exec::tests::child_loop_cancellation_propagates_from_parent",
+        "status": "ok"
+      },
+      {
+        "name": "subagent_exec::tests::child_loop_timeout_cancels_a_blocked_model_call",
+        "status": "ok"
+      },
+      {
+        "name": "subagent_exec::tests::child_loop_propagates_model_errors",
+        "status": "ok"
+      },
+      {
+        "name": "agent_engine::tests::spawn_subagent_execute_true_runs_isolated_read_only_child_over_loopback_model",
+        "status": "ok"
+      },
+      {
+        "name": "agent_engine::tests::spawn_subagent_execute_guards_context_depth_and_cancellation",
+        "status": "ok"
+      },
+      {
+        "name": "agent_engine::tests::read_only_tool_tier_schemas_and_prompt_exclude_mutating_tools",
+        "status": "ok"
+      }
+    ],
+    "existingRelated": [
+      {
+        "name": "agent_engine::tests::spawn_subagent_tool_returns_context_packet",
+        "status": "ok"
+      },
+      {
+        "name": "agent_engine::tests::validate_subagent_batch_slices_caps_and_rejects_duplicates",
+        "status": "ok"
+      }
+    ],
+    "fullLibSuite": {
+      "command": "cargo test --lib --manifest-path D:\\Kova\\KOVA-AGENT\\src-tauri\\Cargo.toml",
+      "passed": 532,
+      "failed": 0,
+      "ignored": 0,
+      "note": "baseline on 134603c is 522 tests (includes merged #427 job_worker tests); +10 new = 532"
+    },
+    "clippy": {
+      "command": "cargo clippy --lib --tests --no-deps",
+      "warnings": 0,
+      "clean": true
+    },
+    "checkBins": {
+      "command": "cargo check --bins",
+      "exit": 0
+    }
+  },
+  "checks": {
+    "before_behavior_removed": {
+      "execute_true_runs_child_not_static_packet": true,
+      "clean_history_verified": true,
+      "read_only_tier_blocks_writes_verified": true
+    },
+    "bounds_and_isolation": {
+      "turn_cap_1_to_8_default_8": true,
+      "timeout_enforced_and_cancels": true,
+      "timeout_and_turn_clamps": true,
+      "persona_tool_allowlist": true,
+      "recursion_depth_limit": true
+    },
+    "cancellation_propagation": {
+      "mid_run_parent_cancel": true,
+      "pre_armed_cancel_never_calls_model": true,
+      "in_flight_cancel_via_child_flag": true,
+      "tool_level_cancel_never_connects": true,
+      "timeout_raises_child_cancel_flag": true
+    },
+    "backward_compatibility": {
+      "execute_false_packet_unchanged": true,
+      "batch_validation_tests_still_pass": true
+    },
+    "suite": {
+      "all_new_tests_pass": true,
+      "full_lib_suite_green": true,
+      "clippy_zero_warnings": true
+    }
+  },
+  "verdict": "PASS",
+  "caveats": [
+    "No cloud model turn was run: the child loop's HTTP path is covered by the loopback SSE mock test (spawn_subagent_execute_true_runs_isolated_read_only_child_over_loopback_model); the other tests inject scripted model closures.",
+    "No release-app live smoke for this PR - the behavior is backend engine logic verified at the Rust test + loopback HTTP level.",
+    "custom persona `model:` override is not applied to executing children (the child uses the parent run's provider/model/secret); persona prompt and tools allow-list are applied.",
+    "Branch is based on 134603c (origin/main after PR #459/#427 merged and the v0.10.2 bump). Mid-session the repository directory was moved from C:\\Users\\User\\Documents\\important shiii\\KOVA-AGENT to D:\\Kova\\KOVA-AGENT; final test/clippy runs and this evidence were produced from D:\\Kova\\KOVA-AGENT."
+  ]
+}
