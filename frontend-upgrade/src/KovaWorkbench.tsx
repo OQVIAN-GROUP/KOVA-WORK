@@ -125,7 +125,7 @@ export default function KovaWorkbench({
   capabilities: CapabilitiesState;
   onResizeWidth?: (px: number) => void;
   suppressBrowser?: boolean;
-  focusFile?: { path: string; token: number } | null;
+  focusFile?: { path: string; token: number; line?: number } | null;
 }) {
   const activeTab: WorkbenchTab | null = activeView === 'launcher' ? null : activeView === 'diff' ? 'changes' : activeView;
   const diffOpen = activeView === 'changes' || activeView === 'diff';
@@ -727,6 +727,16 @@ export default function KovaWorkbench({
   ), [parsedDiffFiles]);
 
   useEffect(() => {
+    if (!focusFile || !open || activeTab !== 'files' || !repoCwd) return;
+    const root = repoCwd.replace(/\\/g, '/').replace(/\/$/, '');
+    const path = focusFile.path.replace(/\\/g, '/');
+    if (!path.startsWith(root + '/') || path.split('/').includes('..')) return;
+    void openFile({ name: path.split('/').pop() || '', path, isDir: false, size: 0 });
+  // File focus changes only when the requested destination changes.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusFile?.token, open, activeTab, repoCwd]);
+
+  useEffect(() => {
     if (!focusFile || handledFocusTokenRef.current === focusFile.token) return;
     handledFocusTokenRef.current = focusFile.token;
     setDeepLinkMissing(null);
@@ -1187,7 +1197,11 @@ export default function KovaWorkbench({
             ) : filesLoading ? (
               <div className="kwb-empty"><span>Loading files…</span></div>
             ) : previewPath ? (
-              <pre className="kwb-term-out">{previewText}</pre>
+              <pre className="kwb-term-out">{focusFile?.line && focusFile.path === previewPath
+                ? previewText.split('\n').map((line, i) => <span key={i} ref={node => {
+                    if (node && i + 1 === focusFile.line) node.scrollIntoView({ block: 'nearest' });
+                  }} style={i + 1 === focusFile.line ? { background: 'var(--accent-soft, #33436b)' } : undefined}>{line}{'\n'}</span>)
+                : previewText}</pre>
             ) : (
               <ul className="kwb-file-list">
                 {entries.map(en => (

@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { sanitizeContextError, validateRelativePath, validateRepoCwd } from '../contextExplorer';
-import { formatLspQuery, parseLspReport } from '../lspDiagnostics';
-import type { LspLanguage, LspReport, LspSeverity } from '../lspDiagnostics';
+import { formatLspQuery, lspLocations, queryLsp, parseLspReport } from '../lspDiagnostics';
+import type { LspLanguage, LspReport, LspSeverity, LspLocation, LspQueryAction } from '../lspDiagnostics';
 import { createRequestGate } from '../governorEvals';
 import { EmptyState, LoadingSkeleton } from '../UiStates';
 
 export default function LspDiagnosticsPanel() {
   const [repo, setRepo] = useState('');
   const [query, setQuery] = useState(false);
-  const [action, setAction] = useState('definition');
+  const [action, setAction] = useState<LspQueryAction>('definition');
+  const [locations, setLocations] = useState<LspLocation[]>([]);
   const [lines, setLines] = useState<string[] | null>(null);
   const [lang, setLang] = useState<LspLanguage>('all');
   const [fileFilter, setFileFilter] = useState('');
@@ -23,6 +24,7 @@ export default function LspDiagnosticsPanel() {
   function clear() {
     setReport(null);
     setLines(null);
+    setLocations([]);
     setError('');
   }
 
@@ -36,11 +38,12 @@ export default function LspDiagnosticsPanel() {
       if (query) {
         if (!repoCwd) throw new Error('Enter a trusted repository root.');
         const values = new FormData(form);
-        const result = formatLspQuery(await invoke('harness_lsp_query', {
-          repoCwd, action, filePath: validateRelativePath(values.get('file')),
-          line: Number(values.get('line') ?? 1) - 1, character: Number(values.get('column') ?? 1) - 1,
-        }));
-        if (gate.current.isCurrent(token)) setLines(result);
+        const raw = await queryLsp(repoCwd, validateRelativePath(values.get('file')),
+          Number(values.get('line') ?? 1) - 1, Number(values.get('column') ?? 1) - 1, action);
+        if (gate.current.isCurrent(token)) {
+          setLines(formatLspQuery(raw));
+          setLocations(lspLocations(raw, repoCwd));
+        }
         return;
       }
       const result = parseLspReport(await invoke<unknown>('harness_lsp_diagnostics', {
@@ -48,7 +51,7 @@ export default function LspDiagnosticsPanel() {
       }));
       if (gate.current.isCurrent(token)) setReport(result);
     } catch (reason) {
-      if (gate.current.isCurrent(token)) setError(sanitizeContextError(reason));
+      if (gate.current.isCurrent(token)) setError(sanitizeContextError(reason) + (query ? ' Check that the matching language server is installed.' : ''));
     } finally {
       if (gate.current.isCurrent(token)) setLoading(false);
     }
@@ -78,7 +81,7 @@ export default function LspDiagnosticsPanel() {
             <input name="file" required disabled={loading} placeholder="src/main.ts" spellCheck={false} />
           </label>
           <label className="kova-ops-field">Query
-            <select value={action} disabled={loading} onChange={e => setAction(e.target.value)}>
+            <select value={action} disabled={loading} onChange={e => setAction(e.target.value as LspQueryAction)}>
               <option value="definition">Definition</option>
               <option value="references">References</option>
               <option value="hover">Hover information</option>
@@ -126,6 +129,10 @@ export default function LspDiagnosticsPanel() {
     {error && <div className="ops-alert" role="alert">{error}</div>}
     {lines && <section className="kova-ops-panel ctx-form" aria-label="Language server results">
       <h2>Language server results</h2>
+      {locations.map(loc => <button key={loc.path + ':' + loc.line + ':' + loc.column} type="button" className="ops-btn"
+        onClick={() => window.dispatchEvent(new CustomEvent('kova:open-source', { detail: loc }))}>
+        {loc.path}:{loc.line}:{loc.column}
+      </button>)}
       {lines.length ? <pre className="ctx-code ctx-preview-code">{lines.join('\n')}</pre> :
         <p role="status">No results returned. The server may still be indexing.</p>}
       {lines.length === 100 && <small>Showing up to 100 results.</small>}

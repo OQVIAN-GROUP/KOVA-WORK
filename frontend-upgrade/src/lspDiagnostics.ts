@@ -64,3 +64,29 @@ export function formatLspQuery(data: unknown): string[] {
       .filter(v => typeof v === 'string').join(' · ');
   }).filter(Boolean);
 }
+
+export type LspQueryAction = 'definition' | 'hover' | 'references' | 'diagnostics';
+export type LspLocation = { path: string; line: number; column: number };
+
+export async function queryLsp(repoCwd: string, filePath: string, line: number, character: number, action: LspQueryAction): Promise<unknown> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke('harness_lsp_query', { repoCwd, filePath: validateRelativePath(filePath), line, character, action });
+}
+
+export function lspLocations(data: unknown, repo: string): LspLocation[] {
+  if (!data || typeof data !== 'object' || !('result' in data)) return [];
+  const result = data.result;
+  const root = repo.replace(/\\/g, '/').replace(/\/$/, '');
+  return (Array.isArray(result) ? result : [result]).slice(0, 100).flatMap(item => {
+    if (!item || typeof item !== 'object') return [];
+    const uri = item.uri ?? item.targetUri;
+    const pos = (item.range ?? item.targetSelectionRange)?.start;
+    if (typeof uri !== 'string' || !uri.startsWith('file://') || !count(pos?.line) || !count(pos?.character)) return [];
+    try {
+      const path = decodeURIComponent(uri.slice(7)).replace(/\\/g, '/');
+      if (!path.startsWith(root + '/')) return [];
+      const relative = validateRelativePath(path.slice(root.length + 1));
+      return [{ path: root + '/' + relative, line: pos.line + 1, column: pos.character + 1 }];
+    } catch { return []; }
+  });
+}

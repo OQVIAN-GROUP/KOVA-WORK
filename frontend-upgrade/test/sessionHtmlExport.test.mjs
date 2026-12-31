@@ -39,3 +39,12 @@ test('buildStandaloneSessionHtml produces self-contained escaped HTML with diffs
   assert.ok(html.includes('<details class="drawer'));
   assert.ok(html.includes('100 input'));
 });
+
+test('code highlighting escapes markup and scrubs tool labels', () => {
+  const html = buildStandaloneSessionHtml('test', [{
+    prompt: 'hello', text: '\u0060\u0060\u0060js\nconst x = "<script>";\n\u0060\u0060\u0060',
+    toolCalls: [{ name: 'sk-12345678901234567890' }]
+  }]);
+  assert.match(html, /syntax-keyword/);
+  assert.doesNotMatch(html, /<script>|sk-12345678901234567890/);
+});

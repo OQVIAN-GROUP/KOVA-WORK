@@ -607,6 +607,30 @@ pub fn maybe_schedule_distillation(req: DistillRequest) {
 }
 
 #[tauri::command]
+pub fn open_distillation(workspace_id: String, path: String) -> Result<(), String> {
+    let known = post_task_distillations_recent(Some(MAX_RECENT_NOTIFICATIONS)).iter()
+        .any(|notice| notice["workspaceId"] == workspace_id && notice["entries"].as_array()
+            .is_some_and(|entries| entries.iter().any(|entry| entry["path"] == path)));
+    if !known {
+        return Err("This update is no longer in recent activity.".into());
+    }
+    let root = dirs::home_dir().ok_or("Home unavailable")?.join(".kova");
+    let file = Path::new(&path);
+    let relative = file.strip_prefix(&root).map_err(|_| "Unknown file")?;
+    if !file.is_file() || file.extension().is_none_or(|ext| ext != "md")
+        || file.canonicalize().map_err(|_| "Missing file")? != root.canonicalize().map_err(|_| "Missing directory")?.join(relative)
+    {
+        return Err("Saved file unavailable".into());
+    }
+    let opener = if cfg!(target_os = "windows") { "notepad.exe" }
+        else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+    let mut child = crate::util::no_window(std::process::Command::new(opener))
+        .arg(file).spawn().map_err(|_| "Could not launch the Markdown editor")?;
+    std::thread::spawn(move || { let _ = child.wait(); });
+    Ok(())
+}
+
+#[tauri::command]
 pub fn post_task_distillations_recent(limit: Option<usize>) -> Vec<Value> {
     let take = limit.unwrap_or(10).clamp(1, MAX_RECENT_NOTIFICATIONS);
     recent_slot()

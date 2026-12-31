@@ -1,3 +1,5 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
@@ -14,6 +16,40 @@ function errorText(reason: unknown): string {
   if (reason instanceof Error && reason.message.trim()) return reason.message.trim();
   const text = String(reason ?? '').trim();
   return text || 'Request failed';
+}
+
+type Update = { workspaceId: string; ts: number; entries: {kind: string; title: string; path: string; action: string}[] };
+
+function RecentLearning({ workspaceId }: {workspaceId: string}) {
+  const [updates,setUpdates] = useState<Update[]>([]);
+  const [error,setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    let revision = 0;
+    function refresh() {
+      const id = ++revision;
+      void invoke<Update[]>('post_task_distillations_recent', {limit:20}).then(rows => {
+        if (active && revision === id) setUpdates(rows.filter(row => row.workspaceId === workspaceId).reverse());
+      }).catch(() => { if (active) setError('Could not load recent learning.'); });
+    }
+    const release = listen<Update>('post-task-distillation', e => {
+      if (active && e.payload.workspaceId === workspaceId) refresh();
+    }).catch(() => null);
+    refresh();
+    return () => { active = false; void release.then(stop => stop?.()); };
+  }, [workspaceId]);
+  return <section className="memory-browser-item">
+    <strong>Recent Auto-Distillations</strong>
+    {error && <p role="alert">{error}</p>}
+    {!updates.length && !error && <p className="memory-browser-meta">No recent updates since launch.</p>}
+    {updates.map((u,i) => u.entries.map((entry,j) => <div className="memory-browser-item-head" key={i + '-' + j}>
+      <span>{entry.title} · {entry.action} · {new Date(u.ts).toLocaleString()}</span>
+      <button type="button" onClick={() => {
+        setError('');
+        void invoke('open_distillation', {workspaceId,path:entry.path}).catch(() => setError('Could not open the saved file.'));
+      }}>Open {entry.kind === 'skill' ? 'SKILL.md' : entry.kind === 'user' ? 'USER.md' : 'MEMORY.md'}</button>
+    </div>))}
+  </section>;
 }
 
 export default function MemoryBrowser({
@@ -207,6 +243,7 @@ export default function MemoryBrowser({
           </div>
         </header>
 
+        {available && <RecentLearning key={workspaceId} workspaceId={workspaceId} />}
         {!available && (
           <p className="memory-browser-state" role="status">
             Open the desktop app to browse and manage workspace memories.

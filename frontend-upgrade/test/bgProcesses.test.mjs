@@ -70,5 +70,5 @@ test('BgProcessIndicator is wired to typed IPC and mounted in shell header utili
 
   const main = readFileSync(join(root, 'src/main.tsx'), 'utf8');
   assert.match(main, /import BgProcessIndicator/);
-  assert.match(main, /className="astra-header-actions"[\s\S]*?<BgProcessIndicator variant="sidebar" \/>[\s\S]*?<\/header>/);
+  assert.match(main, /className="astra-header-actions"[\s\S]*?<BgProcessIndicator variant="sidebar" [^>]*workspaceId=\{workspaceId\} \/>[\s\S]*?<\/header>/);
 });

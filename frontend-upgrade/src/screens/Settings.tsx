@@ -7,6 +7,7 @@ import PerformanceSettings from '../PerformanceSettings';
 import WorkspaceBundle from './WorkspaceBundle';
 import { ModelRouterPanel } from './settings/SettingsModelsPanels';
 import { TrustedReposPanel, CliRuntimePanel, SchedulesPanel } from './settings/SettingsHarnessPanels';
+import { SettingsHooksEditor } from './HarnessTools';
 import { EngineSessionsMemoryPanel } from './settings/SettingsEnginePanel';
 import { LocalServersPanel, IntegrationsPanel, ExtensionsSettingsPanel } from './settings/SettingsServicesPanels';
 import { SettingsGatewayPanel } from './settings/SettingsGatewayPanel';
@@ -1619,6 +1620,7 @@ export default function Settings({
 
               {activeSection === 'harness' && (
                 <>
+                <SettingsHooksEditor />
                 <section className="sp-sheet" aria-label="Harness options">
                   <ul className="sp-rows">
                     <li className="sp-row">

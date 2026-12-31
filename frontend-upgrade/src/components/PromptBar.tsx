@@ -62,6 +62,7 @@ export interface PromptBarSource {
 }
 
 export interface PromptBarCommand {
+  preview?: string;
   key: string;
   name: string;
   description?: string;
@@ -135,6 +136,7 @@ export interface PromptBarProps {
 }
 
 type Row = {
+  preview?: string;
   key: string;
   name: string;
   description?: string;
@@ -1181,6 +1183,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
                       {open === 'at' ? <span className="prompt-bar__row-icon">{renderIcon(row.icon, 15)}</span> : null}
                       <span className="prompt-bar__row-name">{row.name}</span>
                       {row.description ? <span className="prompt-bar__row-desc">{row.description}</span> : null}
+                      {i === cursor && row.preview && <span className="prompt-bar__row-desc" style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 100, overflow: 'auto' }}>{row.preview}</span>}
                     </button>
                   ))}
                 </div>

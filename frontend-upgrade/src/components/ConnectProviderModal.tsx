@@ -1,3 +1,4 @@
+import ProviderLogin from '../screens/settings/ProviderLogin';
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { PREVIEW_PROVIDERS, type ProviderStatus } from '../providersCatalog';
@@ -223,6 +224,13 @@ export default function ConnectProviderModal({
 
         {!selected ? (
           <>
+            {available && <ProviderLogin refresh={() => {
+              void invoke<ProviderStatus[]>('providers_list').then(list => {
+                setProviders(list);
+                const updated = list.find(item => item.id === 'openrouter-api');
+                if (updated) onConnected?.(updated);
+              }).catch(() => setError('Could not reload provider status.'));
+            }} />}
             <div className="cp-search-wrap">
               <input
                 ref={searchRef}

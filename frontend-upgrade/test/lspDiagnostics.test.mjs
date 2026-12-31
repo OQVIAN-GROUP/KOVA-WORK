@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatLspQuery, parseLspReport } from '../src/lspDiagnostics.ts';
+import { formatLspQuery, lspLocations, parseLspReport } from '../src/lspDiagnostics.ts';
 
 const diagnostic = { file: 'src/App.tsx', line: 18, column: 4, severity: 'error', message: 'Type mismatch', source: 'tsc' };
 const report = { ok: false, toolsRun: ['tsc'], toolsSkipped: ['rustc'], errorCount: 1, warningCount: 0, diagnostics: [diagnostic] };
@@ -38,4 +38,13 @@ test('language server queries use human-readable positions, hover and empty resu
   assert.deepEqual(formatLspQuery({ result: { contents: { value: 'struct A' } } }), ['struct A']);
   assert.deepEqual(formatLspQuery({ result: null }), []);
   assert.throws(() => formatLspQuery({}));
+});
+
+test('language server locations stay inside the selected repository', () => {
+  const range = { start: { line: 4, character: 2 } };
+  assert.deepEqual(lspLocations({ result: [
+    { uri: 'file:///repo/src/a.ts', range },
+    { uri: 'file:///repo/../secret', range },
+    { uri: 'file:///other/a.ts', range }
+  ] }, '/repo'), [{ path: '/repo/src/a.ts', line: 5, column: 3 }]);
 });

@@ -248,3 +248,18 @@
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
+.subagent-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 10px;
+  background: var(--soft);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.subagent-summary :is(pre, p) { width: 100%; margin: 0; white-space: pre-wrap; }
+.bg-proc-item details { white-space: normal; overflow-wrap: anywhere; }
+.bg-proc-item summary { cursor: pointer; }

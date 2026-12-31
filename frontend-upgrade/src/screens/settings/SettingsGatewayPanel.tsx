@@ -14,6 +14,7 @@ export function SettingsGatewayPanel({ workspaces, activeWorkspaceId }: {
   workspaces: WorkspaceRecord[];
   activeWorkspaceId: string | null;
 }) {
+  const [signingKey, setSigningKey] = useState('');
   const [editing, setEditing] = useState<GatewayPlatform | null>(null);
   const available = isTauri();
   const [configs, setConfigs] = useState<GatewayConfig[] | null>(null);
@@ -82,16 +83,45 @@ export function SettingsGatewayPanel({ workspaces, activeWorkspaceId }: {
     }
   }
 
-  async function storeToken(platform: GatewayPlatform, input: HTMLInputElement) {
+  async function edit(platform: GatewayPlatform) {
+    setBusy(platform);
+    setNotice('');
+    setError('');
+    try {
+      const detail = await invoke<unknown>('gateway_config_get', {platform});
+      if (detail !== null && (!isGatewayConfig(detail) || detail.platform !== platform)) throw new Error('Invalid gateway details');
+      setConfigs(rows => [...(rows ?? []).filter(row => row.platform !== platform), ...(detail ? [detail] : [])]);
+      setSigningKey(detail?.webhookSecretRef ?? '');
+      setEditing(platform);
+    } catch { setError('Could not load current gateway settings.'); }
+    finally { setBusy(null); }
+  }
+
+  async function preview(config: GatewayConfig, sender: string) {
+    setBusy(config.platform);
+    setNotice('');
+    setError('');
+    try {
+      const result = await invoke<{accepted: number}>('gateway_ingest_webhook', {
+        platform: config.platform, dryRun: true, body: sender.trim(), headers: {},
+      });
+      setNotice(result.accepted ? `Allowed → ${config.workspaceId} · ${config.provider} · ${config.model || 'default'}` :
+        'Blocked by the saved sender list or disabled gateway.');
+    } catch { setError('Unable to check the saved route.'); }
+    finally { setBusy(null); }
+  }
+
+  async function storeToken(platform: GatewayPlatform, input: HTMLInputElement, signing: boolean) {
     setBusy(platform);
     setError('');
     setNotice('');
     try {
-      await invoke('gateway_credential_set', { platform, value: input.value.trim() });
+      await invoke('gateway_credential_set', { platform, signing, value: input.value.trim() });
       input.value = '';
-      setNotice(`Bot token saved as gateway_${platform}_token in Secret vault.`);
+      if (signing) setSigningKey(`gateway_${platform}_signing`);
+      setNotice(signing ? 'Signing secret stored. Save settings to apply its vault key.' : `Bot token saved as gateway_${platform}_token in Secret vault.`);
     } catch {
-      setError('Could not save the token. Check Secret vault and try again.');
+      setError('Could not save the credential. Check Secret vault and try again.');
     } finally {
       setBusy(null);
     }
@@ -133,26 +163,39 @@ export function SettingsGatewayPanel({ workspaces, activeWorkspaceId }: {
               {cfg && <button type="button" className="sp-btn" disabled={busyNow || !!editing || poll?.running}
                 onClick={() => void save({ ...cfg, enabled: !cfg.enabled })}>{cfg.enabled ? 'Disable' : 'Enable'}</button>}
               <button type="button" className="sp-btn" disabled={busyNow || !!editing || poll?.running}
-                onClick={() => { setEditing(platform); setError(''); setNotice(''); }}>
+                onClick={() => void edit(platform)}>
                 {cfg ? 'Edit' : 'Set up'}
               </button>
             </div>
           </div>
           {editing === platform && <>
-            <form className="sp-form-grid" onSubmit={event => {
+            {[false,true].map(signing => <form className="sp-form-grid" key={String(signing)} onSubmit={event => {
               event.preventDefault();
               const token = event.currentTarget.elements.namedItem('token') as HTMLInputElement;
-              if (token.value.trim()) void storeToken(platform, token);
+              if (token.value.trim()) void storeToken(platform, token, signing);
             }}>
               <div className="sp-field">
-                <label htmlFor="gateway-token">Bot token · {tokenKey}</label>
-                <input id="gateway-token" name="token" className="sp-input" type="password" autoComplete="new-password" required disabled={busyNow} />
+                <label htmlFor={'gateway-token-' + signing}>{signing ? `Signing secret · gateway_${platform}_signing` : 'Bot token · ' + tokenKey}</label>
+                <input id={'gateway-token-' + signing} name="token" className="sp-input" type="password" autoComplete="new-password" required disabled={busyNow} />
               </div>
               <div className="sp-control-inline">
-                <button className="sp-btn" type="submit" disabled={busyNow}>Save or replace token</button>
+                <button className="sp-btn" type="submit" disabled={busyNow}>Save or replace {signing ? 'signing secret' : 'token'}</button>
                 <span className="sp-row-desc">Saves separately in Secret vault.</span>
               </div>
-            </form>
+            </form>)}
+            {cfg && <form className="sp-form-grid" onSubmit={event => {
+              event.preventDefault();
+              void preview(cfg, String(new FormData(event.currentTarget).get('sender')));
+            }}>
+              <div className="sp-field">
+                <label htmlFor="gateway-sender">Test sender ID</label>
+                <input className="sp-input" name="sender" id="gateway-sender" required defaultValue={cfg.allowedSenders[0]} />
+              </div>
+              <div className="sp-control-inline">
+                <button className="sp-btn" disabled={busyNow}>Send Test Event</button>
+                <small>Dry run of saved routing only. No messages or jobs.</small>
+              </div>
+            </form>}
             <form className="sp-form-grid" onSubmit={event => {
               event.preventDefault();
               try { void save(gatewaySettings(platform, cfg, new FormData(event.currentTarget))); }
@@ -166,9 +209,13 @@ export function SettingsGatewayPanel({ workspaces, activeWorkspaceId }: {
                   {workspaceId && !workspaces.some(w => w.id === workspaceId) && <option value={workspaceId}>{workspaceId}</option>}
                 </select>
               </div>
+              <div className="sp-field">
+                <label htmlFor="gateway-signing-key">Webhook secret vault key</label>
+                <input id="gateway-signing-key" name="webhookSecretRef" className="sp-input" value={signingKey} onChange={event => setSigningKey(event.target.value)} />
+              </div>
               {[
                 ['vaultKeyRef', 'Token vault key', cfg?.vaultKeyRef ?? tokenKey],
-                ['webhookSecretRef', 'Webhook secret vault key', cfg?.webhookSecretRef],
+
                 ['repoCwd', 'Repository path', cfg?.repoCwd],
                 ['provider', 'Provider ID', cfg?.provider ?? 'openai-api'],
                 ['model', 'Model ID (optional)', cfg?.model],

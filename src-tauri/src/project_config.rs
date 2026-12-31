@@ -878,6 +878,11 @@ pub fn project_config_overview(repo_root: Option<String>) -> Value {
         "allow": cfg.permission.allow.len(),
         "ask": cfg.permission.ask.len(),
         "deny": cfg.permission.deny.len(),
+        "rules": {
+            "allow": cfg.permission.allow.iter().map(|s| crate::secrets::scrub_credential_patterns(&crate::secrets::scrub_file_vault_secrets(s))).collect::<Vec<_>>(),
+            "ask": cfg.permission.ask.iter().map(|s| crate::secrets::scrub_credential_patterns(&crate::secrets::scrub_file_vault_secrets(s))).collect::<Vec<_>>(),
+            "deny": cfg.permission.deny.iter().map(|s| crate::secrets::scrub_credential_patterns(&crate::secrets::scrub_file_vault_secrets(s))).collect::<Vec<_>>()
+        }
     })
 }
 

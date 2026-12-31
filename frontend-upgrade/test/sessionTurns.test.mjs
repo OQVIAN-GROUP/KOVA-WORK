@@ -296,3 +296,13 @@ test('resolveEngineSessionId prefers saved engine id, then hint, then latest tur
   assert.equal(resolveEngineSessionId('company', 'chat-turn'), 'eng-latest');
   assert.equal(resolveEngineSessionId('company', 'missing'), null);
 });
+
+test('sent images survive a session round trip within the thumbnail limit', () => {
+  globalThis.localStorage = createMemoryStorage();
+  const image = { mediaType: 'image/png', dataBase64: 'YWJj' };
+  saveSessionTurns('test', 'thread', null, [{
+    id: 'turn', mode: 'engine', prompt: 'Look', output: '', error: '', bin: '',
+    status: 'done', images: [image, { mediaType: 'text/html', dataBase64: 'YWJj' }],
+  }]);
+  assert.deepEqual(loadSessionTurns('test', 'thread').turns[0].images, [image]);
+});

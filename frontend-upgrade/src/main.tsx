@@ -47,7 +47,7 @@ import './screens/ops-studio.css';
 import HomeComposer, { type PastedImage } from './HomeComposer';
 import { ParticleText } from './components/ParticleText';
 import KovaStatusPanel from './KovaStatusPanel';
-import KovaWorkRun from './KovaWorkRun';
+import KovaWorkRun, { isBackgroundChatRunning } from './KovaWorkRun';
 import FileChangePane, { type FileChange, type FileHistoryItem } from './FileChangePane';
 import KovaWorkbench from './KovaWorkbench';
 import { WORKBENCH_LAUNCHER_ITEMS, workbenchAllowed, type WorkbenchView, type WorkbenchWidthMode } from './workbenchLogic';
@@ -57,7 +57,7 @@ import { isShortcutsHelpTrigger } from './shortcuts';
 import { safeGetItem, safeSetItem } from './storage';
 import { isCliProviderId, isOpenCodeFreeModel, UNCONFIGURED_MODEL, loadLastModel, saveLastModel, type CliProviderId, type LastModelSelection } from './lastModel';
 import { filterChatSessions, loadChatSessions, MAX_CHAT_SESSIONS, prependChatSession, refineSessionTitle, removeChatSession, saveChatSessions, type ChatSessionItem } from './chatSessions';
-import { deleteSessionTurns, pruneOrphanedSessionTurns, resolveEngineSessionId } from './sessionTurns';
+import { deleteSessionTurns, pruneOrphanedSessionTurns, resolveEngineSessionId, saveSessionTurns } from './sessionTurns';
 import { deleteSession, renameSession, searchSessions, type SessionSummary } from './engineRuntimeIpc';
 import { errorText, LOCAL_SESSION_TITLE_MAX_CHARS, mergeSessionSearchResults, parseSessionSearchResults, parseSessionSummary, sanitizeSessionTitle, SESSION_SEARCH_DEBOUNCE_MS, SESSION_SEARCH_LIMIT, sessionSummaryToChatItem, shouldRunSessionSearch } from './sessionIpc';
 import { emitToast } from './toastLogic';
@@ -181,6 +181,8 @@ function App() {
     return isCliProviderId(id) ? id : isCliProviderId(savedModel.engineProviderId) ? savedModel.engineProviderId : savedModel.cliProviderId ?? 'claude-sub';
   });
   const [homeEngineProviderId,setHomeEngineProviderId] = useState(() => savedModel.engineProviderId);
+  const [defaultEffort, setDefaultEffort] = useState<string>();
+  const [agentPersona, setAgentPersona] = useState('');
   const [homeEffort, setHomeEffort] = useState<string | undefined>();
   const [homeEngineModel,setHomeEngineModel] = useState(() => savedModel.engineModel);
   function persistLastModel(next: LastModelSelection) {
@@ -217,6 +219,7 @@ function App() {
   }, [upsertKits]);
   const handleRunRevertPrompt = useCallback((prompt: string) => setHomeDraft(prompt), []);
   const [homeExportSignal,setHomeExportSignal] = useState(0);
+  const [homeRewindSignal, setHomeRewindSignal] = useState(0);
   const [homeUndoSignal,setHomeUndoSignal] = useState(0);
   const [availableUpdate,setAvailableUpdate] = useState<{ version: string; url: string } | null>(null);
   const [dismissedVersion,setDismissedVersion] = useState(() => safeGetItem('kova-dismissed-release'));
@@ -274,8 +277,21 @@ function App() {
     }
   }, []);
   const [workbenchView,setWorkbenchView] = useState<WorkbenchView>('launcher');
-  const [workbenchFocusFile,setWorkbenchFocusFile] = useState<{ path: string; token: number } | null>(null);
+  const [workbenchFocusFile,setWorkbenchFocusFile] = useState<{ path: string; token: number; line?: number } | null>(null);
   const workbenchFocusTokenRef = useRef(0);
+  useEffect(() => {
+    const openSource = (event: Event) => {
+      const detail = (event as CustomEvent<{path: string; line: number}>).detail;
+      if (!detail?.path) return;
+      workbenchFocusTokenRef.current += 1;
+      setWorkbenchFocusFile({ path: detail.path, line: detail.line, token: workbenchFocusTokenRef.current });
+      setSection('KOVA Agent');
+      setWorkbenchView('files');
+      setWorkbenchOpen(true);
+    };
+    window.addEventListener('kova:open-source', openSource);
+    return () => window.removeEventListener('kova:open-source', openSource);
+  }, []);
   const [workbenchWidth,setWorkbenchWidth] = useState<WorkbenchWidthMode>('dock');
   const [workbenchPx,setWorkbenchPx] = useState<number>(() => {
     const saved = Number(safeGetItem('kova-workbench-px'));
@@ -310,6 +326,18 @@ function App() {
   useEffect(() => { if (workbenchOpen) setHistoryOpen(false); }, [workbenchOpen]);
   const [activeEngineSessionId,setActiveEngineSessionId] = useState<string | null>(null);
   const [memoryOpen,setMemoryOpen] = useState(false);
+  useEffect(() => {
+    if (!available || !workspaceId) return;
+    let active = true;
+    const release = listen<{workspaceId: string; entries: {title:string;kind:string}[]}>('post-task-distillation', ({payload}) => {
+      if (!active || payload.workspaceId !== workspaceId || !payload.entries?.length) return;
+      const labels = payload.entries.slice(0, 3).map(e => e.kind === 'skill' ? e.title : e.kind === 'user' ? 'USER.md' : 'MEMORY.md');
+      emitToast({category:'research_complete', title:'Post-task learning saved', body:labels.join(' · '),
+        actionLabel:'Review', onAction:()=>setMemoryOpen(true)});
+    }).catch(() => null);
+    return () => { active = false; void release.then(stop => stop?.()); };
+  }, [available, workspaceId]);
+
   const [sessionResetTick,setSessionResetTick] = useState(0);
   const [kits,setKits] = useState<KitItem[]>(() => loadKits('company'));
   const [activeKitId,setActiveKitId] = useState<string | null>(null);
@@ -625,6 +653,10 @@ function App() {
       const current = readBrowserSettings();
       if (!live || current.theme !== initial.theme || current.reducedMotion !== initial.reducedMotion) return;
       const saved = normalizeAppSettings(raw);
+      if (saved.defaultReasoningEffort !== 'auto') {
+        setDefaultEffort(saved.defaultReasoningEffort);
+        setHomeEffort(saved.defaultReasoningEffort);
+      }
       applyTheme(saved.theme);
       applyReducedMotion(saved.reducedMotion);
       persistBrowserPreferences(saved);
@@ -863,6 +895,13 @@ function App() {
     setMenu(current => current === kind ? null : kind);
   }
 
+  const [, refreshBackgroundRuns] = useState(0);
+  useEffect(() => {
+    const refresh = () => refreshBackgroundRuns(n => n + 1);
+    window.addEventListener('kova-background-runs', refresh);
+    return () => window.removeEventListener('kova-background-runs', refresh);
+  }, []);
+
   function renderSessionRow(item: ChatSessionItem) {
     const isPinned = pinnedSet.has(item.id);
     const isEditing = editingSessionId === item.id;
@@ -897,6 +936,7 @@ function App() {
               onClick={() => { closeThreadLibrary(); openChatSession(item); }}
             >
               <span>{item.title}</span>
+              {isBackgroundChatRunning(sessionScope, item.id) && <span className="kova-background-dot" role="status" aria-label="Running in background" />}
             </button>
             <span className="astra-thread-actions">
               <button type="button" className="astra-icon" aria-label={`Rename session ${item.title}`} title="Rename session"
@@ -1080,7 +1120,7 @@ function App() {
         {layout !== 'focus' && (
           <>
             {layout !== 'start' && statusPanel}
-            <BgProcessIndicator variant="sidebar" />
+            <BgProcessIndicator variant="sidebar" key={workspaceId} workspaceId={workspaceId} />
             {inChat && <ActivityCenter onNavigate={navigateSection}
               update={availableUpdate?.version === dismissedVersion ? null : availableUpdate}
               onDismissUpdate={version => {
@@ -1236,6 +1276,7 @@ function App() {
           onFileChangesChange={setFileHistory}
           engineProviderId={homeEngineProviderId}
           engineModel={homeEngineModel}
+          agentPersona={agentPersona}
           engineEffort={homeEffort}
           onEngineModelChange={setHomeEngineModel}
           pendingPrompt={homeRunPrompt}
@@ -1253,19 +1294,27 @@ function App() {
           compactFocus={homeCompactFocus}
           onOpenMemory={() => setMemoryOpen(true)}
           exportSignal={homeExportSignal}
+          rewindSignal={homeRewindSignal}
           undoSignal={homeUndoSignal}
           onKitsExtracted={capabilities.kits ? upsertKits : undefined}
           kitsEnabled={capabilities.kits}
           onOpenKit={handleRunOpenKit}
-          onForkPrompt={prompt => {
-            const added = prependChatSession(chatSessions, prompt);
-            if (added) {
+          onForkPrompt={(prompt, prior, sessionId, atSeq) => {
+            void (async () => {
+              let forkId: string | null = null;
+              if (available && sessionId && atSeq !== null) {
+                const fork = await invoke<{ id: string }>('engine_session_fork', { sessionId, atSeq, title: null });
+                forkId = fork.id;
+              }
+              const added = prependChatSession(chatSessions, prompt);
+              if (!added) return;
+              saveSessionTurns(sessionScope, added.created.id, forkId, prior);
               setChatSessions(added.sessions);
               setActiveSessionId(added.created.id);
               saveChatSessions(sessionScope, added.sessions);
               pruneOrphanedSessionTurns(sessionScope, added.sessions.map(s => s.id));
-            }
-            setHomeDraft(prompt);
+              setHomeDraft(prompt);
+            })().catch(reason => emitToast({ category: 'question_permission', title: 'Could not fork conversation', body: String(reason) }));
           }}
           onRevertPrompt={handleRunRevertPrompt}
         />
@@ -1279,6 +1328,9 @@ function App() {
           setDraft={setHomeDraft}
           onNavigate={navigateSection}
           onHideBot={()=>changeBot(false)}
+          agentPersona={agentPersona}
+          onAgentPersonaChange={setAgentPersona}
+          defaultEffort={defaultEffort}
           onModelChange={setHomeModel}
           onProviderChange={id => {
             setHomeProviderId(id);
@@ -1324,6 +1376,7 @@ function App() {
           onCompactSession={requestCompaction}
           onExportSession={() => setHomeExportSignal(s => s + 1)}
           onPinSession={() => { if (activeSessionId) togglePinSession(activeSessionId); }}
+          onRewindSession={() => setHomeRewindSignal(s => s + 1)}
           onUndoSession={() => setHomeUndoSignal(s => s + 1)}
           onOpenShortcuts={() => setShortcutsOpen(true)}
           onOpenPalette={() => setPaletteOpen(true)}
