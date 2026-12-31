@@ -315,7 +315,7 @@ fn verify_slack_signature(
 
 fn hex_decode(input: &str) -> Option<Vec<u8>> {
     let s = input.trim();
-    if s.len() % 2 != 0 {
+    if !s.len().is_multiple_of(2) {
         return None;
     }
     let bytes = s.as_bytes();
@@ -1242,6 +1242,7 @@ pub struct GatewayHttpReply {
     pub body: String,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn dispatch_gateway_http(
     config: &GatewayConfig,
     adapter: Arc<dyn GatewayAdapter>,
@@ -1453,6 +1454,7 @@ fn set_poll_error(slot: &Arc<Mutex<Option<String>>>, err: Option<String>) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_telegram_poll_loop(
     stop: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
