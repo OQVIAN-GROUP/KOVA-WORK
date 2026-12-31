@@ -131,21 +131,37 @@ impl SubagentLimits {
     }
 }
 
-/// System prompt for the isolated child loop: read-only researcher, optional
-/// custom persona instructions, optional tool allow-list, never interactive.
+/// System prompt for the isolated child loop: either read-only researcher or
+/// git-worktree isolated code writer, optional persona instructions, optional
+/// tool allow-list, never interactive.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn build_child_system_prompt(
     persona_name: Option<&str>,
     persona_prompt: Option<&str>,
     tool_allowlist: Option<&[String]>,
 ) -> String {
-    let mut parts = vec![
+    build_child_system_prompt_for_mode(persona_name, persona_prompt, tool_allowlist, false)
+}
+
+pub(crate) fn build_child_system_prompt_for_mode(
+    persona_name: Option<&str>,
+    persona_prompt: Option<&str>,
+    tool_allowlist: Option<&[String]>,
+    write_isolated: bool,
+) -> String {
+    let base = if write_isolated {
+        "You are KOVA's isolated subagent running inside a dedicated git worktree. \
+         You may read, write, edit files, and run verification commands strictly inside your assigned worktree \
+         without modifying the parent branch. Do not spawn nested subagents or ask the user questions. \
+         Finish with a concise summary listing exact files changed and verification results."
+    } else {
         "You are KOVA's isolated read-only subagent. Complete the assigned task using only read-only tools \
          (reading files, searching, diagnostics, git status/diff, web and MCP reads). \
          You cannot edit files, run shell commands, or ask the user questions; never claim you changed anything. \
          If the task requires code changes, report the exact files, lines and suggested edits instead. \
          Finish with a concise, self-contained summary of your findings for the parent agent."
-            .to_string(),
-    ];
+    };
+    let mut parts = vec![base.to_string()];
     if let Some(name) = persona_name.map(str::trim).filter(|s| !s.is_empty()) {
         parts.push(format!("# Subagent persona: {name}"));
     }
@@ -162,6 +178,39 @@ pub(crate) fn build_child_system_prompt(
     parts.join("\n\n")
 }
 
+/// Collects a compact summary of changes made inside an isolated git worktree.
+pub(crate) fn collect_worktree_change_summary(worktree_path: &Path) -> Value {
+    let status_out = crate::util::no_window(std::process::Command::new("git"))
+        .args(["status", "--porcelain"])
+        .current_dir(worktree_path)
+        .output();
+    let changed_files: Vec<String> = status_out
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(ToString::to_string)
+                .take(100)
+                .collect()
+        })
+        .unwrap_or_default();
+    let diff_stat = crate::util::no_window(std::process::Command::new("git"))
+        .args(["diff", "--stat"])
+        .current_dir(worktree_path)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+    json!({
+        "changedFiles": changed_files,
+        "diffStat": diff_stat,
+    })
+}
+
 /// Runs the bounded child loop and returns its final snapshot.
 ///
 /// `call_model(system_prompt, messages, child_cancel)` performs one model turn;
@@ -170,6 +219,7 @@ pub(crate) fn build_child_system_prompt(
 /// `Err("Subagent cancelled ...")` when the parent run was cancelled, and
 /// propagates model/provider errors otherwise.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn run_subagent_child_loop<F>(
     protocol: ApiProtocol,
     repo_root: &Path,
@@ -181,6 +231,40 @@ pub(crate) fn run_subagent_child_loop<F>(
     parent_cancelled: &AtomicBool,
     ctx: Option<&SubagentExecCtx>,
     tool_allowlist: Option<&[String]>,
+    call_model: F,
+) -> Result<EngineRunSnapshot, String>
+where
+    F: FnMut(&str, &[Value], &AtomicBool) -> Result<TurnResponse, String>,
+{
+    run_subagent_child_loop_with_mode(
+        protocol,
+        repo_root,
+        workspace_id,
+        session_id,
+        task,
+        system_prompt,
+        limits,
+        parent_cancelled,
+        ctx,
+        tool_allowlist,
+        PermissionMode::Plan,
+        call_model,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_subagent_child_loop_with_mode<F>(
+    protocol: ApiProtocol,
+    repo_root: &Path,
+    workspace_id: &str,
+    session_id: &str,
+    task: &str,
+    system_prompt: &str,
+    limits: SubagentLimits,
+    parent_cancelled: &AtomicBool,
+    ctx: Option<&SubagentExecCtx>,
+    tool_allowlist: Option<&[String]>,
+    permission_mode: PermissionMode,
     mut call_model: F,
 ) -> Result<EngineRunSnapshot, String>
 where
@@ -222,6 +306,11 @@ where
         });
 
         let child_active_child = Arc::new(Mutex::new(None));
+        let disallowed_for_write: Vec<String> = if permission_mode == PermissionMode::Bypass {
+            vec!["spawn_subagent".to_string(), "ask_user".to_string()]
+        } else {
+            Vec::new()
+        };
         let opts = LoopOptions {
             active_child: &child_active_child,
             max_total_tokens: MAX_RUN_TOTAL_TOKENS,
@@ -240,7 +329,8 @@ where
             subagent_exec: ctx,
             tool_allowlist,
             allowed_tools: &[],
-            disallowed_tools: &[],
+            disallowed_tools: &disallowed_for_write,
+            semantic_compactor: None,
         };
 
         let cancel_for_model = Arc::clone(&child_cancel);
@@ -266,9 +356,15 @@ where
                 limits.max_turns,
                 child_cancel.as_ref(),
                 false,
-                PermissionMode::Plan,
+                permission_mode,
                 opts,
-                |_, _| ApprovalDecision::Deny,
+                |_, _| {
+                    if permission_mode == PermissionMode::Bypass {
+                        ApprovalDecision::Approve
+                    } else {
+                        ApprovalDecision::Deny
+                    }
+                },
                 &mut wrapped,
                 |_, _, _, _, _| {},
             )
@@ -330,10 +426,20 @@ fn summary_text(text: &str) -> String {
 
 /// Builds the execution result fields merged into the `spawn_subagent` packet:
 /// final summary, stop status, turns, elapsed time, tool metrics and usage.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn execution_result_fields(
     snapshot: &EngineRunSnapshot,
     limits: SubagentLimits,
     elapsed: Duration,
+) -> Value {
+    execution_result_fields_for_mode(snapshot, limits, elapsed, true)
+}
+
+pub(crate) fn execution_result_fields_for_mode(
+    snapshot: &EngineRunSnapshot,
+    limits: SubagentLimits,
+    elapsed: Duration,
+    read_only: bool,
 ) -> Value {
     let mut by_tool: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
     let mut ok_count = 0u64;
@@ -359,7 +465,7 @@ pub(crate) fn execution_result_fields(
         .collect();
     json!({
         "executed": true,
-        "readOnly": true,
+        "readOnly": read_only,
         "status": status_name(&snapshot.status),
         "summary": summary_text(&snapshot.text),
         "turnLimitReached": snapshot.status == EngineRunStatus::Limited,
@@ -849,5 +955,75 @@ mod tests {
         .expect_err("model errors must surface");
         assert!(err.contains("provider exploded"), "got: {err}");
         let _ = fs::remove_dir_all(&repo);
+    }
+
+    #[test]
+    fn worktree_isolated_subagent_writes_inside_worktree_without_touching_parent() {
+        let base = temp_repo("wt_iso");
+        let wt_dir = base.join("_wt");
+        let git_ok = |cwd: &Path, args: &[&str]| {
+            let status = crate::util::no_window(std::process::Command::new("git"))
+                .args(args)
+                .current_dir(cwd)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git_ok(&base, &["init", "-q"]);
+        fs::write(base.join("README.md"), "hello\n").unwrap();
+        git_ok(&base, &["add", "README.md"]);
+        git_ok(
+            &base,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        );
+        git_ok(&base, &["worktree", "add", "--detach", wt_dir.to_str().unwrap()]);
+
+        let parent_cancelled = AtomicBool::new(false);
+        let step = AtomicUsize::new(0);
+        let snap = run_subagent_child_loop_with_mode(
+            ApiProtocol::OpenAiCompat,
+            &wt_dir,
+            "default",
+            "s-sub-wt",
+            "create helper.txt",
+            &build_child_system_prompt_for_mode(None, None, None, true),
+            SubagentLimits::default(),
+            &parent_cancelled,
+            None,
+            None,
+            PermissionMode::Bypass,
+            |_sys, _messages, _cancel| {
+                let n = step.fetch_add(1, Ordering::Relaxed);
+                if n == 0 {
+                    Ok(turn(
+                        "",
+                        vec![call(
+                            "c1",
+                            "write_file",
+                            json!({ "path": "helper.txt", "content": "isolated\n" }),
+                        )],
+                    ))
+                } else {
+                    Ok(turn("Created helper.txt in worktree", vec![]))
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(snap.status, EngineRunStatus::Completed);
+        assert!(wt_dir.join("helper.txt").is_file());
+        assert!(!base.join("helper.txt").exists());
+        let changes = collect_worktree_change_summary(&wt_dir);
+        let changed = changes["changedFiles"].as_array().unwrap();
+        assert!(changed.iter().any(|v| v.as_str().unwrap_or("").contains("helper.txt")));
+        let _ = fs::remove_dir_all(&base);
     }
 }

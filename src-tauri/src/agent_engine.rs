@@ -549,6 +549,8 @@ pub struct TurnProviderState {
     pub anthropic_thinking_blocks: Vec<Value>,
     /// Gemini 2.5/3 `thoughtSignature` keyed by `ToolCall.id`, echoed on `functionCall` parts in multi-turn tool loops.
     pub gemini_thought_signatures: HashMap<String, String>,
+    /// OpenAI Responses API reasoning items (`type: "reasoning"` with `encrypted_content`) echoed verbatim on subsequent turns.
+    pub openai_reasoning_items: Vec<Value>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
@@ -1072,11 +1074,12 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "spawn_subagent",
-            "description": "Build a scoped subagent packet (optional isolated git worktree). With execute: true, runs a bounded isolated read-only child agent loop (own clean history, max 8 turns, timeout, cancellation propagation) and returns its final summary + tool metrics.",
+            "description": "Build a scoped subagent packet (optional isolated git worktree). With execute: true, runs a bounded isolated child agent loop (read-only by default, or full write/edit/test access inside an isolated git worktree when worktree: true or isolation: 'worktree') and returns its final summary, tool metrics, and worktreeChanges.",
             "parameters": { "type": "object", "required": ["task"], "properties": {
                 "task": { "type": "string", "description": "Focused subtask description" },
                 "taskId": { "type": "string", "description": "Optional short identifier for the worktree branch" },
                 "worktree": { "type": "boolean", "description": "Create an isolated git worktree for this subtask" },
+                "isolation": { "type": "string", "enum": ["read_only", "worktree"], "description": "Use 'worktree' with execute: true to let the subagent edit files inside an isolated git worktree" },
                 "execute": { "type": "boolean", "description": "Execute a child agent loop on this subtask and return its result" },
                 "agent": { "type": "string", "description": "Optional custom subagent persona name from .kova/agents, .claude/agents, or global agent folders" },
                 "files": { "type": "array", "items": { "type": "string" }, "description": "Optional repo paths to outline into the packet (up to 6)" }
@@ -2809,6 +2812,9 @@ pub(crate) fn prune_stale_tool_outputs(
                         if obj.remove("reasoning_content").is_some() {
                             pruned += 1;
                         }
+                        if obj.remove("_responses_reasoning").is_some() {
+                            pruned += 1;
+                        }
                     }
                     continue;
                 }
@@ -2836,6 +2842,149 @@ pub(crate) fn prune_stale_tool_outputs(
         }
     }
     pruned
+}
+
+pub(crate) fn build_semantic_compaction_transcript(
+    protocol: ApiProtocol,
+    older_messages: &[Value],
+    max_chars: usize,
+) -> String {
+    let mut lines: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for msg in older_messages {
+        if used >= max_chars {
+            break;
+        }
+        let line = match protocol {
+            ApiProtocol::Gemini => {
+                let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+                let mut parts_txt = Vec::new();
+                if let Some(parts) = msg.get("parts").and_then(Value::as_array) {
+                    for p in parts {
+                        if let Some(t) = p.get("text").and_then(Value::as_str) {
+                            parts_txt.push(cap_utf8(t.trim(), 500));
+                        } else if let Some(fc) = p.get("functionCall") {
+                            let name = fc.get("name").and_then(Value::as_str).unwrap_or("tool");
+                            parts_txt.push(format!("[call {name}]"));
+                        } else if let Some(fr) = p.get("functionResponse") {
+                            let name = fr.get("name").and_then(Value::as_str).unwrap_or("tool");
+                            let out = fr
+                                .get("response")
+                                .and_then(|r| r.get("output"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("");
+                            parts_txt.push(format!("[result {name}: {}]", cap_utf8(out, 240)));
+                        }
+                    }
+                }
+                format!("{role}: {}", parts_txt.join(" "))
+            }
+            ApiProtocol::Anthropic => {
+                let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+                let mut parts_txt = Vec::new();
+                match msg.get("content") {
+                    Some(Value::String(s)) => parts_txt.push(cap_utf8(s.trim(), 500)),
+                    Some(Value::Array(arr)) => {
+                        for b in arr {
+                            match b.get("type").and_then(Value::as_str) {
+                                Some("text") => {
+                                    if let Some(t) = b.get("text").and_then(Value::as_str) {
+                                        parts_txt.push(cap_utf8(t.trim(), 500));
+                                    }
+                                }
+                                Some("tool_use") => {
+                                    let name = b.get("name").and_then(Value::as_str).unwrap_or("tool");
+                                    parts_txt.push(format!("[call {name}]"));
+                                }
+                                Some("tool_result") => {
+                                    let out = b.get("content").and_then(Value::as_str).unwrap_or("");
+                                    parts_txt.push(format!("[result: {}]", cap_utf8(out, 240)));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                format!("{role}: {}", parts_txt.join(" "))
+            }
+            ApiProtocol::OpenAiCompat => {
+                let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+                if role == "tool" {
+                    let out = msg.get("content").and_then(Value::as_str).unwrap_or("");
+                    format!("tool: [result: {}]", cap_utf8(out, 240))
+                } else {
+                    let mut parts_txt = Vec::new();
+                    if let Some(s) = msg.get("content").and_then(Value::as_str) {
+                        if !s.trim().is_empty() {
+                            parts_txt.push(cap_utf8(s.trim(), 500));
+                        }
+                    }
+                    if let Some(tcs) = msg.get("tool_calls").and_then(Value::as_array) {
+                        for tc in tcs {
+                            let name = tc
+                                .get("function")
+                                .and_then(|f| f.get("name"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("tool");
+                            parts_txt.push(format!("[call {name}]"));
+                        }
+                    }
+                    format!("{role}: {}", parts_txt.join(" "))
+                }
+            }
+        };
+        let cleaned = line.trim().to_string();
+        if cleaned.is_empty() {
+            continue;
+        }
+        used = used.saturating_add(cleaned.len() + 1);
+        lines.push(cleaned);
+    }
+    cap_utf8(&lines.join("\n"), max_chars)
+}
+
+pub(crate) fn apply_semantic_compaction_summary(
+    protocol: ApiProtocol,
+    messages: &mut Vec<Value>,
+    summary: &str,
+    keep_tail: usize,
+) -> bool {
+    let trimmed = summary.trim();
+    if trimmed.is_empty() || messages.len() <= keep_tail.max(1) + 1 {
+        return false;
+    }
+    let mut split = messages.len().saturating_sub(keep_tail.max(1));
+    let is_tool_result_msg = |m: &Value| match protocol {
+        ApiProtocol::OpenAiCompat => m.get("role").and_then(Value::as_str) == Some("tool"),
+        ApiProtocol::Gemini => m
+            .get("parts")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(|p| p.get("functionResponse").is_some())),
+        ApiProtocol::Anthropic => m
+            .get("content")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| {
+                arr.iter()
+                    .any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+            }),
+    };
+    while split > 0 && is_tool_result_msg(&messages[split]) {
+        split -= 1;
+    }
+    if split < 2 {
+        return false;
+    }
+    let text = format!(
+        "[Compacted conversation summary — preserve all facts, file paths, and decisions below]:\n\n{}",
+        cap_utf8(trimmed, 16_000)
+    );
+    let summary_msg = match protocol {
+        ApiProtocol::Gemini => json!({ "role": "user", "parts": [{ "text": text }] }),
+        _ => json!({ "role": "user", "content": text }),
+    };
+    messages.splice(0..split, std::iter::once(summary_msg));
+    true
 }
 
 fn compact_messages_to_budget(protocol: ApiProtocol, messages: &mut [Value], max_bytes: usize) {
@@ -2910,6 +3059,9 @@ fn compact_messages_to_budget(protocol: ApiProtocol, messages: &mut [Value], max
                 if msg.get("role").and_then(Value::as_str) == Some("assistant") {
                     if let Some(obj) = msg.as_object_mut() {
                         if obj.remove("reasoning_content").is_some() {
+                            changed = true;
+                        }
+                        if obj.remove("_responses_reasoning").is_some() {
                             changed = true;
                         }
                     }
@@ -7511,7 +7663,12 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 .args
                 .get("worktree")
                 .and_then(Value::as_bool)
-                .unwrap_or(false);
+                .unwrap_or(false)
+                || call
+                    .args
+                    .get("isolation")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("worktree"));
             let requested_agent = call
                 .args
                 .get("agent")
@@ -7625,10 +7782,12 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                     .as_ref()
                     .map(|p| p.tools.clone())
                     .filter(|tools| !tools.is_empty());
-                let child_system_prompt = crate::subagent_exec::build_child_system_prompt(
+                let write_isolated = want_worktree && packet["worktreePath"].as_str().is_some();
+                let child_system_prompt = crate::subagent_exec::build_child_system_prompt_for_mode(
                     selected_persona.as_ref().map(|p| p.name.as_str()),
                     selected_persona.as_ref().map(|p| p.prompt.as_str()),
                     allowlist.as_deref(),
+                    write_isolated,
                 );
                 let child_repo = packet["worktreePath"]
                     .as_str()
@@ -7652,8 +7811,23 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 let key_label = exec_ctx.key_label.clone();
                 let provider_label = exec_ctx.provider_label.clone();
                 let effort = exec_ctx.effort.clone();
+                let child_tier = if write_isolated {
+                    ToolTier::Full
+                } else {
+                    ToolTier::ReadOnly
+                };
+                let child_disallowed: Vec<String> = if write_isolated {
+                    vec!["spawn_subagent".to_string(), "ask_user".to_string()]
+                } else {
+                    Vec::new()
+                };
+                let child_perm = if write_isolated {
+                    PermissionMode::Bypass
+                } else {
+                    PermissionMode::Plan
+                };
                 let child_started = Instant::now();
-                let child_result = crate::subagent_exec::run_subagent_child_loop(
+                let child_result = crate::subagent_exec::run_subagent_child_loop_with_mode(
                     protocol,
                     &child_repo,
                     workspace_id,
@@ -7664,6 +7838,7 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                     cancelled,
                     Some(&child_ctx),
                     allowlist.as_deref(),
+                    child_perm,
                     |sys, msgs, cancel| {
                         dispatch_turn_http_with_reasoning(
                             protocol,
@@ -7672,9 +7847,9 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                             sys,
                             msgs,
                             &[],
-                            ToolTier::ReadOnly,
+                            child_tier,
                             allowlist.as_deref().unwrap_or(&[]),
-                            &[],
+                            &child_disallowed,
                             secret.as_deref(),
                             &key_label,
                             &provider_label,
@@ -7690,10 +7865,11 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 );
                 match child_result {
                     Ok(snapshot) => {
-                        let fields = crate::subagent_exec::execution_result_fields(
+                        let fields = crate::subagent_exec::execution_result_fields_for_mode(
                             &snapshot,
                             limits,
                             child_started.elapsed(),
+                            !write_isolated,
                         );
                         if let (Some(dst), Some(src)) =
                             (packet.as_object_mut(), fields.as_object())
@@ -7701,6 +7877,10 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                             for (k, v) in src {
                                 dst.insert(k.clone(), v.clone());
                             }
+                        }
+                        if write_isolated {
+                            packet["worktreeChanges"] =
+                                crate::subagent_exec::collect_worktree_change_summary(&child_repo);
                         }
                     }
                     Err(err) => {
@@ -8953,6 +9133,276 @@ struct PendingToolDelta {
     args_buf: String,
 }
 
+pub(crate) fn should_use_openai_responses_api(
+    base_url: &str,
+    _provider_label: &str,
+    model: &str,
+) -> bool {
+    let is_openai_host = tauri::Url::parse(base_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .as_deref()
+        == Some("api.openai.com");
+    if !is_openai_host {
+        return false;
+    }
+    let lower = model.trim().to_ascii_lowercase();
+    lower.starts_with("gpt-5")
+        || lower.starts_with("o3")
+        || lower.starts_with("o4")
+        || lower.contains("codex")
+}
+
+pub(crate) fn build_openai_responses_payload(
+    model: &str,
+    system_prompt: &str,
+    messages: &[Value],
+    tools: Option<Value>,
+    effort: Option<&str>,
+    session_id: &str,
+) -> Value {
+    let mut input: Vec<Value> = Vec::new();
+    for msg in messages {
+        let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+        match role {
+            "user" => {
+                let content = match msg.get("content") {
+                    Some(Value::Array(arr)) => {
+                        let converted: Vec<Value> = arr
+                            .iter()
+                            .filter_map(|b| match b.get("type").and_then(Value::as_str) {
+                                Some("text") => b
+                                    .get("text")
+                                    .and_then(Value::as_str)
+                                    .map(|t| json!({ "type": "input_text", "text": t })),
+                                Some("image_url") => b
+                                    .get("image_url")
+                                    .and_then(|u| u.get("url").or(Some(u)))
+                                    .and_then(Value::as_str)
+                                    .map(|u| json!({ "type": "input_image", "image_url": u })),
+                                _ => None,
+                            })
+                            .collect();
+                        Value::Array(converted)
+                    }
+                    Some(Value::String(s)) => Value::String(s.clone()),
+                    _ => Value::String(String::new()),
+                };
+                input.push(json!({ "type": "message", "role": "user", "content": content }));
+            }
+            "assistant" => {
+                if let Some(items) = msg.get("_responses_reasoning").and_then(Value::as_array) {
+                    for item in items {
+                        input.push(item.clone());
+                    }
+                }
+                if let Some(s) = msg
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                {
+                    input.push(json!({
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{ "type": "output_text", "text": s }]
+                    }));
+                }
+                if let Some(tcs) = msg.get("tool_calls").and_then(Value::as_array) {
+                    for tc in tcs {
+                        let call_id = tc
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("call_1");
+                        let func = tc.get("function");
+                        let name = func
+                            .and_then(|f| f.get("name"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let arguments = match func.and_then(|f| f.get("arguments")) {
+                            Some(Value::String(s)) => s.clone(),
+                            Some(other) => other.to_string(),
+                            None => "{}".to_string(),
+                        };
+                        if !name.is_empty() {
+                            input.push(json!({
+                                "type": "function_call",
+                                "call_id": call_id,
+                                "name": name,
+                                "arguments": arguments
+                            }));
+                        }
+                    }
+                }
+            }
+            "tool" => {
+                let call_id = msg
+                    .get("tool_call_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("call_1");
+                let output = match msg.get("content") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(other) => other.to_string(),
+                    None => String::new(),
+                };
+                input.push(json!({
+                    "type": "function_call_output",
+                    "call_id": call_id,
+                    "output": output
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    let mut payload = json!({
+        "model": model,
+        "instructions": system_prompt,
+        "input": input,
+        "stream": true,
+        "store": false,
+        "include": ["reasoning.encrypted_content"]
+    });
+    if let Some(mapped) = match effort.map(|e| e.trim().to_ascii_lowercase()).as_deref() {
+        Some("minimal") => Some("minimal"),
+        Some("low") => Some("low"),
+        Some("medium") => Some("medium"),
+        Some("high" | "max") => Some("high"),
+        _ => None,
+    } {
+        payload["reasoning"] = json!({ "effort": mapped, "summary": "auto" });
+    }
+    if !session_id.trim().is_empty() {
+        payload["prompt_cache_key"] = json!(format!("kova-{}", session_id.trim()));
+        payload["prompt_cache_retention"] = json!("24h");
+    }
+    if let Some(Value::Array(arr)) = tools {
+        let flat_tools: Vec<Value> = arr
+            .into_iter()
+            .filter_map(|item| {
+                let f = item.get("function")?;
+                Some(json!({
+                    "type": "function",
+                    "name": f.get("name")?.clone(),
+                    "description": f.get("description").cloned().unwrap_or_else(|| json!("")),
+                    "parameters": f.get("parameters").cloned().unwrap_or_else(|| json!({ "type": "object", "properties": {} })),
+                }))
+            })
+            .collect();
+        if !flat_tools.is_empty() {
+            payload["tools"] = Value::Array(flat_tools);
+        }
+    }
+    payload
+}
+
+pub(crate) fn parse_openai_responses_json(raw_json: &str) -> Result<TurnResponse, String> {
+    let val: Value = serde_json::from_str(raw_json)
+        .map_err(|e| format!("Invalid OpenAI Responses JSON: {e}"))?;
+    if let Some(err_msg) = val
+        .get("error")
+        .and_then(|e| e.get("message").or(Some(e)))
+        .and_then(Value::as_str)
+    {
+        return Err(err_msg.to_string());
+    }
+    let status = val.get("status").and_then(Value::as_str).unwrap_or("");
+    if status == "failed" {
+        return Err("OpenAI Responses request failed".into());
+    }
+    let mut text = String::new();
+    let mut tool_calls = Vec::new();
+    let mut tool_args_errors = Vec::new();
+    let mut openai_reasoning_items = Vec::new();
+    if let Some(output) = val.get("output").and_then(Value::as_array) {
+        for item in output {
+            match item.get("type").and_then(Value::as_str) {
+                Some("reasoning") => {
+                    openai_reasoning_items.push(item.clone());
+                }
+                Some("message") => {
+                    if let Some(content) = item.get("content").and_then(Value::as_array) {
+                        for c in content {
+                            if c.get("type").and_then(Value::as_str) == Some("output_text") {
+                                if let Some(t) = c.get("text").and_then(Value::as_str) {
+                                    if !text.is_empty() {
+                                        text.push('\n');
+                                    }
+                                    text.push_str(t);
+                                }
+                            }
+                        }
+                    }
+                }
+                Some("function_call") => {
+                    let call_id = item
+                        .get("call_id")
+                        .or_else(|| item.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("call_1")
+                        .to_string();
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    if !name.is_empty() {
+                        let args = match item.get("arguments") {
+                            Some(Value::String(s)) if s.trim().is_empty() => json!({}),
+                            Some(Value::String(s)) => match parse_tool_args_json(s) {
+                                Ok(v) => v,
+                                Err(e) => {
+                                    tool_args_errors.push((call_id.clone(), name.clone(), e));
+                                    json!({})
+                                }
+                            },
+                            Some(other) => other.clone(),
+                            None => json!({}),
+                        };
+                        tool_calls.push(ToolCall {
+                            id: call_id,
+                            name,
+                            args,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let u = val.get("usage");
+    let truncated = status == "incomplete"
+        && val
+            .get("incomplete_details")
+            .and_then(|d| d.get("reason"))
+            .and_then(Value::as_str)
+            == Some("max_output_tokens");
+    Ok(TurnResponse {
+        text,
+        tool_calls,
+        input_tokens: u
+            .and_then(|x| x.get("input_tokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        output_tokens: u
+            .and_then(|x| x.get("output_tokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        cache_read_tokens: u
+            .and_then(|x| x.get("input_tokens_details"))
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        cache_creation_tokens: 0,
+        tool_args_errors,
+        incomplete: None,
+        truncated,
+        provider_state: TurnProviderState {
+            openai_reasoning_items,
+            ..Default::default()
+        },
+    })
+}
+
 #[derive(Default)]
 struct SseTurnAccumulator {
     text: String,
@@ -8973,6 +9423,10 @@ struct SseTurnAccumulator {
     raw_reasoning: String,
     gemini_thought_signatures: HashMap<String, String>,
     anth_thinking: BTreeMap<usize, Value>,
+    responses_calls: BTreeMap<String, PendingToolDelta>,
+    responses_call_order: Vec<String>,
+    responses_reasoning_items: Vec<Value>,
+    responses_truncated: bool,
 }
 
 const MAX_REASONING_BYTES: usize = 256 * 1024;
@@ -9393,6 +9847,7 @@ impl SseTurnAccumulator {
             reasoning_content: (!self.raw_reasoning.is_empty()).then_some(self.raw_reasoning),
             anthropic_thinking_blocks: anth_thinking_blocks,
             gemini_thought_signatures: self.gemini_thought_signatures,
+            openai_reasoning_items: self.responses_reasoning_items,
         };
         Ok(TurnResponse {
             text: self.text,
@@ -9405,6 +9860,246 @@ impl SseTurnAccumulator {
             incomplete: None,
             truncated: is_truncation_finish_reason(protocol, self.finish_reason.as_deref()),
             provider_state,
+        })
+    }
+
+    fn feed_openai_responses_line(&mut self, line: &str) -> bool {
+        let trimmed = line.trim();
+        let Some(data) = trimmed.strip_prefix("data:") else {
+            return false;
+        };
+        let payload = data.trim();
+        if payload.is_empty() {
+            return true;
+        }
+        if payload == "[DONE]" {
+            self.saw_terminal = true;
+            return true;
+        }
+        let val = match serde_json::from_str::<Value>(payload) {
+            Ok(v) => v,
+            Err(e) => {
+                if self.parse_error.is_none() {
+                    self.parse_error = Some(format!("Malformed Responses SSE JSON payload: {e}"));
+                }
+                return true;
+            }
+        };
+        let kind = val.get("type").and_then(Value::as_str).unwrap_or("");
+        match kind {
+            "response.output_text.delta" => {
+                if let Some(d) = val.get("delta").and_then(Value::as_str) {
+                    self.push_text_capped(d);
+                }
+            }
+            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+                if let Some(d) = val.get("delta").and_then(Value::as_str) {
+                    self.push_reasoning_capped(d);
+                }
+            }
+            "response.output_item.added" => {
+                if let Some(item) = val.get("item") {
+                    if item.get("type").and_then(Value::as_str) == Some("function_call") {
+                        let key = item
+                            .get("id")
+                            .or_else(|| item.get("call_id"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("call_1")
+                            .to_string();
+                        if !self.responses_call_order.iter().any(|k| k == &key) {
+                            self.responses_call_order.push(key.clone());
+                        }
+                        let mut announce_name: Option<String> = None;
+                        let entry = self.responses_calls.entry(key).or_default();
+                        if let Some(cid) = item.get("call_id").and_then(Value::as_str) {
+                            entry.id = cid.to_string();
+                        }
+                        if let Some(name) = item.get("name").and_then(Value::as_str) {
+                            if entry.name.is_empty() && !name.is_empty() {
+                                announce_name = Some(name.to_string());
+                            }
+                            entry.name = name.to_string();
+                        }
+                        if let Some(name) = announce_name {
+                            self.push_reasoning_capped(&format!("\nPreparing {name}…\n"));
+                        }
+                    }
+                }
+            }
+            "response.function_call_arguments.delta" => {
+                let key = val
+                    .get("item_id")
+                    .or_else(|| val.get("call_id"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("call_1")
+                    .to_string();
+                if let Some(frag) = val.get("delta").and_then(Value::as_str) {
+                    if !self.responses_call_order.iter().any(|k| k == &key) {
+                        self.responses_call_order.push(key.clone());
+                    }
+                    let buf = &mut self.responses_calls.entry(key).or_default().args_buf;
+                    if buf.len().saturating_add(frag.len()) <= MAX_STREAM_TEXT_BYTES {
+                        buf.push_str(frag);
+                    } else if self.parse_error.is_none() {
+                        self.parse_error = Some(
+                            "Tool call argument stream exceeded 512 KB cap".into(),
+                        );
+                    }
+                }
+            }
+            "response.output_item.done" => {
+                if let Some(item) = val.get("item") {
+                    match item.get("type").and_then(Value::as_str) {
+                        Some("reasoning") => {
+                            self.responses_reasoning_items.push(item.clone());
+                        }
+                        Some("function_call") => {
+                            let key = item
+                                .get("id")
+                                .or_else(|| item.get("call_id"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("call_1")
+                                .to_string();
+                            if !self.responses_call_order.iter().any(|k| k == &key) {
+                                self.responses_call_order.push(key.clone());
+                            }
+                            let entry = self.responses_calls.entry(key).or_default();
+                            if let Some(cid) = item.get("call_id").and_then(Value::as_str) {
+                                if !cid.is_empty() {
+                                    entry.id = cid.to_string();
+                                }
+                            }
+                            if let Some(name) = item.get("name").and_then(Value::as_str) {
+                                if entry.name.is_empty() {
+                                    entry.name = name.to_string();
+                                }
+                            }
+                            if entry.args_buf.is_empty() {
+                                if let Some(args) = item.get("arguments").and_then(Value::as_str) {
+                                    entry.args_buf = args.to_string();
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "response.completed" | "response.incomplete" => {
+                if let Some(resp) = val.get("response") {
+                    if let Some(u) = resp.get("usage") {
+                        if let Some(i) = u.get("input_tokens").and_then(Value::as_u64) {
+                            self.input_tokens = i;
+                        }
+                        if let Some(o) = u.get("output_tokens").and_then(Value::as_u64) {
+                            self.output_tokens = o;
+                        }
+                        if let Some(cr) = u
+                            .get("input_tokens_details")
+                            .and_then(|d| d.get("cached_tokens"))
+                            .and_then(Value::as_u64)
+                        {
+                            self.cache_read_tokens = cr;
+                        }
+                    }
+                    if kind == "response.incomplete"
+                        && resp
+                            .get("incomplete_details")
+                            .and_then(|d| d.get("reason"))
+                            .and_then(Value::as_str)
+                            == Some("max_output_tokens")
+                    {
+                        self.responses_truncated = true;
+                    }
+                }
+                self.saw_terminal = true;
+            }
+            "response.failed" | "error" => {
+                let msg = val
+                    .get("response")
+                    .and_then(|r| r.get("error"))
+                    .or_else(|| val.get("error"))
+                    .and_then(|e| e.get("message").or(Some(e)))
+                    .and_then(Value::as_str)
+                    .unwrap_or("OpenAI Responses stream failed");
+                self.error = Some(msg.to_string());
+                self.saw_terminal = true;
+            }
+            _ => {}
+        }
+        true
+    }
+
+    fn finish_openai_responses(mut self) -> Result<TurnResponse, String> {
+        if let Some(err) = self.error {
+            return Err(err);
+        }
+        if let Some(perr) = self.parse_error {
+            return Err(perr);
+        }
+        if !self.saw_terminal {
+            return Ok(TurnResponse {
+                text: self.text,
+                tool_calls: Vec::new(),
+                input_tokens: self.input_tokens,
+                output_tokens: self.output_tokens,
+                cache_read_tokens: self.cache_read_tokens,
+                cache_creation_tokens: 0,
+                tool_args_errors: Vec::new(),
+                incomplete: Some(
+                    "Model stream ended before a terminal event; response marked incomplete."
+                        .into(),
+                ),
+                truncated: false,
+                provider_state: TurnProviderState {
+                    openai_reasoning_items: self.responses_reasoning_items,
+                    ..Default::default()
+                },
+            });
+        }
+        let mut tool_args_errors = Vec::new();
+        let mut tool_calls = Vec::new();
+        for (idx, key) in self.responses_call_order.into_iter().enumerate() {
+            if let Some(c) = self.responses_calls.remove(&key) {
+                if c.name.is_empty() {
+                    continue;
+                }
+                let id = if c.id.is_empty() {
+                    format!("resp_{}", idx + 1)
+                } else {
+                    c.id
+                };
+                let args = if c.args_buf.trim().is_empty() {
+                    json!({})
+                } else {
+                    match parse_tool_args_json(&c.args_buf) {
+                        Ok(v) => v,
+                        Err(e) => {
+                            tool_args_errors.push((id.clone(), c.name.clone(), e));
+                            json!({})
+                        }
+                    }
+                };
+                tool_calls.push(ToolCall {
+                    id,
+                    name: c.name,
+                    args,
+                });
+            }
+        }
+        Ok(TurnResponse {
+            text: self.text,
+            tool_calls,
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cache_read_tokens: self.cache_read_tokens,
+            cache_creation_tokens: 0,
+            tool_args_errors,
+            incomplete: None,
+            truncated: self.responses_truncated,
+            provider_state: TurnProviderState {
+                openai_reasoning_items: self.responses_reasoning_items,
+                ..Default::default()
+            },
         })
     }
 }
@@ -9657,7 +10352,7 @@ fn dispatch_turn_http_with_reasoning(
     if let Some(header) = opencode_session_header(&base, session_id) {
         headers.push(header);
     }
-    let (url, body) = match protocol {
+    let (use_openai_responses, url, body) = match protocol {
         ApiProtocol::Gemini => {
             let key = secret.filter(|s| !s.is_empty()).ok_or_else(|| {
                 format!("Missing Vault API key '{expected_key_label}' for '{provider_label}'. Save it in Settings → Providers or Vault.")
@@ -9716,6 +10411,7 @@ fn dispatch_turn_http_with_reasoning(
                 );
             }
             (
+                false,
                 format!("{base}/models/{model}:streamGenerateContent?alt=sse"),
                 payload.to_string(),
             )
@@ -9778,7 +10474,7 @@ fn dispatch_turn_http_with_reasoning(
                     ));
                 }
             }
-            (format!("{base}/messages"), payload.to_string())
+            (false, format!("{base}/messages"), payload.to_string())
         }
         _ => {
             if let Some(key) = secret.filter(|s| !s.is_empty()) {
@@ -9788,6 +10484,25 @@ fn dispatch_turn_http_with_reasoning(
                     "Missing Vault API key '{expected_key_label}' for '{provider_label}'. Save it in Settings → Providers or Vault."
                 ));
             }
+            if should_use_openai_responses_api(&base, provider_label, model) {
+                let tools_opt = (tool_tier != ToolTier::None).then(|| {
+                    filter_tools_for_tier_and_persona(
+                        tool_definitions_openai_with_mcp(dynamic_mcp),
+                        tool_tier,
+                        allowed_tools,
+                        disallowed_tools,
+                    )
+                });
+                let payload = build_openai_responses_payload(
+                    model,
+                    system_prompt,
+                    messages,
+                    tools_opt,
+                    effort,
+                    session_id,
+                );
+                (true, format!("{base}/responses"), payload.to_string())
+            } else {
             let is_openrouter_host = tauri::Url::parse(&base)
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned))
@@ -9877,7 +10592,19 @@ fn dispatch_turn_http_with_reasoning(
             if !is_loopback_http && !is_router {
                 payload["stream_options"] = json!({ "include_usage": true });
             }
-            (format!("{base}/chat/completions"), payload.to_string())
+            if let Some(arr) = payload.get_mut("messages").and_then(Value::as_array_mut) {
+                for m in arr.iter_mut() {
+                    if let Some(obj) = m.as_object_mut() {
+                        obj.remove("_responses_reasoning");
+                    }
+                }
+            }
+            (
+                false,
+                format!("{base}/chat/completions"),
+                payload.to_string(),
+            )
+            }
         }
     };
 
@@ -9944,7 +10671,12 @@ fn dispatch_turn_http_with_reasoning(
         match reader.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) => {
-                if acc.feed_line(protocol, &line) {
+                let fed = if use_openai_responses {
+                    acc.feed_openai_responses_line(&line)
+                } else {
+                    acc.feed_line(protocol, &line)
+                };
+                if fed {
                     saw_sse = true;
                     let grown = acc.text.len().saturating_sub(last_emitted_len);
                     if grown > 0
@@ -9992,15 +10724,66 @@ fn dispatch_turn_http_with_reasoning(
         on_reasoning_chunk(&acc.reasoning[last_reasoning_len..]);
     }
     if saw_sse {
-        acc.finish(protocol).map_err(|e| redact_secret(&e, secret))
+        if use_openai_responses {
+            acc.finish_openai_responses()
+                .map_err(|e| redact_secret(&e, secret))
+        } else {
+            acc.finish(protocol).map_err(|e| redact_secret(&e, secret))
+        }
     } else {
-        let resp =
-            parse_turn_response(protocol, &raw_fallback).map_err(|e| redact_secret(&e, secret))?;
+        let resp = if use_openai_responses {
+            parse_openai_responses_json(&raw_fallback)
+        } else {
+            parse_turn_response(protocol, &raw_fallback)
+        }
+        .map_err(|e| redact_secret(&e, secret))?;
         if !resp.text.is_empty() {
             on_delta_chunk(&resp.text);
         }
         Ok(resp)
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn dispatch_auxiliary_text_turn(
+    protocol: ApiProtocol,
+    base_url: &str,
+    model: &str,
+    system_prompt: &str,
+    user_prompt: &str,
+    secret: Option<&str>,
+    key_label: &str,
+    provider_label: &str,
+    extra_headers: &[(String, String)],
+    session_id: &str,
+) -> Result<String, String> {
+    let msgs = vec![match protocol {
+        ApiProtocol::Gemini => json!({ "role": "user", "parts": [{ "text": user_prompt }] }),
+        _ => json!({ "role": "user", "content": user_prompt }),
+    }];
+    let cancel = AtomicBool::new(false);
+    let child = Arc::new(Mutex::new(None));
+    let resp = dispatch_turn_http(
+        protocol,
+        base_url,
+        model,
+        system_prompt,
+        &msgs,
+        &[],
+        ToolTier::None,
+        &[],
+        &[],
+        secret,
+        key_label,
+        provider_label,
+        extra_headers,
+        None,
+        session_id,
+        &cancel,
+        &child,
+        |_| {},
+    )?;
+    Ok(resp.text)
 }
 
 fn is_local_endpoint(url: &str) -> bool {
@@ -11159,6 +11942,8 @@ fn normalized_edit_key(rel: &str) -> String {
         .to_string()
 }
 
+pub(crate) type SemanticCompactorFn<'a> = &'a (dyn Fn(&str) -> Option<String> + Send + Sync);
+
 pub(crate) struct LoopOptions<'a> {
     pub(crate) active_child: &'a Arc<Mutex<Option<Child>>>,
     pub(crate) max_total_tokens: u64,
@@ -11180,6 +11965,8 @@ pub(crate) struct LoopOptions<'a> {
     pub(crate) tool_allowlist: Option<&'a [String]>,
     pub(crate) allowed_tools: &'a [String],
     pub(crate) disallowed_tools: &'a [String],
+    /// Optional auxiliary-LLM semantic compactor (returns a structured summary for older turns).
+    pub(crate) semantic_compactor: Option<SemanticCompactorFn<'a>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -11840,6 +12627,7 @@ where
         tool_allowlist: None,
         allowed_tools: &[],
         disallowed_tools: &[],
+        semantic_compactor: None,
     };
     run_agent_loop_with_options(
         protocol,
@@ -12114,9 +12902,44 @@ where
                 && last_context_tokens >= (model_ctx_tokens * auto_compact_pct) / 100)
         {
             let compact_target = (ctx_budget * 70) / 100;
-            compact_messages_to_budget(protocol, &mut messages, compact_target);
-            if let Some(st) = store {
-                let _ = compact_engine_session_inner(st, session_id, 4, None);
+            let mut semantic_done = false;
+            if let Some(compactor) = opts.semantic_compactor {
+                if messages.len() > 4 {
+                    let older_end = messages.len().saturating_sub(4);
+                    let transcript = build_semantic_compaction_transcript(
+                        protocol,
+                        &messages[..older_end],
+                        24_000,
+                    );
+                    if !transcript.is_empty() {
+                        if let Some(summary) = compactor(&transcript) {
+                            if apply_semantic_compaction_summary(
+                                protocol,
+                                &mut messages,
+                                &summary,
+                                4,
+                            ) {
+                                semantic_done = true;
+                                if let Some(st) = store {
+                                    let _ = compact_engine_session_inner(
+                                        st,
+                                        session_id,
+                                        4,
+                                        Some(&summary),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !semantic_done || messages_byte_size(&messages) > compact_target {
+                compact_messages_to_budget(protocol, &mut messages, compact_target);
+                if !semantic_done {
+                    if let Some(st) = store {
+                        let _ = compact_engine_session_inner(st, session_id, 4, None);
+                    }
+                }
             }
         }
 
@@ -12482,6 +13305,26 @@ where
                                 .map(|f| f.load(Ordering::Relaxed))
                                 .unwrap_or(false);
                             if let Some(home) = dirs::home_dir() {
+                                let llm_distill = opts.subagent_exec.map(|ctx| {
+                                    let aux_model = crate::config::get_settings_for_repo(Some(repo_root))
+                                        .ok()
+                                        .and_then(|s| s.auxiliary_model)
+                                        .filter(|m| !m.trim().is_empty())
+                                        .unwrap_or_else(|| ctx.model.clone());
+                                    let extra_headers = crate::project_config::resolved_provider_headers(
+                                        (!repo_root.as_os_str().is_empty()).then_some(repo_root),
+                                        &ctx.provider_label,
+                                    );
+                                    crate::post_task::LlmDistillConfig {
+                                        protocol: ctx.protocol,
+                                        base_url: ctx.base_url.clone(),
+                                        model: aux_model,
+                                        secret: ctx.secret.clone(),
+                                        key_label: ctx.key_label.clone(),
+                                        provider_label: ctx.provider_label.clone(),
+                                        extra_headers,
+                                    }
+                                });
                                 let req = crate::post_task::DistillRequest {
                                     base_dir: home.join(".kova"),
                                     enabled,
@@ -12496,6 +13339,7 @@ where
                                         .map(|o| (o.name.clone(), o.ok))
                                         .collect(),
                                     turns: turn,
+                                    llm_distill,
                                 };
                                 crate::post_task::maybe_schedule_distillation(req);
                             }
@@ -13343,6 +14187,10 @@ where
                         assistant_obj["reasoning_content"] = Value::String(rc.clone());
                     }
                 }
+                if !resp.provider_state.openai_reasoning_items.is_empty() {
+                    assistant_obj["_responses_reasoning"] =
+                        Value::Array(resp.provider_state.openai_reasoning_items.clone());
+                }
                 messages.push(assistant_obj);
                 let mut turn_images: Vec<ImageAttachment> = Vec::new();
                 for outcome in turn_outcomes {
@@ -14139,6 +14987,38 @@ pub(crate) fn start_engine_run_inner(
                 attempt_provider_label.to_string(),
                 effort.clone(),
             );
+            let semantic_compact_model = crate::config::get_settings_for_repo(
+                (!trusted_repo.as_os_str().is_empty()).then_some(trusted_repo.as_path()),
+            )
+            .ok()
+            .and_then(|s| s.auxiliary_model)
+            .filter(|m| !m.trim().is_empty())
+            .unwrap_or_else(|| attempt_model.to_string());
+            let semantic_headers = crate::project_config::resolved_provider_headers(
+                (!trusted_repo.as_os_str().is_empty()).then_some(trusted_repo.as_path()),
+                attempt_provider_label,
+            );
+            let semantic_compactor_fn = |transcript: &str| -> Option<String> {
+                if cancel_t.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let sys = "Summarize the conversation transcript concisely for continuing work. Preserve exact file paths, symbol names, errors, commands, and decisions. Use headings: ## Primary Request & Goal, ## Files & Code Touched, ## Decisions & Constraints, ## Current State & Next Steps.";
+                let out = dispatch_auxiliary_text_turn(
+                    attempt_protocol,
+                    attempt_base_url,
+                    &semantic_compact_model,
+                    sys,
+                    transcript,
+                    attempt_secret,
+                    attempt_key_label,
+                    attempt_provider_label,
+                    &semantic_headers,
+                    &sid_t,
+                )
+                .ok()?;
+                let trimmed = out.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_string())
+            };
             let opts = LoopOptions {
                 active_child: &child_t,
                 max_total_tokens: MAX_RUN_TOTAL_TOKENS.saturating_sub(plan_usage.total_tokens),
@@ -14158,6 +15038,7 @@ pub(crate) fn start_engine_run_inner(
                 tool_allowlist: None,
                 allowed_tools: &persona_allowed_t,
                 disallowed_tools: &persona_denied_t,
+                semantic_compactor: Some(&semantic_compactor_fn),
             };
             run_agent_loop_with_options(
                 attempt_protocol,
@@ -16987,6 +17868,7 @@ mod tests {
                 subagent_exec: None,
                 allowed_tools: &[],
                 disallowed_tools: &[],
+                semantic_compactor: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -17249,6 +18131,7 @@ mod tests {
                 tool_allowlist: None,
                 allowed_tools: &[],
                 disallowed_tools: &[],
+                semantic_compactor: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -17369,6 +18252,7 @@ mod tests {
                 tool_allowlist: None,
                 allowed_tools: &allowed,
                 disallowed_tools: &[],
+                semantic_compactor: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -17479,6 +18363,7 @@ mod tests {
                 tool_allowlist: None,
                 allowed_tools: &[],
                 disallowed_tools: &[],
+                semantic_compactor: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -17553,6 +18438,7 @@ mod tests {
                 tool_allowlist: None,
                 allowed_tools: &[],
                 disallowed_tools: &[],
+                semantic_compactor: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -18710,6 +19596,7 @@ mod tests {
                 tool_allowlist: None,
                 allowed_tools: &[],
                 disallowed_tools: &[],
+                semantic_compactor: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -19358,6 +20245,7 @@ mod tests {
                 tool_allowlist: None,
                 allowed_tools: &[],
                 disallowed_tools: &[],
+                semantic_compactor: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -20017,6 +20905,7 @@ mod tests {
                 tool_allowlist: None,
                 allowed_tools: &[],
                 disallowed_tools: &[],
+                semantic_compactor: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -20097,6 +20986,7 @@ mod tests {
                 tool_allowlist: None,
                 allowed_tools: &[],
                 disallowed_tools: &[],
+                semantic_compactor: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_msgs| {
@@ -20351,6 +21241,7 @@ mod tests {
                 tool_allowlist: None,
                 allowed_tools: &[],
                 disallowed_tools: &[],
+                semantic_compactor: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -20642,6 +21533,7 @@ mod tests {
                 tool_allowlist: None,
                 allowed_tools: &[],
                 disallowed_tools: &[],
+                semantic_compactor: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| Ok(plain_turn_response("hi".into(), vec![], 12, 8)),
@@ -21648,6 +22540,7 @@ mod tests {
                 tool_allowlist: None,
                 allowed_tools: &[],
                 disallowed_tools: &[],
+                semantic_compactor: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -21931,6 +22824,7 @@ mod tests {
                 tool_allowlist: None,
                 allowed_tools: &[],
                 disallowed_tools: &[],
+                semantic_compactor: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -22060,6 +22954,7 @@ mod tests {
                 tool_allowlist: None,
                 allowed_tools: &[],
                 disallowed_tools: &[],
+                semantic_compactor: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -22708,6 +23603,7 @@ mod tests {
             tool_allowlist: None,
             allowed_tools: &[],
             disallowed_tools: &[],
+            semantic_compactor: None,
         };
         let snap = run_agent_loop_with_options(
             ApiProtocol::Anthropic,
@@ -22738,5 +23634,96 @@ mod tests {
         assert_eq!(saw_msgs.len(), 3);
         assert_eq!(saw_msgs[1]["content"][0]["type"], "tool_use");
         assert_eq!(saw_msgs[2]["content"][0]["type"], "tool_result");
+    }
+
+    #[test]
+    fn openai_responses_payload_routing_and_json_sse_round_trip() {
+        assert!(should_use_openai_responses_api("https://api.openai.com/v1", "openai-api", "gpt-5"));
+        assert!(should_use_openai_responses_api("https://api.openai.com/v1", "openai-api", "o3-mini"));
+        assert!(should_use_openai_responses_api("https://api.openai.com/v1", "openai-api", "gpt-5-codex"));
+        assert!(!should_use_openai_responses_api("https://api.openai.com/v1", "openai-api", "gpt-4o"));
+        assert!(!should_use_openai_responses_api("https://openrouter.ai/api/v1", "openrouter", "openai/gpt-5"));
+        assert!(!should_use_openai_responses_api("http://127.0.0.1:8080/v1", "openai-api", "gpt-5"));
+
+        let msgs = vec![
+            json!({ "role": "user", "content": "read a.rs" }),
+            json!({
+                "role": "assistant",
+                "content": null,
+                "_responses_reasoning": [{ "type": "reasoning", "id": "rs_1", "encrypted_content": "enc_abc" }],
+                "tool_calls": [{ "id": "call_1", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"a.rs\"}" } }]
+            }),
+            json!({ "role": "tool", "tool_call_id": "call_1", "content": "fn main() {}" }),
+        ];
+        let payload = build_openai_responses_payload(
+            "gpt-5-codex",
+            "You are KOVA.",
+            &msgs,
+            Some(json!([{ "type": "function", "function": { "name": "read_file", "description": "Read", "parameters": { "type": "object" } } }])),
+            Some("high"),
+            "sess-1",
+        );
+        assert_eq!(payload["store"], false);
+        assert_eq!(payload["include"], json!(["reasoning.encrypted_content"]));
+        assert_eq!(payload["prompt_cache_retention"], "24h");
+        assert_eq!(payload["reasoning"]["effort"], "high");
+        assert_eq!(payload["tools"][0]["name"], "read_file");
+        assert_eq!(payload["input"][1]["encrypted_content"], "enc_abc");
+
+        let raw_json = json!({
+            "status": "completed",
+            "output": [
+                { "type": "reasoning", "id": "rs_2", "encrypted_content": "enc_xyz" },
+                { "type": "function_call", "call_id": "call_2", "name": "read_file", "arguments": "{\"path\":\"b.rs\"}" },
+                { "type": "message", "role": "assistant", "content": [{ "type": "output_text", "text": "Checking b.rs" }] }
+            ],
+            "usage": { "input_tokens": 100, "output_tokens": 25, "input_tokens_details": { "cached_tokens": 40 } }
+        })
+        .to_string();
+        let parsed = parse_openai_responses_json(&raw_json).unwrap();
+        assert_eq!(parsed.text, "Checking b.rs");
+        assert_eq!(parsed.tool_calls[0].id, "call_2");
+        assert_eq!(parsed.cache_read_tokens, 40);
+        assert_eq!(parsed.provider_state.openai_reasoning_items[0]["encrypted_content"], "enc_xyz");
+
+        let mut acc = SseTurnAccumulator::default();
+        assert!(acc.feed_openai_responses_line("data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"reasoning\",\"id\":\"rs_3\",\"encrypted_content\":\"enc_sse\"}}"));
+        assert!(acc.feed_openai_responses_line("data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_3\",\"name\":\"read_file\"}}"));
+        assert!(acc.feed_openai_responses_line("data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"path\\\":\\\"c.rs\\\"}\"}"));
+        assert!(acc.feed_openai_responses_line("data: {\"type\":\"response.output_text.delta\",\"delta\":\"Done.\"}"));
+        assert!(acc.feed_openai_responses_line("data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":50,\"output_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":20}}}}"));
+        let sse_resp = acc.finish_openai_responses().unwrap();
+        assert_eq!(sse_resp.text, "Done.");
+        assert_eq!(sse_resp.tool_calls[0].args["path"], "c.rs");
+        assert_eq!(sse_resp.cache_read_tokens, 20);
+        assert_eq!(sse_resp.provider_state.openai_reasoning_items[0]["encrypted_content"], "enc_sse");
+    }
+
+    #[test]
+    fn semantic_compaction_replaces_older_turns_safely_without_splitting_tool_pairs() {
+        let mut msgs = vec![
+            json!({ "role": "user", "content": "Investigate parser bug" }),
+            json!({
+                "role": "assistant",
+                "content": null,
+                "tool_calls": [{ "id": "c1", "type": "function", "function": { "name": "read_file", "arguments": "{\"path\":\"parser.rs\"}" } }]
+            }),
+            json!({ "role": "tool", "tool_call_id": "c1", "content": "pub fn parse() {}" }),
+            json!({ "role": "user", "content": "Now fix it" }),
+            json!({ "role": "assistant", "content": "On it" }),
+        ];
+        let transcript = build_semantic_compaction_transcript(ApiProtocol::OpenAiCompat, &msgs[..3], 4000);
+        assert!(transcript.contains("Investigate parser bug"));
+        assert!(transcript.contains("[call read_file]"));
+        let applied = apply_semantic_compaction_summary(
+            ApiProtocol::OpenAiCompat,
+            &mut msgs,
+            "## Primary Request & Goal\nFix parser.rs",
+            2,
+        );
+        assert!(applied);
+        assert_eq!(msgs.len(), 3);
+        assert!(msgs[0]["content"].as_str().unwrap().contains("Fix parser.rs"));
+        assert_eq!(msgs[1]["content"], "Now fix it");
     }
 }

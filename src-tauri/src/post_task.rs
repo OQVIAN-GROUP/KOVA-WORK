@@ -60,6 +60,27 @@ pub struct DistillationOutcome {
 }
 
 #[derive(Clone, Debug)]
+pub struct LlmDistillConfig {
+    pub protocol: crate::agent_exec::ApiProtocol,
+    pub base_url: String,
+    pub model: String,
+    pub secret: Option<String>,
+    pub key_label: String,
+    pub provider_label: String,
+    pub extra_headers: Vec<(String, String)>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LlmDistillParsed {
+    pub skill_slug: Option<String>,
+    pub skill_title: Option<String>,
+    pub skill_triggers: Vec<String>,
+    pub skill_steps: Vec<String>,
+    pub memory_facts: Vec<String>,
+    pub user_preferences: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
 pub struct DistillRequest {
     pub base_dir: PathBuf,
     pub enabled: bool,
@@ -71,6 +92,7 @@ pub struct DistillRequest {
     pub final_text: String,
     pub outcomes: Vec<(String, bool)>,
     pub turns: usize,
+    pub llm_distill: Option<LlmDistillConfig>,
 }
 
 /// Trigger condition for the post-task review hook: the feature must be opted
@@ -398,6 +420,174 @@ fn record_and_notify(outcome: DistillationOutcome) {
     }
 }
 
+pub(crate) fn parse_llm_distillation_json(raw: &str) -> Option<LlmDistillParsed> {
+    let trimmed = raw.trim();
+    let stripped = if let Some(rest) = trimmed.strip_prefix("```") {
+        let rest = rest.strip_prefix("json").or(Some(rest)).unwrap_or(rest);
+        rest.trim().strip_suffix("```").unwrap_or(rest).trim()
+    } else {
+        trimmed
+    };
+    let val: Value = serde_json::from_str(stripped).ok()?;
+    let obj = val.as_object()?;
+    let str_vec = |key: &str, max_items: usize, max_chars: usize| -> Vec<String> {
+        obj.get(key)
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| scrub_and_flatten(s, max_chars))
+                    .filter(|s| !s.is_empty())
+                    .take(max_items)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let skill_obj = obj.get("skill").and_then(Value::as_object);
+    let skill_slug = skill_obj
+        .and_then(|s| s.get("slug"))
+        .and_then(Value::as_str)
+        .map(sanitize_slug)
+        .filter(|s| !s.is_empty() && s != "general");
+    let skill_title = skill_obj
+        .and_then(|s| s.get("title"))
+        .and_then(Value::as_str)
+        .map(|s| scrub_and_flatten(s, 80))
+        .filter(|s| !s.is_empty());
+    let skill_triggers = skill_obj
+        .and_then(|s| s.get("triggers"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| scrub_and_flatten(s, 60))
+                .filter(|s| !s.is_empty())
+                .take(5)
+                .collect()
+        })
+        .unwrap_or_default();
+    let skill_steps = skill_obj
+        .and_then(|s| s.get("steps"))
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(|s| scrub_and_flatten(s, MAX_LINE_CHARS))
+                .filter(|s| !s.is_empty())
+                .take(8)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(LlmDistillParsed {
+        skill_slug,
+        skill_title,
+        skill_triggers,
+        skill_steps,
+        memory_facts: str_vec("memoryFacts", 4, MAX_LINE_CHARS),
+        user_preferences: str_vec("userPreferences", 4, MAX_LINE_CHARS),
+    })
+}
+
+pub(crate) fn apply_llm_distillation(
+    req: &DistillRequest,
+    parsed: &LlmDistillParsed,
+) -> DistillationOutcome {
+    let mut entries = Vec::new();
+    if let (Some(ref slug), false) = (&parsed.skill_slug, parsed.skill_steps.is_empty()) {
+        let title = parsed
+            .skill_title
+            .clone()
+            .unwrap_or_else(|| slug.replace('-', " "));
+        let triggers_line = if parsed.skill_triggers.is_empty() {
+            title.clone()
+        } else {
+            parsed.skill_triggers.join(", ")
+        };
+        let steps_md = parsed
+            .skill_steps
+            .iter()
+            .enumerate()
+            .map(|(i, s)| format!("{}. {s}", i + 1))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let markdown = format!(
+            "---\nname: {slug}\ndescription: {title}. Use for: {triggers_line}\n{SKILL_MANAGED_MARKER}\n---\n\n# {title}\n\n## Workflow\n{steps_md}\n"
+        );
+        let target = req.base_dir.join("skills").join(slug).join("SKILL.md");
+        if let Ok(Some(action)) = write_skill(&req.base_dir, slug, &markdown) {
+            entries.push(DistillationEntry {
+                kind: "skill".into(),
+                action: action.into(),
+                title: format!("Skill {slug}"),
+                path: target.display().to_string(),
+            });
+        }
+    }
+    let memory_path = req.base_dir.join("MEMORY.md");
+    for fact in &parsed.memory_facts {
+        let line = format!("- [auto] {fact}");
+        if let Ok(Some(action)) = append_unique_line(&memory_path, &line) {
+            entries.push(DistillationEntry {
+                kind: "memory".into(),
+                action: action.into(),
+                title: format!("Memory: {}", fact.chars().take(60).collect::<String>()),
+                path: memory_path.display().to_string(),
+            });
+        }
+    }
+    let user_path = req.base_dir.join("USER.md");
+    for pref in &parsed.user_preferences {
+        let line = format!("- {pref}");
+        if let Ok(Some(action)) = append_unique_line(&user_path, &line) {
+            entries.push(DistillationEntry {
+                kind: "user".into(),
+                action: action.into(),
+                title: format!("Preference: {}", pref.chars().take(60).collect::<String>()),
+                path: user_path.display().to_string(),
+            });
+        }
+    }
+    DistillationOutcome {
+        workspace_id: req.workspace_id.clone(),
+        session_id: req.session_id.clone(),
+        entries,
+        skipped_reason: None,
+    }
+}
+
+pub fn run_distillation_with_llm_if_configured(req: &DistillRequest) -> DistillationOutcome {
+    if let Some(ref cfg) = req.llm_distill {
+        let tools = unique_ok_tools(&req.outcomes);
+        let sys = "Return ONLY a JSON object with keys: {\"skill\":{\"slug\":\"short-kebab-name\",\"title\":\"...\",\"triggers\":[\"...\"],\"steps\":[\"...\"]} or null, \"memoryFacts\":[\"...\"], \"userPreferences\":[\"...\"]}. Never include secrets, tokens, or API keys. Keep each list concise and durable.";
+        let user = format!(
+            "Task prompt: {}\nTools succeeded: {}\nFinal summary: {}",
+            scrub_and_flatten(&req.prompt, 600),
+            tools.join(", "),
+            scrub_and_flatten(&req.final_text, 600),
+        );
+        if let Ok(raw) = crate::agent_engine::dispatch_auxiliary_text_turn(
+            cfg.protocol,
+            &cfg.base_url,
+            &cfg.model,
+            sys,
+            &user,
+            cfg.secret.as_deref(),
+            &cfg.key_label,
+            &cfg.provider_label,
+            &cfg.extra_headers,
+            &req.session_id,
+        ) {
+            if let Some(parsed) = parse_llm_distillation_json(&raw) {
+                let outcome = apply_llm_distillation(req, &parsed);
+                if !outcome.entries.is_empty() {
+                    return outcome;
+                }
+            }
+        }
+    }
+    run_distillation(req)
+}
+
 /// Non-blocking entry point called from the engine's completion path.
 pub fn maybe_schedule_distillation(req: DistillRequest) {
     let ok_count = req.outcomes.iter().filter(|(_, ok)| *ok).count();
@@ -411,7 +601,7 @@ pub fn maybe_schedule_distillation(req: DistillRequest) {
         return;
     }
     std::thread::spawn(move || {
-        let outcome = run_distillation(&req);
+        let outcome = run_distillation_with_llm_if_configured(&req);
         record_and_notify(outcome);
     });
 }
@@ -459,6 +649,7 @@ mod tests {
                 ("run_command".into(), true),
             ],
             turns: 3,
+            llm_distill: None,
         }
     }
 
@@ -544,6 +735,31 @@ mod tests {
         assert!(!memory.contains("ghp_"));
         assert!(!user.contains("ghp_"));
         assert!(!out.entries.iter().any(|e| e.path.contains("..")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_and_apply_llm_distillation_writes_skill_memory_user_and_scrubs_secrets() {
+        let dir = temp_dir("llm_distill");
+        let raw = concat!(
+            "```json\n",
+            "{\"skill\":{\"slug\":\"cargo-fix-loop\",\"title\":\"Cargo Fix Loop\",\"triggers\":[\"rust build error\"],\"steps\":[\"Run cargo check\",\"Fix reported errors\",\"Re-run cargo test\"]},",
+            "\"memoryFacts\":[\"Repo uses src-tauri/Cargo.toml\",\"Ignore sk-1234567890abcdefghijklmnop\"],",
+            "\"userPreferences\":[\"Prefer minimal diffs\"]}\n",
+            "```"
+        );
+        let parsed = parse_llm_distillation_json(raw).unwrap();
+        assert_eq!(parsed.skill_slug.as_deref(), Some("cargo-fix-loop"));
+        assert_eq!(parsed.skill_steps.len(), 3);
+        let r = req(&dir);
+        let outcome = apply_llm_distillation(&r, &parsed);
+        assert_eq!(outcome.entries.len(), 3);
+        let skill_md = fs::read_to_string(dir.join("skills/cargo-fix-loop/SKILL.md")).unwrap();
+        assert!(skill_md.contains("managed_by: kova-post-task"));
+        assert!(skill_md.contains("Run cargo check"));
+        let mem = fs::read_to_string(dir.join("MEMORY.md")).unwrap();
+        assert!(mem.contains("Repo uses src-tauri/Cargo.toml"));
+        assert!(!mem.contains("sk-1234567890abcdefghijklmnop"));
         let _ = fs::remove_dir_all(&dir);
     }
 }
