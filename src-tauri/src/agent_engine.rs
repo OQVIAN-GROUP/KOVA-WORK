@@ -17211,7 +17211,12 @@ pub(crate) fn rewind_session_with_files_inner(
             .map_or(target_seq.saturating_sub(1), |ev| ev.seq.saturating_sub(1));
         crate::agent_store::revert_session(&tx, session_id, before_turn)?;
     }
-    append_event(&tx, session_id, "session_rewound", &payload.to_string())?;
+    crate::agent_store::append_event_in_transaction(
+        &tx,
+        session_id,
+        "session_rewound",
+        &payload.to_string(),
+    )?;
     if let Some(repo) = repo.as_deref() {
         let checkout = crate::util::no_window(Command::new("git"))
             .args(["checkout", &checkpoint_ref, "--", "."])

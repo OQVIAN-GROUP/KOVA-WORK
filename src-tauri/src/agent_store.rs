@@ -10,7 +10,7 @@
 
 use crate::extensions::looks_like_raw_secret;
 use crate::util::now_epoch_ms;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -495,6 +495,19 @@ pub fn append_event(
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| format!("Failed starting transaction: {e}"))?;
+    let event = append_event_in_transaction(&tx, session_id, event_type, payload_json)?;
+    tx.commit()
+        .map_err(|e| format!("Failed committing event transaction: {e}"))?;
+
+    Ok(event)
+}
+
+pub(crate) fn append_event_in_transaction(
+    tx: &Transaction<'_>,
+    session_id: &str,
+    event_type: &str,
+    payload_json: &str,
+) -> Result<SessionEvent, String> {
     let last: Option<(i64, String)> = tx
         .query_row(
             "SELECT seq, entry_hash FROM agent_events WHERE session_id = ?1 ORDER BY seq DESC LIMIT 1",
@@ -524,8 +537,6 @@ pub fn append_event(
         params![seq, now, session_id],
     )
     .map_err(|e| format!("Failed updating session head: {e}"))?;
-    tx.commit()
-        .map_err(|e| format!("Failed committing event transaction: {e}"))?;
 
     Ok(SessionEvent {
         session_id: session_id.to_string(),
