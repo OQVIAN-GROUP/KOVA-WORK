@@ -829,6 +829,7 @@ fn execute_run(opts: CliOptions) -> i32 {
         opts.effort.clone(),
         None,
         None,
+        None,
     ) {
         Ok(h) => h,
         Err(e) => return emit_runtime_error(&e, opts.json),

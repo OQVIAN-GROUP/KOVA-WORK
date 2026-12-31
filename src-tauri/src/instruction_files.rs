@@ -291,7 +291,11 @@ pub struct AgentPersona {
     #[serde(default)]
     pub tools: Vec<String>,
     #[serde(default)]
+    pub disallowed_tools: Vec<String>,
+    #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub permission_mode: Option<String>,
     pub prompt: String,
     pub path: String,
     pub source: String,
@@ -451,15 +455,30 @@ pub fn parse_agent_persona(content: &str, path: &Path, source: &str) -> Option<A
         .cloned()
         .unwrap_or_default();
     let tools = parse_list_value(&tools_raw);
+    let disallowed_raw = front
+        .get("disallowed-tools")
+        .or_else(|| front.get("disallowedTools"))
+        .or_else(|| front.get("disallowed_tools"))
+        .cloned()
+        .unwrap_or_default();
+    let disallowed_tools = parse_list_value(&disallowed_raw);
     let model = front
         .get("model")
         .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let permission_mode = front
+        .get("permission-mode")
+        .or_else(|| front.get("permissionMode"))
+        .or_else(|| front.get("permission_mode"))
+        .map(|s| s.trim().to_ascii_lowercase().replace('-', "_"))
         .filter(|s| !s.is_empty());
     Some(AgentPersona {
         name,
         description: front.get("description").cloned().unwrap_or_default(),
         tools,
+        disallowed_tools,
         model,
+        permission_mode,
         prompt,
         path: path.to_string_lossy().to_string(),
         source: source.to_string(),
@@ -544,6 +563,90 @@ pub fn discover_agent_personas(
         }
     }
     out
+}
+
+fn persona_from_project_agent(
+    agent: &crate::project_config::ProjectAgentConfig,
+    source: &str,
+) -> AgentPersona {
+    AgentPersona {
+        name: agent.name.clone(),
+        description: String::new(),
+        tools: agent.allowed_tools.clone(),
+        disallowed_tools: agent.disallowed_tools.clone(),
+        model: agent.model.clone(),
+        permission_mode: agent.permission_mode.clone(),
+        prompt: agent.prompt.clone(),
+        path: String::new(),
+        source: source.to_string(),
+    }
+}
+
+/// Resolves a named markdown persona or project agent definition, merging
+/// workspace (repo) definitions over user/global definitions (Issue #456).
+pub fn resolve_agent_persona(repo_root: Option<&Path>, name: &str) -> Option<AgentPersona> {
+    let wanted = name.trim().to_ascii_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let home = dirs::home_dir();
+    let repo_personas = discover_agent_personas(repo_root, None);
+    let global_personas = discover_agent_personas(None, home.as_deref());
+    let workspace_project = crate::project_config::load_project_config_for_repo(repo_root, None, None);
+    let user_project = crate::project_config::load_project_config_for_repo(
+        None,
+        crate::config::config_path().ok().as_deref(),
+        home.as_deref(),
+    );
+
+    let mut candidates: Vec<AgentPersona> = Vec::new();
+    if let Some(p) = repo_personas
+        .into_iter()
+        .find(|p| p.name.eq_ignore_ascii_case(&wanted))
+    {
+        candidates.push(p);
+    }
+    if let Some(a) = workspace_project.agents.get(&wanted) {
+        candidates.push(persona_from_project_agent(a, "repo"));
+    }
+    if let Some(p) = global_personas
+        .into_iter()
+        .find(|p| p.name.eq_ignore_ascii_case(&wanted))
+    {
+        candidates.push(p);
+    }
+    if let Some(a) = user_project.agents.get(&wanted) {
+        candidates.push(persona_from_project_agent(a, "global"));
+    }
+    let mut iter = candidates.into_iter();
+    let mut merged = iter.next()?;
+    for fallback in iter {
+        if merged.description.trim().is_empty() {
+            merged.description = fallback.description;
+        }
+        if merged.prompt.trim().is_empty() {
+            merged.prompt = fallback.prompt;
+        }
+        if merged.model.is_none() {
+            merged.model = fallback.model;
+        }
+        if merged.permission_mode.is_none() {
+            merged.permission_mode = fallback.permission_mode;
+        }
+        if merged.tools.is_empty() {
+            merged.tools = fallback.tools;
+        }
+        for tool in fallback.disallowed_tools {
+            if !merged
+                .disallowed_tools
+                .iter()
+                .any(|t| t.eq_ignore_ascii_case(&tool))
+            {
+                merged.disallowed_tools.push(tool);
+            }
+        }
+    }
+    Some(merged)
 }
 
 /// Lists discovered custom subagent personas (hot-reloaded on every call).
@@ -734,5 +837,53 @@ Report findings with proof.
 
         let _ = fs::remove_dir_all(&root);
         let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn persona_resolution_merges_repo_markdown_over_project_agent() {
+        let root = temp_dir("resolve-persona");
+        fs::create_dir_all(root.join(".kova/agents")).unwrap();
+        fs::write(
+            root.join(".kova/agents/reviewer.md"),
+            "---\nname: reviewer\ndescription: repo reviewer\ntools: [read_file, search_text]\ndisallowed-tools: [run_command]\npermission-mode: accept-edits\n---\nMarkdown reviewer prompt.\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join(".kova/settings.json"),
+            serde_json::json!({
+                "agents": {
+                    "reviewer": {
+                        "prompt": "Project reviewer prompt",
+                        "model": "gpt-5-mini",
+                        "allowedTools": ["write_file"]
+                    },
+                    "planner": {
+                        "prompt": "Plan first",
+                        "model": "gpt-5",
+                        "disallowedTools": ["run_command"],
+                        "permissionMode": "plan"
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let reviewer = resolve_agent_persona(Some(&root), "reviewer").unwrap();
+        assert_eq!(reviewer.prompt, "Markdown reviewer prompt.");
+        assert_eq!(reviewer.source, "repo");
+        // Missing model on the higher-precedence markdown persona is filled cleanly.
+        assert_eq!(reviewer.model.as_deref(), Some("gpt-5-mini"));
+        assert_eq!(reviewer.tools, vec!["read_file", "search_text"]);
+        assert_eq!(reviewer.disallowed_tools, vec!["run_command"]);
+        assert_eq!(reviewer.permission_mode.as_deref(), Some("accept_edits"));
+
+        let planner = resolve_agent_persona(Some(&root), "planner").unwrap();
+        assert_eq!(planner.prompt, "Plan first");
+        assert_eq!(planner.model.as_deref(), Some("gpt-5"));
+        assert_eq!(planner.disallowed_tools, vec!["run_command"]);
+        assert_eq!(planner.permission_mode.as_deref(), Some("plan"));
+        assert!(resolve_agent_persona(Some(&root), "missing").is_none());
+        let _ = fs::remove_dir_all(&root);
     }
 }

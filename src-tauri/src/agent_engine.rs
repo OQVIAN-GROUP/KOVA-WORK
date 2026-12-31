@@ -604,6 +604,21 @@ pub struct EngineRetryState {
     pub next_at_ms: u64,
 }
 
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveAgentInfo {
+    pub name: String,
+    pub source: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub permission_mode: Option<String>,
+    #[serde(default)]
+    pub tools: Vec<String>,
+    #[serde(default)]
+    pub disallowed_tools: Vec<String>,
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct EngineRunSnapshot {
@@ -636,6 +651,8 @@ pub struct EngineRunSnapshot {
     pub retry_notice: Option<String>,
     #[serde(default)]
     pub retry_state: Option<EngineRetryState>,
+    #[serde(default)]
+    pub active_agent: Option<ActiveAgentInfo>,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -2302,6 +2319,75 @@ fn filter_tools_for_tier(all: Value, tier: ToolTier) -> Value {
     }
 }
 
+fn tool_name_matches_pattern(name: &str, pattern: &str) -> bool {
+    let n = name.trim().to_ascii_lowercase();
+    let p = pattern.trim().to_ascii_lowercase();
+    if p.is_empty() {
+        return false;
+    }
+    if p == "*" {
+        return true;
+    }
+    if let Some(prefix) = p.strip_suffix('*') {
+        return n.starts_with(prefix);
+    }
+    n == p
+}
+
+pub(crate) fn tool_permitted_by_persona(
+    name: &str,
+    allowed_tools: &[String],
+    disallowed_tools: &[String],
+) -> bool {
+    if disallowed_tools
+        .iter()
+        .any(|p| tool_name_matches_pattern(name, p))
+    {
+        return false;
+    }
+    allowed_tools.is_empty()
+        || allowed_tools
+            .iter()
+            .any(|p| tool_name_matches_pattern(name, p))
+}
+
+fn filter_tools_by_persona(
+    all: Value,
+    allowed_tools: &[String],
+    disallowed_tools: &[String],
+) -> Value {
+    if allowed_tools.is_empty() && disallowed_tools.is_empty() {
+        return all;
+    }
+    let filtered = all
+        .as_array()
+        .map(|arr| {
+            arr.iter()
+                .filter(|item| {
+                    item.get("function")
+                        .and_then(|f| f.get("name"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|n| {
+                            tool_permitted_by_persona(n, allowed_tools, disallowed_tools)
+                        })
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Value::Array(filtered)
+}
+
+fn filter_tools_for_tier_and_persona(
+    all: Value,
+    tier: ToolTier,
+    allowed_tools: &[String],
+    disallowed_tools: &[String],
+) -> Value {
+    let tiered = filter_tools_for_tier(all, tier);
+    filter_tools_by_persona(tiered, allowed_tools, disallowed_tools)
+}
+
 pub(crate) fn tool_definitions_gemini_with_mcp(dynamic_mcp: &[MountedMcpTool]) -> Value {
     tool_definitions_gemini_for_tier(dynamic_mcp, ToolTier::Full)
 }
@@ -2310,10 +2396,24 @@ pub(crate) fn tool_definitions_gemini_for_tier(
     dynamic_mcp: &[MountedMcpTool],
     tier: ToolTier,
 ) -> Value {
+    tool_definitions_gemini_for_tier_policy(dynamic_mcp, tier, &[], &[])
+}
+
+pub(crate) fn tool_definitions_gemini_for_tier_policy(
+    dynamic_mcp: &[MountedMcpTool],
+    tier: ToolTier,
+    allowed_tools: &[String],
+    disallowed_tools: &[String],
+) -> Value {
     if tier == ToolTier::None {
         return Value::Array(Vec::new());
     }
-    let list = filter_tools_for_tier(tool_definitions_openai_with_mcp(dynamic_mcp), tier);
+    let list = filter_tools_for_tier_and_persona(
+        tool_definitions_openai_with_mcp(dynamic_mcp),
+        tier,
+        allowed_tools,
+        disallowed_tools,
+    );
     let arr = list.as_array().cloned().unwrap_or_default();
     let decls: Vec<Value> = arr
         .into_iter()
@@ -2341,10 +2441,24 @@ pub(crate) fn tool_definitions_anthropic_for_tier(
     dynamic_mcp: &[MountedMcpTool],
     tier: ToolTier,
 ) -> Value {
+    tool_definitions_anthropic_for_tier_policy(dynamic_mcp, tier, &[], &[])
+}
+
+pub(crate) fn tool_definitions_anthropic_for_tier_policy(
+    dynamic_mcp: &[MountedMcpTool],
+    tier: ToolTier,
+    allowed_tools: &[String],
+    disallowed_tools: &[String],
+) -> Value {
     if tier == ToolTier::None {
         return Value::Array(Vec::new());
     }
-    let list = filter_tools_for_tier(tool_definitions_openai_with_mcp(dynamic_mcp), tier);
+    let list = filter_tools_for_tier_and_persona(
+        tool_definitions_openai_with_mcp(dynamic_mcp),
+        tier,
+        allowed_tools,
+        disallowed_tools,
+    );
     let arr = list.as_array().cloned().unwrap_or_default();
     Value::Array(
         arr.into_iter()
@@ -4865,6 +4979,29 @@ fn is_blocked_shell_env_key(key: &str) -> bool {
     )
 }
 
+fn permission_mode_rank(mode: PermissionMode) -> u8 {
+    match mode {
+        PermissionMode::Plan => 0,
+        PermissionMode::Manual => 1,
+        PermissionMode::Ask => 2,
+        PermissionMode::AcceptEdits => 3,
+        PermissionMode::Bypass => 4,
+    }
+}
+
+/// Caps a persona's requested permission mode so it can never escalate above
+/// the user/global policy (Issue #456).
+pub(crate) fn cap_permission_mode(
+    persona_requested: PermissionMode,
+    global_policy: PermissionMode,
+) -> PermissionMode {
+    if permission_mode_rank(persona_requested) <= permission_mode_rank(global_policy) {
+        persona_requested
+    } else {
+        global_policy
+    }
+}
+
 fn parse_permission_mode_setting(raw: &str) -> Option<PermissionMode> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "plan" => Some(PermissionMode::Plan),
@@ -7204,12 +7341,22 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 dirs::home_dir().as_deref(),
             );
             let selected_persona = if let Some(requested) = requested_agent {
-                let found = personas
-                    .iter()
-                    .find(|p| p.name.eq_ignore_ascii_case(requested))
-                    .cloned();
+                let found =
+                    crate::instruction_files::resolve_agent_persona(Some(repo_root), requested);
                 if found.is_none() {
-                    let names: Vec<&str> = personas.iter().map(|p| p.name.as_str()).collect();
+                    let mut names: Vec<String> = personas.iter().map(|p| p.name.clone()).collect();
+                    let project =
+                        crate::project_config::load_effective_project_config(Some(repo_root));
+                    for (name, agent) in &project.agents {
+                        let display = if agent.name.trim().is_empty() {
+                            name.clone()
+                        } else {
+                            agent.name.clone()
+                        };
+                        if !names.iter().any(|n| n.eq_ignore_ascii_case(&display)) {
+                            names.push(display);
+                        }
+                    }
                     let available = if names.is_empty() {
                         "(none)".to_string()
                     } else {
@@ -7239,7 +7386,11 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 if let Some(ref model) = persona.model {
                     packet["model"] = json!(model);
                 }
+                if let Some(ref permission_mode) = persona.permission_mode {
+                    packet["permissionMode"] = json!(permission_mode);
+                }
                 packet["allowedTools"] = json!(persona.tools);
+                packet["disallowedTools"] = json!(persona.disallowed_tools);
             }
             if !personas.is_empty() {
                 let available: Vec<Value> = personas
@@ -7338,6 +7489,8 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                             msgs,
                             &[],
                             ToolTier::ReadOnly,
+                            allowlist.as_deref().unwrap_or(&[]),
+                            &[],
                             secret.as_deref(),
                             &key_label,
                             &provider_label,
@@ -8821,6 +8974,8 @@ fn dispatch_turn_http(
     messages: &[Value],
     dynamic_mcp: &[MountedMcpTool],
     tool_tier: ToolTier,
+    allowed_tools: &[String],
+    disallowed_tools: &[String],
     secret: Option<&str>,
     expected_key_label: &str,
     provider_label: &str,
@@ -8839,6 +8994,8 @@ fn dispatch_turn_http(
         messages,
         dynamic_mcp,
         tool_tier,
+        allowed_tools,
+        disallowed_tools,
         secret,
         expected_key_label,
         provider_label,
@@ -8861,6 +9018,8 @@ fn dispatch_turn_http_with_reasoning(
     messages: &[Value],
     dynamic_mcp: &[MountedMcpTool],
     tool_tier: ToolTier,
+    allowed_tools: &[String],
+    disallowed_tools: &[String],
     secret: Option<&str>,
     expected_key_label: &str,
     provider_label: &str,
@@ -8951,7 +9110,12 @@ fn dispatch_turn_http_with_reasoning(
                 }
             }
             if tool_tier != ToolTier::None {
-                payload["tools"] = tool_definitions_gemini_for_tier(dynamic_mcp, tool_tier);
+                payload["tools"] = tool_definitions_gemini_for_tier_policy(
+                    dynamic_mcp,
+                    tool_tier,
+                    allowed_tools,
+                    disallowed_tools,
+                );
             }
             (
                 format!("{base}/models/{model}:streamGenerateContent?alt=sse"),
@@ -8995,7 +9159,12 @@ fn dispatch_turn_http_with_reasoning(
                 }
             }
             if tool_tier != ToolTier::None {
-                let mut tools = tool_definitions_anthropic_for_tier(dynamic_mcp, tool_tier);
+                let mut tools = tool_definitions_anthropic_for_tier_policy(
+                    dynamic_mcp,
+                    tool_tier,
+                    allowed_tools,
+                    disallowed_tools,
+                );
                 apply_anthropic_tool_cache(&mut tools);
                 payload["tools"] = tools;
             }
@@ -9072,8 +9241,12 @@ fn dispatch_turn_http_with_reasoning(
                 payload["prompt_cache_key"] = json!(format!("kova-{}", session_id.trim()));
             }
             if tool_tier != ToolTier::None {
-                let mut tools =
-                    filter_tools_for_tier(tool_definitions_openai_with_mcp(dynamic_mcp), tool_tier);
+                let mut tools = filter_tools_for_tier_and_persona(
+                    tool_definitions_openai_with_mcp(dynamic_mcp),
+                    tool_tier,
+                    allowed_tools,
+                    disallowed_tools,
+                );
                 if is_openrouter_claude {
                     apply_anthropic_tool_cache(&mut tools);
                 }
@@ -10383,6 +10556,8 @@ pub(crate) struct LoopOptions<'a> {
     pub(crate) subagent_exec: Option<&'a crate::subagent_exec::SubagentExecCtx>,
     /// Optional per-run tool allow-list (custom persona `tools:` for subagent children).
     pub(crate) tool_allowlist: Option<&'a [String]>,
+    pub(crate) allowed_tools: &'a [String],
+    pub(crate) disallowed_tools: &'a [String],
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -10670,6 +10845,8 @@ where
         initial_images: None,
         subagent_exec: None,
         tool_allowlist: None,
+        allowed_tools: &[],
+        disallowed_tools: &[],
     };
     run_agent_loop_with_options(
         protocol,
@@ -10910,6 +11087,7 @@ where
                 compaction_summary: None,
                 retry_notice: None,
                 retry_state: None,
+            active_agent: None,
             });
         }
 
@@ -11159,6 +11337,7 @@ where
                 compaction_summary: None,
                 retry_notice: None,
                 retry_state: None,
+            active_agent: None,
             });
         }
 
@@ -11374,6 +11553,7 @@ where
                 compaction_summary: None,
                 retry_notice: None,
                 retry_state: None,
+            active_agent: None,
             });
         }
 
@@ -11464,7 +11644,43 @@ where
                     compaction_summary: None,
                     retry_notice: None,
                     retry_state: None,
+            active_agent: None,
                 });
+            }
+
+            if !tool_permitted_by_persona(&tc.name, opts.allowed_tools, opts.disallowed_tools) {
+                let outcome = ToolOutcome {
+                    call_id: tc.id.clone(),
+                    name: tc.name.clone(),
+                    summary: activity_summary(tc),
+                    running: false,
+                    change: None,
+                    duration_ms: None,
+                    todos: None,
+                    images: None,
+                    ok: false,
+                    output: format!(
+                        "Tool '{}' is not permitted by the active agent persona policy.",
+                        tc.name
+                    ),
+                };
+                if let Some(st) = store {
+                    if let Ok(conn) = st.0.lock() {
+                        if let Ok(ev) = append_event(
+                            &conn,
+                            session_id,
+                            "tool_result",
+                            &json!(&outcome).to_string(),
+                        ) {
+                            last_event_seq =
+                                Some(last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)));
+                            record_event_seq(opts.last_event_seq, ev.seq);
+                        }
+                    }
+                }
+                turn_outcomes.push(outcome.clone());
+                outcomes.push(outcome);
+                continue;
             }
 
             if let Some((_, _, parse_err)) = resp
@@ -11610,7 +11826,11 @@ where
                         Some(crate::governor::RuleVerdict::Deny(_))
                             | Some(crate::governor::RuleVerdict::Ask(_))
                     );
-                    if cand.name == "ask_user"
+                    if !tool_permitted_by_persona(
+                        &cand.name,
+                        opts.allowed_tools,
+                        opts.disallowed_tools,
+                    ) || cand.name == "ask_user"
                         || pre_hooked_failed.contains(&end)
                         || !is_parallel_read_only_tool(&cand.name)
                         || requires_approval_with_context(
@@ -12190,6 +12410,7 @@ where
         compaction_summary: None,
         retry_notice: None,
         retry_state: None,
+            active_agent: None,
     })
 }
 
@@ -12294,6 +12515,7 @@ pub(crate) fn start_engine_run_inner(
     effort: Option<String>,
     images: Option<Vec<ImageAttachment>>,
     effort_guidance: Option<String>,
+    agent_name: Option<String>,
 ) -> Result<EngineRunHandle, String> {
     let effort = effort
         .map(|e| e.to_ascii_lowercase())
@@ -12319,6 +12541,20 @@ pub(crate) fn start_engine_run_inner(
             None => resolve_trusted_repo_with_list(Some(repo_cwd), &trusted)?,
         }
     };
+    let active_persona = match agent_name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) => {
+            let found = crate::instruction_files::resolve_agent_persona(
+                (!trusted_repo.as_os_str().is_empty()).then_some(trusted_repo.as_path()),
+                name,
+            );
+            Some(found.ok_or_else(|| format!("Unknown agent persona '{name}'"))?)
+        }
+        None => None,
+    };
+    let model = active_persona
+        .as_ref()
+        .and_then(|p| p.model.clone())
+        .unwrap_or(model);
     let model = crate::project_config::resolve_model_alias(
         (!trusted_repo.as_os_str().is_empty()).then_some(trusted_repo.as_path()),
         &provider,
@@ -12429,6 +12665,16 @@ pub(crate) fn start_engine_run_inner(
             "For ordinary conversation or simple questions, answer directly and naturally without making a plan. For coding or multi-step tasks, perform the entire task end-to-end without stopping mid-way or asking whether to continue unless genuinely blocked.".to_string(),
         ]
     };
+    if let Some(persona) = active_persona.as_ref() {
+        if !persona.prompt.trim().is_empty() {
+            system_parts.push(format!(
+                "Active agent persona '{}' ({}):\n{}",
+                persona.name,
+                persona.source,
+                persona.prompt.trim()
+            ));
+        }
+    }
     if let Some(guidance) = effort_guidance {
         let guidance: String = guidance
             .trim()
@@ -12500,13 +12746,19 @@ pub(crate) fn start_engine_run_inner(
             .map(|s| s.default_reasoning_effort.trim().to_ascii_lowercase())
             .filter(|e| !e.is_empty() && e != "auto")
     });
-    let mode = permission_mode
+    let global_policy = permission_mode
         .or_else(|| {
             repo_settings
                 .as_ref()
                 .and_then(|s| parse_permission_mode_setting(&s.default_permission_mode))
         })
         .unwrap_or_default();
+    let mode = active_persona
+        .as_ref()
+        .and_then(|p| p.permission_mode.as_deref())
+        .and_then(parse_permission_mode_setting)
+        .map(|requested| cap_permission_mode(requested, global_policy))
+        .unwrap_or(global_policy);
     let configured_fallbacks: Vec<String> = repo_settings
         .as_ref()
         .map(|s| s.fallback_providers.clone())
@@ -12536,6 +12788,32 @@ pub(crate) fn start_engine_run_inner(
     }
     let provider_label = provider.clone();
     let run_id = format!("erun-{}", ENGINE_RUN_SEQ.fetch_add(1, Ordering::Relaxed));
+    let active_agent_info = active_persona.as_ref().map(|p| ActiveAgentInfo {
+        name: p.name.clone(),
+        source: p.source.clone(),
+        model: p.model.clone(),
+        permission_mode: p.permission_mode.clone(),
+        tools: p.tools.clone(),
+        disallowed_tools: p.disallowed_tools.clone(),
+    });
+    let persona_allowed: Vec<String> = active_persona
+        .as_ref()
+        .map(|p| p.tools.clone())
+        .unwrap_or_default();
+    let persona_denied: Vec<String> = active_persona
+        .as_ref()
+        .map(|p| p.disallowed_tools.clone())
+        .unwrap_or_default();
+    if let Some(info) = active_agent_info.as_ref() {
+        if let Ok(conn) = store_state.0.lock() {
+            let _ = append_event(
+                &conn,
+                &sid,
+                "agent_persona_active",
+                &json!(info).to_string(),
+            );
+        }
+    }
 
     let initial_seq = (prior_head_seq > 0).then_some(prior_head_seq);
     let snap = Arc::new(Mutex::new(EngineRunSnapshot {
@@ -12570,6 +12848,7 @@ pub(crate) fn start_engine_run_inner(
         compaction_summary: None,
         retry_notice: None,
         retry_state: None,
+        active_agent: active_agent_info,
     }));
     let cancelled = Arc::new(AtomicBool::new(false));
     let gate = Arc::new(ApprovalGate::default());
@@ -12646,6 +12925,8 @@ pub(crate) fn start_engine_run_inner(
         let last_emit_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let emitted_assistant_text = Arc::new(AtomicBool::new(false));
         let completed_turns = Arc::new(AtomicUsize::new(0));
+        let persona_allowed_t = persona_allowed.clone();
+        let persona_denied_t = persona_denied.clone();
 
         // DSH-class reversible per-run dynamic MCP tool mount: only pay MCP
         // startup cost when the prompt actually routes to Full tier.
@@ -12698,7 +12979,7 @@ pub(crate) fn start_engine_run_inner(
             let result = dispatch_turn_http(
                 protocol, &base_url, &plan_model,
                 "Write a brief public plan for the user's task in one or two sentences. Describe intended actions and verification. Return only the plan.",
-                &plan_messages, &[], ToolTier::None, secret.as_deref(),
+                &plan_messages, &[], ToolTier::None, &[], &[], secret.as_deref(),
                 &expected_key_label, &provider,
                 &crate::project_config::resolved_provider_headers(
                     (!trusted_repo.as_os_str().is_empty()).then_some(trusted_repo.as_path()),
@@ -12859,6 +13140,8 @@ pub(crate) fn start_engine_run_inner(
                 initial_images: images.as_deref(),
                 subagent_exec: Some(&subagent_ctx),
                 tool_allowlist: None,
+                allowed_tools: &persona_allowed_t,
+                disallowed_tools: &persona_denied_t,
             };
             run_agent_loop_with_options(
                 attempt_protocol,
@@ -12958,6 +13241,8 @@ pub(crate) fn start_engine_run_inner(
                         msgs,
                         &dynamic_mcp,
                         tool_tier,
+                        &persona_allowed_t,
+                        &persona_denied_t,
                         attempt_secret,
                         attempt_key_label,
                         attempt_provider_label,
@@ -13391,6 +13676,7 @@ pub async fn engine_run_start(
     effort: Option<String>,
     images: Option<Vec<ImageAttachment>>,
     effort_guidance: Option<String>,
+    agent_name: Option<String>,
 ) -> Result<EngineRunHandle, String> {
     use tauri::Manager;
     crate::util::run_blocking(move || {
@@ -13418,6 +13704,7 @@ pub async fn engine_run_start(
             effort,
             images,
             effort_guidance,
+            agent_name,
         )
     })
     .await
@@ -14088,6 +14375,7 @@ pub async fn engine_subagent_worktree_start(
         Some("full".into()),
         None,
         effort,
+        None,
         None,
         None,
     )
@@ -15549,6 +15837,8 @@ mod tests {
                 initial_images: None,
                 tool_allowlist: None,
                 subagent_exec: None,
+                allowed_tools: &[],
+                disallowed_tools: &[],
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -15684,6 +15974,7 @@ mod tests {
             compaction_summary: None,
             retry_notice: None,
             retry_state: None,
+            active_agent: None,
         };
         let ui_snap = scrub_snapshot_for_ui(&snap);
         assert!(!ui_snap.text.contains(&tok), "raw token leaked in UI text");
@@ -15808,6 +16099,8 @@ mod tests {
                 initial_images: None,
                 subagent_exec: None,
                 tool_allowlist: None,
+                allowed_tools: &[],
+                disallowed_tools: &[],
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -15836,6 +16129,133 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("kova-eng-test-{tag}-{nanos}"));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn persona_tool_policy_blocks_disallowed_and_manages_allowlists() {
+        let allow = vec!["read_file".to_string(), "search_text".to_string()];
+        assert!(tool_permitted_by_persona("read_file", &allow, &[]));
+        assert!(tool_permitted_by_persona("search_text", &allow, &[]));
+        assert!(!tool_permitted_by_persona("write_file", &allow, &[]));
+        assert!(!tool_permitted_by_persona("run_command", &allow, &[]));
+        let deny = vec!["run_command".to_string()];
+        assert!(tool_permitted_by_persona("read_file", &allow, &deny));
+        assert!(!tool_permitted_by_persona("run_command", &[], &deny));
+        assert!(!tool_permitted_by_persona("mcp_github_list", &[], &["mcp_github_*".into()]));
+        assert!(tool_permitted_by_persona("mcp_git_list", &[], &["mcp_github_*".into()]));
+
+        let defs = tool_definitions_openai_with_mcp(&[]);
+        let filtered = filter_tools_by_persona(defs, &allow, &[]);
+        let names: Vec<String> = filtered
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.pointer("/function/name").and_then(Value::as_str))
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(names, vec!["read_file", "search_text"]);
+        let denied = filter_tools_by_persona(tool_definitions_openai_with_mcp(&[]), &[], &deny);
+        assert!(!denied
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t.pointer("/function/name").and_then(Value::as_str) == Some("run_command")));
+    }
+
+    #[test]
+    fn persona_permission_mode_is_capped_by_global_policy() {
+        assert_eq!(
+            cap_permission_mode(PermissionMode::Bypass, PermissionMode::Ask),
+            PermissionMode::Ask
+        );
+        assert_eq!(
+            cap_permission_mode(PermissionMode::AcceptEdits, PermissionMode::Ask),
+            PermissionMode::Ask
+        );
+        assert_eq!(
+            cap_permission_mode(PermissionMode::Plan, PermissionMode::Bypass),
+            PermissionMode::Plan
+        );
+        assert_eq!(
+            cap_permission_mode(PermissionMode::AcceptEdits, PermissionMode::AcceptEdits),
+            PermissionMode::AcceptEdits
+        );
+    }
+
+    #[test]
+    fn persona_policy_gates_execution_in_agent_loop() {
+        let repo = temp_repo("persona-gate");
+        let cancelled = AtomicBool::new(false);
+        let active_child = Arc::new(Mutex::new(None));
+        let allowed = vec!["read_file".to_string(), "search_text".to_string()];
+        let mut step = 0usize;
+        let res = run_agent_loop_with_options(
+            ApiProtocol::OpenAiCompat,
+            &repo,
+            "company",
+            "s-persona-gate",
+            None,
+            &[],
+            &[],
+            "x",
+            5,
+            &cancelled,
+            false,
+            PermissionMode::Bypass,
+            LoopOptions {
+                active_child: &active_child,
+                max_total_tokens: 1_000_000,
+                enforce_persisted_budget: false,
+                saw_untrusted_flag: None,
+                skip_initial_user_prompt_event: false,
+                fallback_from: None,
+                last_event_seq: None,
+                on_tool_chunk: None,
+                steer_queue: None,
+                ask_user: None,
+                pricing: None,
+                effort_override: None,
+                on_retry_notice: None,
+                initial_images: None,
+                subagent_exec: None,
+                tool_allowlist: None,
+                allowed_tools: &allowed,
+                disallowed_tools: &[],
+            },
+            |_, _| ApprovalDecision::Approve,
+            |_| {
+                step += 1;
+                Ok(match step {
+                    1 => plain_turn_response(
+                        String::new(),
+                        vec![
+                            ToolCall {
+                                id: "w1".into(),
+                                name: "write_file".into(),
+                                args: json!({"path": "blocked.txt", "content": "nope"}),
+                            },
+                            ToolCall {
+                                id: "r1".into(),
+                                name: "run_command".into(),
+                                args: json!({"command": "echo nope"}),
+                            },
+                        ],
+                        1,
+                        1,
+                    ),
+                    _ => plain_turn_response("done".into(), vec![], 1, 1),
+                })
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        assert_eq!(res.status, EngineRunStatus::Completed);
+        assert_eq!(res.tool_calls.len(), 2);
+        assert!(!res.tool_calls[0].ok);
+        assert!(res.tool_calls[0].output.contains("not permitted"));
+        assert!(!res.tool_calls[1].ok);
+        assert!(!repo.join("blocked.txt").exists());
+        let _ = fs::remove_dir_all(&repo);
     }
 
     #[test]
@@ -15909,6 +16329,8 @@ mod tests {
                 initial_images: None,
                 subagent_exec: None,
                 tool_allowlist: None,
+                allowed_tools: &[],
+                disallowed_tools: &[],
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -15980,6 +16402,8 @@ mod tests {
                 initial_images: None,
                 subagent_exec: None,
                 tool_allowlist: None,
+                allowed_tools: &[],
+                disallowed_tools: &[],
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -17133,6 +17557,8 @@ mod tests {
                 initial_images: None,
                 subagent_exec: None,
                 tool_allowlist: None,
+                allowed_tools: &[],
+                disallowed_tools: &[],
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -17204,6 +17630,8 @@ mod tests {
             &[json!({ "role": "user", "content": "hi" })],
             &[],
             ToolTier::None,
+            &[],
+            &[],
             None,
             "k",
             "local",
@@ -17226,6 +17654,8 @@ mod tests {
             &[json!({ "role": "user", "content": "hi" })],
             &[],
             ToolTier::None,
+            &[],
+            &[],
             None,
             "k",
             "local",
@@ -17775,6 +18205,8 @@ mod tests {
                 initial_images: None,
                 subagent_exec: None,
                 tool_allowlist: None,
+                allowed_tools: &[],
+                disallowed_tools: &[],
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -18432,6 +18864,8 @@ mod tests {
                 initial_images: None,
                 subagent_exec: None,
                 tool_allowlist: None,
+                allowed_tools: &[],
+                disallowed_tools: &[],
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -18509,6 +18943,8 @@ mod tests {
                 initial_images: None,
                 subagent_exec: None,
                 tool_allowlist: None,
+                allowed_tools: &[],
+                disallowed_tools: &[],
             },
             |_, _| ApprovalDecision::Approve,
             |_msgs| {
@@ -18759,6 +19195,8 @@ mod tests {
                 initial_images: None,
                 subagent_exec: None,
                 tool_allowlist: None,
+                allowed_tools: &[],
+                disallowed_tools: &[],
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -19048,6 +19486,8 @@ mod tests {
                 initial_images: None,
                 subagent_exec: None,
                 tool_allowlist: None,
+                allowed_tools: &[],
+                disallowed_tools: &[],
             },
             |_, _| ApprovalDecision::Approve,
             |_| Ok(plain_turn_response("hi".into(), vec![], 12, 8)),
@@ -20052,6 +20492,8 @@ mod tests {
                 initial_images: None,
                 subagent_exec: None,
                 tool_allowlist: None,
+                allowed_tools: &[],
+                disallowed_tools: &[],
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -20333,6 +20775,8 @@ mod tests {
                 initial_images: None,
                 subagent_exec: None,
                 tool_allowlist: None,
+                allowed_tools: &[],
+                disallowed_tools: &[],
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -20458,6 +20902,8 @@ mod tests {
                 initial_images: None,
                 subagent_exec: None,
                 tool_allowlist: None,
+                allowed_tools: &[],
+                disallowed_tools: &[],
             },
             |_, _| ApprovalDecision::Approve,
             |_| {

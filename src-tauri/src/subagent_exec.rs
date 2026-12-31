@@ -239,6 +239,8 @@ where
             initial_images: None,
             subagent_exec: ctx,
             tool_allowlist,
+            allowed_tools: &[],
+            disallowed_tools: &[],
         };
 
         let cancel_for_model = Arc::clone(&child_cancel);
