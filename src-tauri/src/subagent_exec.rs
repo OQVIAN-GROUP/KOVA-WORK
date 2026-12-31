@@ -411,6 +411,7 @@ mod tests {
             tool_args_errors: Vec::new(),
             incomplete: None,
             truncated: false,
+            provider_state: Default::default(),
         }
     }
 

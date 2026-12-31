@@ -541,6 +541,16 @@ pub struct FileChange {
     pub diff: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TurnProviderState {
+    /// OpenAI-compatible reasoning chain (`reasoning_content` / `reasoning`) echoed on assistant tool-call turns (DeepSeek R1/V3.2, Kimi K2.5, GLM-4.5+/5, Qwen3).
+    pub reasoning_content: Option<String>,
+    /// Anthropic extended-thinking blocks (`thinking` with `signature`, or `redacted_thinking`) echoed verbatim before `tool_use`.
+    pub anthropic_thinking_blocks: Vec<Value>,
+    /// Gemini 2.5/3 `thoughtSignature` keyed by `ToolCall.id`, echoed on `functionCall` parts in multi-turn tool loops.
+    pub gemini_thought_signatures: HashMap<String, String>,
+}
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct TurnResponse {
     pub text: String,
@@ -559,6 +569,9 @@ pub struct TurnResponse {
     /// Set when the provider stopped because the reply hit the output token limit.
     #[serde(skip)]
     pub truncated: bool,
+    /// Protocol-native reasoning / thought-signature state echoed on subsequent tool-call turns.
+    #[serde(skip)]
+    pub provider_state: TurnProviderState,
 }
 
 #[cfg(test)]
@@ -578,6 +591,7 @@ fn plain_turn_response(
         tool_args_errors: Vec::new(),
         incomplete: None,
         truncated: false,
+        provider_state: TurnProviderState::default(),
     }
 }
 
@@ -2399,6 +2413,144 @@ pub(crate) fn tool_definitions_gemini_for_tier(
     tool_definitions_gemini_for_tier_policy(dynamic_mcp, tier, &[], &[])
 }
 
+pub(crate) fn sanitize_tool_schema_for_gemini(schema: &Value) -> Value {
+    fn clean(v: &Value) -> Value {
+        let Some(obj) = v.as_object() else {
+            return v.clone();
+        };
+        const STRIP_KEYS: &[&str] = &[
+            "$schema",
+            "$id",
+            "$ref",
+            "$defs",
+            "definitions",
+            "additionalProperties",
+            "default",
+            "examples",
+            "title",
+            "exclusiveMinimum",
+            "exclusiveMaximum",
+            "multipleOf",
+            "patternProperties",
+            "unevaluatedProperties",
+            "propertyNames",
+            "minProperties",
+            "maxProperties",
+        ];
+        let mut out = serde_json::Map::new();
+        let mut nullable = obj
+            .get("nullable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let const_val = obj.get("const").cloned();
+
+        for (k, val) in obj {
+            if STRIP_KEYS.contains(&k.as_str()) || k == "const" || k == "nullable" {
+                continue;
+            }
+            if k == "type" {
+                if let Some(arr) = val.as_array() {
+                    let mut non_null: Vec<String> = Vec::new();
+                    for item in arr {
+                        if let Some(t) = item.as_str() {
+                            if t == "null" {
+                                nullable = true;
+                            } else {
+                                non_null.push(t.to_string());
+                            }
+                        }
+                    }
+                    let chosen = non_null
+                        .into_iter()
+                        .next()
+                        .unwrap_or_else(|| "string".to_string());
+                    out.insert("type".into(), Value::String(chosen));
+                } else {
+                    out.insert("type".into(), val.clone());
+                }
+                continue;
+            }
+            if k == "anyOf" || k == "oneOf" {
+                if let Some(arr) = val.as_array() {
+                    let mut branches: Vec<Value> = Vec::new();
+                    for b in arr {
+                        let is_null = b
+                            .get("type")
+                            .and_then(Value::as_str)
+                            .is_some_and(|t| t == "null");
+                        if is_null {
+                            nullable = true;
+                        } else {
+                            branches.push(clean(b));
+                        }
+                    }
+                    if branches.len() == 1 {
+                        if let Some(single) = branches.into_iter().next() {
+                            if let Some(single_obj) = single.as_object() {
+                                for (sk, sv) in single_obj {
+                                    out.entry(sk.clone()).or_insert_with(|| sv.clone());
+                                }
+                            }
+                        }
+                    } else if !branches.is_empty() {
+                        out.insert("anyOf".into(), Value::Array(branches));
+                    }
+                }
+                continue;
+            }
+            if k == "properties" {
+                if let Some(props) = val.as_object() {
+                    let mut cleaned_props = serde_json::Map::new();
+                    for (pk, pv) in props {
+                        cleaned_props.insert(pk.clone(), clean(pv));
+                    }
+                    out.insert("properties".into(), Value::Object(cleaned_props));
+                }
+                continue;
+            }
+            if k == "items" {
+                out.insert("items".into(), clean(val));
+                continue;
+            }
+            out.insert(k.clone(), val.clone());
+        }
+
+        if let Some(cv) = const_val {
+            out.entry("enum".to_string())
+                .or_insert_with(|| Value::Array(vec![cv]));
+        }
+        if nullable {
+            out.insert("nullable".into(), Value::Bool(true));
+        }
+        if out.contains_key("properties") && !out.contains_key("type") {
+            out.insert("type".into(), Value::String("object".into()));
+        }
+        if let (Some(Value::Array(req)), Some(Value::Object(props))) =
+            (out.get("required").cloned(), out.get("properties"))
+        {
+            let filtered: Vec<Value> = req
+                .into_iter()
+                .filter(|r| r.as_str().is_some_and(|name| props.contains_key(name)))
+                .collect();
+            if filtered.is_empty() {
+                out.remove("required");
+            } else {
+                out.insert("required".into(), Value::Array(filtered));
+            }
+        }
+        Value::Object(out)
+    }
+
+    let mut sanitized = clean(schema);
+    if let Some(obj) = sanitized.as_object_mut() {
+        obj.entry("type".to_string())
+            .or_insert_with(|| Value::String("object".into()));
+        sanitized
+    } else {
+        json!({ "type": "object", "properties": {} })
+    }
+}
+
 pub(crate) fn tool_definitions_gemini_for_tier_policy(
     dynamic_mcp: &[MountedMcpTool],
     tier: ToolTier,
@@ -2419,10 +2571,11 @@ pub(crate) fn tool_definitions_gemini_for_tier_policy(
         .into_iter()
         .filter_map(|item| {
             let f = item.get("function")?;
+            let params = sanitize_tool_schema_for_gemini(f.get("parameters")?);
             Some(json!({
                 "name": f.get("name")?.clone(),
                 "description": f.get("description")?.clone(),
-                "parameters": f.get("parameters")?.clone(),
+                "parameters": params,
             }))
         })
         .collect();
@@ -2651,6 +2804,14 @@ pub(crate) fn prune_stale_tool_outputs(
                 }
             }
             _ => {
+                if msg.get("role").and_then(Value::as_str) == Some("assistant") {
+                    if let Some(obj) = msg.as_object_mut() {
+                        if obj.remove("reasoning_content").is_some() {
+                            pruned += 1;
+                        }
+                    }
+                    continue;
+                }
                 if msg.get("role").and_then(Value::as_str) == Some("user") {
                     if let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) {
                         for b in blocks {
@@ -2717,16 +2878,28 @@ fn compact_messages_to_budget(protocol: ApiProtocol, messages: &mut [Value], max
                 }
             }
             ApiProtocol::Anthropic => {
-                if msg.get("role").and_then(Value::as_str) != Some("user") {
-                    continue;
-                }
-                if let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) {
-                    for b in blocks {
-                        if b.get("type").and_then(Value::as_str) == Some("tool_result") {
-                            if let Some(c) = b.get_mut("content") {
-                                if c.as_str().is_some_and(|s| s.len() > marker.len()) {
-                                    *c = Value::String(marker.to_string());
-                                    changed = true;
+                if msg.get("role").and_then(Value::as_str) == Some("assistant") {
+                    if let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) {
+                        let old_len = blocks.len();
+                        blocks.retain(|b| {
+                            !matches!(
+                                b.get("type").and_then(Value::as_str),
+                                Some("thinking") | Some("redacted_thinking")
+                            )
+                        });
+                        if blocks.len() != old_len {
+                            changed = true;
+                        }
+                    }
+                } else if msg.get("role").and_then(Value::as_str) == Some("user") {
+                    if let Some(blocks) = msg.get_mut("content").and_then(Value::as_array_mut) {
+                        for b in blocks {
+                            if b.get("type").and_then(Value::as_str) == Some("tool_result") {
+                                if let Some(c) = b.get_mut("content") {
+                                    if c.as_str().is_some_and(|s| s.len() > marker.len()) {
+                                        *c = Value::String(marker.to_string());
+                                        changed = true;
+                                    }
                                 }
                             }
                         }
@@ -2734,13 +2907,18 @@ fn compact_messages_to_budget(protocol: ApiProtocol, messages: &mut [Value], max
                 }
             }
             _ => {
-                if msg.get("role").and_then(Value::as_str) != Some("tool") {
-                    continue;
-                }
-                if let Some(c) = msg.get_mut("content") {
-                    if c.as_str().is_some_and(|s| s.len() > marker.len()) {
-                        *c = Value::String(marker.to_string());
-                        changed = true;
+                if msg.get("role").and_then(Value::as_str) == Some("assistant") {
+                    if let Some(obj) = msg.as_object_mut() {
+                        if obj.remove("reasoning_content").is_some() {
+                            changed = true;
+                        }
+                    }
+                } else if msg.get("role").and_then(Value::as_str) == Some("tool") {
+                    if let Some(c) = msg.get_mut("content") {
+                        if c.as_str().is_some_and(|s| s.len() > marker.len()) {
+                            *c = Value::String(marker.to_string());
+                            changed = true;
+                        }
                     }
                 }
             }
@@ -5540,16 +5718,22 @@ pub(crate) fn execute_tool_with_runtime_for_session(
             }
             let text = String::from_utf8(raw).map_err(|e| format!("read failed: {e}"))?;
             let count = text.matches(target_str).count();
-            let mut matched_fuzzy = false;
+            let mut fuzzy_note: Option<&'static str> = None;
             let updated = if count == 0 && !replace_all {
-                if let Some((start, end)) = find_unique_trimmed_line_span(&text, target_str) {
-                    matched_fuzzy = true;
-                    format!("{}{}{}", &text[..start], replacement, &text[end..])
-                } else {
-                    let hint = find_nearest_line_hint(&text, target_str)
-                        .map(|n| format!(" (first line of target appears near L{n})"))
-                        .unwrap_or_default();
-                    return Err(format!("Target text not found in {rel}{hint}. Tip: call read_file with startLine/endLine to verify exact text, or call edit_file with startLine/endLine and replacement."));
+                match find_unique_fuzzy_edit_match(&text, target_str, replacement) {
+                    Ok(Some(m)) => {
+                        fuzzy_note = Some(m.tier);
+                        format!("{}{}{}", &text[..m.start], m.replacement, &text[m.end..])
+                    }
+                    Err(ambig) => {
+                        return Err(format!("{ambig} in {rel}; provide more surrounding context"));
+                    }
+                    Ok(None) => {
+                        let hint = find_nearest_line_hint(&text, target_str)
+                            .map(|n| format!(" (first line of target appears near L{n})"))
+                            .unwrap_or_default();
+                        return Err(format!("Target text not found in {rel}{hint}. Tip: call read_file with startLine/endLine to verify exact text, or call edit_file with startLine/endLine and replacement."));
+                    }
                 }
             } else if count == 0 {
                 return Err(format!("Target text not found in {rel}. Tip: call read_file with startLine/endLine to verify exact text and whitespace before retrying."));
@@ -5579,8 +5763,8 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 ));
             }
             fs::write(&path, updated.as_bytes()).map_err(|e| format!("write failed: {e}"))?;
-            let mut msg = if matched_fuzzy {
-                format!("Replaced 1 occurrence(s) in {rel} (matched with trailing-whitespace tolerance)")
+            let mut msg = if let Some(tier) = fuzzy_note {
+                format!("Replaced 1 occurrence(s) in {rel} (matched with {tier})")
             } else {
                 format!("Replaced {count} occurrence(s) in {rel}")
             };
@@ -7907,6 +8091,268 @@ pub(crate) fn extract_fenced_json_tool_calls(text: &str) -> (String, Vec<ToolCal
     (cleaned.trim().to_string(), calls)
 }
 
+struct FuzzyEditMatch {
+    start: usize,
+    end: usize,
+    replacement: String,
+    tier: &'static str,
+}
+
+fn leading_whitespace_prefix(line: &str) -> &str {
+    let end = line
+        .char_indices()
+        .find(|(_, c)| !matches!(*c, ' ' | '\t'))
+        .map(|(i, _)| i)
+        .unwrap_or(line.len());
+    &line[..end]
+}
+
+fn common_indent_prefix<'a>(lines: &[&'a str]) -> &'a str {
+    let mut common: Option<&str> = None;
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let ws = leading_whitespace_prefix(line);
+        common = Some(match common {
+            None => ws,
+            Some(prev) => {
+                let mut n = 0;
+                for (a, b) in prev.bytes().zip(ws.bytes()) {
+                    if a == b {
+                        n += 1;
+                    } else {
+                        break;
+                    }
+                }
+                &prev[..n]
+            }
+        });
+    }
+    common.unwrap_or("")
+}
+
+fn normalize_line_endings(s: &str, use_crlf: bool) -> String {
+    let lf = s.replace("\r\n", "\n");
+    if use_crlf {
+        lf.replace('\n', "\r\n")
+    } else {
+        lf
+    }
+}
+
+fn dice_bigram_similarity(a: &str, b: &str) -> f64 {
+    let collapse = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let ca = collapse(a);
+    let cb = collapse(b);
+    if ca == cb {
+        return 1.0;
+    }
+    let ab: Vec<char> = ca.chars().collect();
+    let bb: Vec<char> = cb.chars().collect();
+    if ab.len() < 2 || bb.len() < 2 {
+        return 0.0;
+    }
+    let mut a_counts: HashMap<(char, char), usize> = HashMap::new();
+    for w in ab.windows(2) {
+        *a_counts.entry((w[0], w[1])).or_insert(0) += 1;
+    }
+    let mut hits = 0usize;
+    for w in bb.windows(2) {
+        if let Some(c) = a_counts.get_mut(&(w[0], w[1])) {
+            if *c > 0 {
+                *c -= 1;
+                hits += 1;
+            }
+        }
+    }
+    let total = (ab.len() - 1) + (bb.len() - 1);
+    (2.0 * hits as f64) / (total as f64)
+}
+
+fn line_offsets_with_text(text: &str) -> Vec<(usize, usize, &str)> {
+    let mut offsets: Vec<(usize, usize, &str)> = Vec::new();
+    let mut pos = 0usize;
+    for chunk in text.split_inclusive('\n') {
+        let len = chunk.len();
+        let line = chunk.strip_suffix('\n').unwrap_or(chunk);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        offsets.push((pos, pos + len, line));
+        pos += len;
+    }
+    if pos < text.len() {
+        offsets.push((pos, text.len(), &text[pos..]));
+    }
+    offsets
+}
+
+fn find_unique_fuzzy_edit_match(
+    text: &str,
+    target: &str,
+    replacement: &str,
+) -> Result<Option<FuzzyEditMatch>, String> {
+    let use_crlf = text.contains("\r\n");
+    let target_has_crlf = target.contains("\r\n");
+    // Tier 1: CRLF/LF line-ending normalized match.
+    if use_crlf != target_has_crlf {
+        let norm_target = normalize_line_endings(target, use_crlf);
+        let cnt = text.matches(&norm_target).count();
+        if cnt > 1 {
+            return Err(format!(
+                "Target text matches {cnt} locations (line-ending tolerance)"
+            ));
+        }
+        if cnt == 1 {
+            if let Some(start) = text.find(&norm_target) {
+                let end = start + norm_target.len();
+                return Ok(Some(FuzzyEditMatch {
+                    start,
+                    end,
+                    replacement: normalize_line_endings(replacement, use_crlf),
+                    tier: "line-ending tolerance",
+                }));
+            }
+        }
+    }
+
+    // Tier 2: Trailing-whitespace line-trimmed match.
+    if let Some((start, end)) = find_unique_trimmed_line_span(text, target) {
+        return Ok(Some(FuzzyEditMatch {
+            start,
+            end,
+            replacement: normalize_line_endings(replacement, use_crlf),
+            tier: "trailing-whitespace tolerance",
+        }));
+    }
+
+    let target_lines: Vec<&str> = target
+        .lines()
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect();
+    if target_lines.is_empty() || target_lines.iter().all(|l| l.trim().is_empty()) {
+        return Ok(None);
+    }
+    let offsets = line_offsets_with_text(text);
+    let tlen = target_lines.len();
+    if offsets.len() < tlen {
+        return Ok(None);
+    }
+
+    // Tier 3: Indentation-flexible (common-indent normalized) match.
+    let target_base = common_indent_prefix(&target_lines);
+    let target_norm: Vec<&str> = target_lines
+        .iter()
+        .map(|l| {
+            if l.trim().is_empty() {
+                ""
+            } else {
+                l.strip_prefix(target_base).unwrap_or(l).trim_end()
+            }
+        })
+        .collect();
+    let mut indent_matches: Vec<(usize, usize, String)> = Vec::new();
+    for i in 0..=(offsets.len() - tlen) {
+        let win_lines: Vec<&str> = offsets[i..i + tlen].iter().map(|o| o.2).collect();
+        let win_base = common_indent_prefix(&win_lines);
+        let ok = (0..tlen).all(|j| {
+            if target_norm[j].is_empty() {
+                win_lines[j].trim().is_empty()
+            } else {
+                win_lines[j]
+                    .strip_prefix(win_base)
+                    .unwrap_or(win_lines[j])
+                    .trim_end()
+                    == target_norm[j]
+            }
+        });
+        if ok {
+            let start = offsets[i].0;
+            let raw_end = offsets[i + tlen - 1].1;
+            let end = if target.ends_with('\n') {
+                raw_end
+            } else {
+                start + text[start..raw_end].trim_end_matches(&['\r', '\n'][..]).len()
+            };
+            indent_matches.push((start, end, win_base.to_string()));
+        }
+    }
+    if indent_matches.len() > 1 {
+        return Err(format!(
+            "Target text matches {} locations (indentation tolerance)",
+            indent_matches.len()
+        ));
+    }
+    if let Some((start, end, win_base)) = indent_matches.into_iter().next() {
+        let reindented_lines: Vec<String> = replacement
+            .lines()
+            .map(|l| {
+                let l = l.strip_suffix('\r').unwrap_or(l);
+                if l.trim().is_empty() {
+                    String::new()
+                } else {
+                    let stripped = l.strip_prefix(target_base).unwrap_or(l);
+                    format!("{win_base}{stripped}")
+                }
+            })
+            .collect();
+        let eol = if use_crlf { "\r\n" } else { "\n" };
+        let mut repl = reindented_lines.join(eol);
+        if replacement.ends_with('\n') && !repl.ends_with('\n') {
+            repl.push_str(eol);
+        }
+        return Ok(Some(FuzzyEditMatch {
+            start,
+            end,
+            replacement: repl,
+            tier: "indentation tolerance",
+        }));
+    }
+
+    // Tier 4: Block-anchor unique match (>= 3 lines, first & last line match trimmed, middle similarity >= 0.70).
+    if tlen >= 3 {
+        let first_t = target_lines[0].trim();
+        let last_t = target_lines[tlen - 1].trim();
+        if !first_t.is_empty() && !last_t.is_empty() {
+            let mut anchor_matches: Vec<(usize, usize)> = Vec::new();
+            for i in 0..=(offsets.len() - tlen) {
+                if offsets[i].2.trim() != first_t || offsets[i + tlen - 1].2.trim() != last_t {
+                    continue;
+                }
+                let mid_count = tlen - 2;
+                let sim_sum: f64 = (1..tlen - 1)
+                    .map(|j| dice_bigram_similarity(offsets[i + j].2, target_lines[j]))
+                    .sum();
+                if (sim_sum / mid_count as f64) >= 0.70 {
+                    let start = offsets[i].0;
+                    let raw_end = offsets[i + tlen - 1].1;
+                    let end = if target.ends_with('\n') {
+                        raw_end
+                    } else {
+                        start + text[start..raw_end].trim_end_matches(&['\r', '\n'][..]).len()
+                    };
+                    anchor_matches.push((start, end));
+                }
+            }
+            if anchor_matches.len() > 1 {
+                return Err(format!(
+                    "Target text matches {} locations (block-anchor tolerance)",
+                    anchor_matches.len()
+                ));
+            }
+            if let Some((start, end)) = anchor_matches.into_iter().next() {
+                return Ok(Some(FuzzyEditMatch {
+                    start,
+                    end,
+                    replacement: normalize_line_endings(replacement, use_crlf),
+                    tier: "block-anchor tolerance",
+                }));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
 fn find_unique_trimmed_line_span(text: &str, target: &str) -> Option<(usize, usize)> {
     let target_lines: Vec<&str> = target.lines().map(str::trim_end).collect();
     if target_lines.is_empty() {
@@ -8085,6 +8531,7 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
             let mut text = String::new();
             let mut calls = Vec::new();
             let mut tool_args_errors = Vec::new();
+            let mut provider_state = TurnProviderState::default();
             if let Some(parts) = cand
                 .and_then(|c| c.get("content"))
                 .and_then(|c| c.get("parts"))
@@ -8105,6 +8552,16 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                             .to_string();
                         if !name.is_empty() {
                             let id = format!("gem_{}", i + 1);
+                            if let Some(sig) = part
+                                .get("thoughtSignature")
+                                .or_else(|| part.get("thought_signature"))
+                                .and_then(Value::as_str)
+                                .filter(|s| !s.is_empty())
+                            {
+                                provider_state
+                                    .gemini_thought_signatures
+                                    .insert(id.clone(), sig.to_string());
+                            }
                             let args = match fc.get("args") {
                                 None => json!({}),
                                 Some(Value::String(s)) => match parse_tool_args_json(s) {
@@ -8170,6 +8627,7 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                 cache_creation_tokens: 0,
                 incomplete: None,
                 truncated: is_truncation_finish_reason(protocol, finish_reason),
+                provider_state,
             })
         }
         ApiProtocol::Anthropic => {
@@ -8177,9 +8635,13 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
             let mut text = String::new();
             let mut calls = Vec::new();
             let mut tool_args_errors = Vec::new();
+            let mut provider_state = TurnProviderState::default();
             if let Some(blocks) = val.get("content").and_then(Value::as_array) {
                 for b in blocks {
                     match b.get("type").and_then(Value::as_str) {
+                        Some("thinking") | Some("redacted_thinking") => {
+                            provider_state.anthropic_thinking_blocks.push(b.clone());
+                        }
                         Some("text") => {
                             if let Some(t) = b.get("text").and_then(Value::as_str) {
                                 if !text.is_empty() {
@@ -8272,6 +8734,7 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                     .unwrap_or(0),
                 incomplete: None,
                 truncated: is_truncation_finish_reason(protocol, stop_reason),
+                provider_state,
             })
         }
         _ => {
@@ -8284,6 +8747,15 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
             let msg = choice
                 .get("message")
                 .ok_or_else(|| "Model response missing choices[0].message".to_string())?;
+            let provider_state = TurnProviderState {
+                reasoning_content: msg
+                    .get("reasoning_content")
+                    .or_else(|| msg.get("reasoning"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string),
+                ..Default::default()
+            };
             let mut text = msg
                 .get("content")
                 .and_then(Value::as_str)
@@ -8373,6 +8845,7 @@ pub fn parse_turn_response(protocol: ApiProtocol, raw_json: &str) -> Result<Turn
                 cache_creation_tokens: 0,
                 incomplete: None,
                 truncated: is_truncation_finish_reason(protocol, finish_reason),
+                provider_state,
             })
         }
     }
@@ -8497,6 +8970,9 @@ struct SseTurnAccumulator {
     parse_error: Option<String>,
     saw_terminal: bool,
     reasoning: String,
+    raw_reasoning: String,
+    gemini_thought_signatures: HashMap<String, String>,
+    anth_thinking: BTreeMap<usize, Value>,
 }
 
 const MAX_REASONING_BYTES: usize = 256 * 1024;
@@ -8566,6 +9042,20 @@ impl SseTurnAccumulator {
         };
         if let Some(r) = extract_sse_reasoning_delta(protocol, &val) {
             self.push_reasoning_capped(&r);
+            if protocol == ApiProtocol::OpenAiCompat {
+                let remain = MAX_REASONING_BYTES.saturating_sub(self.raw_reasoning.len());
+                if remain > 0 {
+                    if r.len() <= remain {
+                        self.raw_reasoning.push_str(&r);
+                    } else {
+                        let mut cut = remain;
+                        while cut > 0 && !r.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        self.raw_reasoning.push_str(&r[..cut]);
+                    }
+                }
+            }
         }
         let parsed = parse_sse_data_line(protocol, trimmed);
         if !parsed.delta.is_empty() {
@@ -8600,7 +9090,19 @@ impl SseTurnAccumulator {
                 let idx = val.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                 if kind == "content_block_start" {
                     if let Some(cb) = val.get("content_block") {
-                        if cb.get("type").and_then(Value::as_str) == Some("tool_use") {
+                        let ctype = cb.get("type").and_then(Value::as_str).unwrap_or("");
+                        if ctype == "thinking" {
+                            self.anth_thinking.insert(
+                                idx,
+                                json!({
+                                    "type": "thinking",
+                                    "thinking": cb.get("thinking").and_then(Value::as_str).unwrap_or(""),
+                                    "signature": cb.get("signature").and_then(Value::as_str).unwrap_or(""),
+                                }),
+                            );
+                        } else if ctype == "redacted_thinking" {
+                            self.anth_thinking.insert(idx, cb.clone());
+                        } else if ctype == "tool_use" {
                             let mut announce_name: Option<String> = None;
                             let entry = self.anth_calls.entry(idx).or_default();
                             if let Some(id) = cb.get("id").and_then(Value::as_str) {
@@ -8619,7 +9121,8 @@ impl SseTurnAccumulator {
                     }
                 } else if kind == "content_block_delta" {
                     if let Some(delta) = val.get("delta") {
-                        if delta.get("type").and_then(Value::as_str) == Some("input_json_delta") {
+                        let dtype = delta.get("type").and_then(Value::as_str).unwrap_or("");
+                        if dtype == "input_json_delta" {
                             if let Some(frag) = delta.get("partial_json").and_then(Value::as_str) {
                                 let buf = &mut self.anth_calls.entry(idx).or_default().args_buf;
                                 if buf.len().saturating_add(frag.len()) <= MAX_STREAM_TEXT_BYTES {
@@ -8628,6 +9131,35 @@ impl SseTurnAccumulator {
                                     self.parse_error = Some(
                                         "Tool call argument stream exceeded 512 KB cap".into(),
                                     );
+                                }
+                            }
+                        } else if dtype == "thinking_delta" {
+                            if let Some(frag) = delta.get("thinking").and_then(Value::as_str) {
+                                let entry = self.anth_thinking.entry(idx).or_insert_with(|| {
+                                    json!({ "type": "thinking", "thinking": "", "signature": "" })
+                                });
+                                if let Some(s) = entry.get("thinking").and_then(Value::as_str) {
+                                    let remain = MAX_REASONING_BYTES.saturating_sub(s.len());
+                                    if remain > 0 {
+                                        let mut cut = frag.len().min(remain);
+                                        while cut > 0 && !frag.is_char_boundary(cut) {
+                                            cut -= 1;
+                                        }
+                                        let mut next = s.to_string();
+                                        next.push_str(&frag[..cut]);
+                                        entry["thinking"] = Value::String(next);
+                                    }
+                                }
+                            }
+                        } else if dtype == "signature_delta" {
+                            if let Some(frag) = delta.get("signature").and_then(Value::as_str) {
+                                let entry = self.anth_thinking.entry(idx).or_insert_with(|| {
+                                    json!({ "type": "thinking", "thinking": "", "signature": "" })
+                                });
+                                if let Some(s) = entry.get("signature").and_then(Value::as_str) {
+                                    let mut next = s.to_string();
+                                    next.push_str(frag);
+                                    entry["signature"] = Value::String(next);
                                 }
                             }
                         }
@@ -8677,6 +9209,15 @@ impl SseTurnAccumulator {
                                 let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
                                 if !name.is_empty() {
                                     let id = format!("gem_{}", self.gemini_calls.len() + 1);
+                                    if let Some(sig) = part
+                                        .get("thoughtSignature")
+                                        .or_else(|| part.get("thought_signature"))
+                                        .and_then(Value::as_str)
+                                        .filter(|s| !s.is_empty())
+                                    {
+                                        self.gemini_thought_signatures
+                                            .insert(id.clone(), sig.to_string());
+                                    }
                                     self.gemini_calls.push(ToolCall { id, name, args });
                                 }
                             }
@@ -8763,6 +9304,7 @@ impl SseTurnAccumulator {
                         .into(),
                 ),
                 truncated: false,
+                provider_state: TurnProviderState::default(),
             });
         }
         let mut tool_args_errors = Vec::new();
@@ -8835,6 +9377,23 @@ impl SseTurnAccumulator {
             !tool_args_errors.is_empty(),
             has_output,
         )?;
+        let anth_thinking_blocks: Vec<Value> = self
+            .anth_thinking
+            .into_values()
+            .filter(|b| match b.get("type").and_then(Value::as_str) {
+                Some("redacted_thinking") => true,
+                Some("thinking") => {
+                    !b.get("thinking").and_then(Value::as_str).unwrap_or("").is_empty()
+                        || !b.get("signature").and_then(Value::as_str).unwrap_or("").is_empty()
+                }
+                _ => false,
+            })
+            .collect();
+        let provider_state = TurnProviderState {
+            reasoning_content: (!self.raw_reasoning.is_empty()).then_some(self.raw_reasoning),
+            anthropic_thinking_blocks: anth_thinking_blocks,
+            gemini_thought_signatures: self.gemini_thought_signatures,
+        };
         Ok(TurnResponse {
             text: self.text,
             tool_calls,
@@ -8845,6 +9404,7 @@ impl SseTurnAccumulator {
             cache_creation_tokens: self.cache_creation_tokens,
             incomplete: None,
             truncated: is_truncation_finish_reason(protocol, self.finish_reason.as_deref()),
+            provider_state,
         })
     }
 }
@@ -8891,24 +9451,62 @@ fn extract_json_error_message(raw: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn openai_effort<'a>(provider: &str, model: &str, effort: Option<&'a str>) -> Option<&'a str> {
-    let lower = model.to_ascii_lowercase();
-    let supports_reasoning = lower.starts_with("o1")
+fn is_openai_developer_role_model(model: &str) -> bool {
+    let lower = model.trim().to_ascii_lowercase();
+    lower.starts_with("o1")
         || lower.starts_with("o3")
         || lower.starts_with("o4")
         || lower.starts_with("gpt-5")
-        || lower.contains("codex");
-    if !matches!(
-        provider,
-        "openai-api" | "openrouter" | "openrouter-api" | "openai-compatible"
-    ) || !supports_reasoning
+        || lower.contains("codex")
+}
+
+fn openai_effort<'a>(provider: &str, model: &str, effort: Option<&'a str>) -> Option<&'a str> {
+    let lower = model.to_ascii_lowercase();
+    let supports_openai_reasoning = is_openai_developer_role_model(&lower);
+    let is_frontier_non_free_reasoning = !is_free_model_id(&lower)
+        && (lower.contains("deepseek-r1")
+            || lower.contains("deepseek-reasoner")
+            || lower.contains("kimi-k2")
+            || lower.contains("glm-4.5")
+            || lower.contains("glm-4.6")
+            || lower.contains("glm-4.7")
+            || lower.contains("glm-5")
+            || lower.contains("qwen3"));
+    if supports_openai_reasoning
+        && matches!(
+            provider,
+            "openai-api" | "openrouter" | "openrouter-api" | "openai-compatible"
+        )
     {
-        return None;
+        return effort.filter(|e| {
+            matches!(*e, "low" | "medium" | "high")
+                || (*e == "minimal" && lower.starts_with("gpt-5"))
+        });
     }
-    effort.filter(|e| {
-        matches!(*e, "low" | "medium" | "high")
-            || (*e == "minimal" && lower.starts_with("gpt-5"))
-    })
+    if is_frontier_non_free_reasoning
+        && matches!(
+            provider,
+            "openai-compatible"
+                | "deepseek"
+                | "deepseek-api"
+                | "moonshot"
+                | "moonshot-api"
+                | "zai"
+                | "zai-api"
+                | "dashscope"
+                | "fireworks"
+                | "together"
+                | "groq"
+        )
+    {
+        return match effort {
+            Some("minimal") => Some("low"),
+            Some("max") => Some("high"),
+            Some(e @ ("low" | "medium" | "high")) => Some(e),
+            _ => None,
+        };
+    }
+    None
 }
 
 fn openrouter_reasoning_effort(effort: Option<&str>) -> Option<&'static str> {
@@ -9144,6 +9742,7 @@ fn dispatch_turn_http_with_reasoning(
                 "system": build_anthropic_cached_system(system_prompt),
                 "messages": apply_anthropic_message_cache(messages)
             });
+            let mut anth_effort_active = false;
             if matches!(provider_label, "anthropic-api" | "anthropic" | "claude")
                 && (lower_anth.contains("claude-3-7")
                     || lower_anth.contains("claude-3.7")
@@ -9156,6 +9755,7 @@ fn dispatch_turn_http_with_reasoning(
                     other => other.filter(|e| matches!(*e, "low" | "medium" | "high" | "max")),
                 } {
                     payload["output_config"] = json!({ "effort": effort });
+                    anth_effort_active = true;
                 }
             }
             if tool_tier != ToolTier::None {
@@ -9167,6 +9767,16 @@ fn dispatch_turn_http_with_reasoning(
                 );
                 apply_anthropic_tool_cache(&mut tools);
                 payload["tools"] = tools;
+                if anth_effort_active
+                    && !headers
+                        .iter()
+                        .any(|(k, _)| k.eq_ignore_ascii_case("anthropic-beta"))
+                {
+                    headers.push((
+                        "anthropic-beta".into(),
+                        "interleaved-thinking-2025-05-14".into(),
+                    ));
+                }
             }
             (format!("{base}/messages"), payload.to_string())
         }
@@ -9183,15 +9793,26 @@ fn dispatch_turn_http_with_reasoning(
                 .and_then(|url| url.host_str().map(str::to_owned))
                 .as_deref()
                 == Some("openrouter.ai");
+            let is_openai_host = tauri::Url::parse(&base)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+                .as_deref()
+                == Some("api.openai.com")
+                || provider_label == "openai-api";
             let is_openrouter_claude =
                 is_openrouter_host && model.to_ascii_lowercase().starts_with("anthropic/claude");
+            let system_role = if is_openai_host && is_openai_developer_role_model(model) {
+                "developer"
+            } else {
+                "system"
+            };
             let mut full_msgs = if is_openrouter_claude {
                 vec![json!({
                     "role": "system",
                     "content": [{ "type": "text", "text": system_prompt, "cache_control": { "type": "ephemeral" } }]
                 })]
             } else {
-                vec![json!({ "role": "system", "content": system_prompt })]
+                vec![json!({ "role": system_role, "content": system_prompt })]
             };
             full_msgs.extend_from_slice(messages);
             if is_openrouter_claude {
@@ -9231,14 +9852,15 @@ fn dispatch_turn_http_with_reasoning(
             } else if let Some(effort) = openai_effort(provider_label, model, effort) {
                 payload["reasoning_effort"] = json!(effort);
             }
-            let is_openai_host = tauri::Url::parse(&base)
-                .ok()
-                .and_then(|url| url.host_str().map(str::to_owned))
-                .as_deref()
-                == Some("api.openai.com")
-                || provider_label == "openai-api";
             if is_openai_host && !session_id.trim().is_empty() {
                 payload["prompt_cache_key"] = json!(format!("kova-{}", session_id.trim()));
+                let lower_oai = model.to_ascii_lowercase();
+                if lower_oai.starts_with("gpt-5")
+                    || lower_oai.starts_with("gpt-4.1")
+                    || lower_oai.contains("codex")
+                {
+                    payload["prompt_cache_retention"] = json!("24h");
+                }
             }
             if tool_tier != ToolTier::None {
                 let mut tools = filter_tools_for_tier_and_persona(
@@ -10667,6 +11289,377 @@ fn summarize_interrupted_progress(partial_text: &str, outcomes: &[ToolOutcome]) 
     Some(cap_utf8(&lines.join("\n"), 4000))
 }
 
+pub(crate) fn translate_messages_for_protocol(
+    from: ApiProtocol,
+    to: ApiProtocol,
+    messages: &[Value],
+) -> Vec<Value> {
+    if from == to {
+        return messages.to_vec();
+    }
+    enum CanonicalTurn {
+        UserText(String),
+        Assistant {
+            text: String,
+            tool_calls: Vec<(String, String, Value)>,
+        },
+        ToolResults(Vec<(String, String, String, bool)>),
+    }
+
+    let mut canonical: Vec<CanonicalTurn> = Vec::new();
+    let mut id_to_name: HashMap<String, String> = HashMap::new();
+    let mut gem_seq = 0usize;
+
+    for msg in messages {
+        match from {
+            ApiProtocol::Gemini => {
+                let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+                let parts = msg
+                    .get("parts")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                if role == "model" {
+                    let mut text = String::new();
+                    let mut tool_calls = Vec::new();
+                    for p in parts {
+                        if let Some(t) = p.get("text").and_then(Value::as_str) {
+                            if !text.is_empty() {
+                                text.push('\n');
+                            }
+                            text.push_str(t);
+                        } else if let Some(fc) = p.get("functionCall") {
+                            let name = fc
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let args = fc.get("args").cloned().unwrap_or_else(|| json!({}));
+                            if !name.is_empty() {
+                                gem_seq += 1;
+                                let id = format!("gem_{gem_seq}");
+                                id_to_name.insert(id.clone(), name.clone());
+                                tool_calls.push((id, name, args));
+                            }
+                        }
+                    }
+                    if !text.is_empty() || !tool_calls.is_empty() {
+                        canonical.push(CanonicalTurn::Assistant { text, tool_calls });
+                    }
+                } else {
+                    let mut text = String::new();
+                    let mut results = Vec::new();
+                    for p in parts {
+                        if let Some(t) = p.get("text").and_then(Value::as_str) {
+                            if !text.is_empty() {
+                                text.push('\n');
+                            }
+                            text.push_str(t);
+                        } else if let Some(fr) = p.get("functionResponse") {
+                            let name = fr
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let resp = fr.get("response");
+                            let ok = resp
+                                .and_then(|r| r.get("ok"))
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true);
+                            let out = resp
+                                .and_then(|r| r.get("output"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
+                            let matched_id = id_to_name
+                                .iter()
+                                .find(|(_, v)| v.as_str() == name.as_str())
+                                .map(|(k, _)| k.clone())
+                                .unwrap_or_else(|| format!("gem_res_{}", results.len() + 1));
+                            results.push((matched_id, name, out, !ok));
+                        }
+                    }
+                    if !results.is_empty() {
+                        canonical.push(CanonicalTurn::ToolResults(results));
+                    }
+                    if !text.is_empty() {
+                        canonical.push(CanonicalTurn::UserText(text));
+                    }
+                }
+            }
+            ApiProtocol::Anthropic => {
+                let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+                if role == "assistant" {
+                    let mut text = String::new();
+                    let mut tool_calls = Vec::new();
+                    if let Some(s) = msg.get("content").and_then(Value::as_str) {
+                        text.push_str(s);
+                    } else if let Some(blocks) = msg.get("content").and_then(Value::as_array) {
+                        for b in blocks {
+                            match b.get("type").and_then(Value::as_str) {
+                                Some("text") => {
+                                    if let Some(t) = b.get("text").and_then(Value::as_str) {
+                                        if !text.is_empty() {
+                                            text.push('\n');
+                                        }
+                                        text.push_str(t);
+                                    }
+                                }
+                                Some("tool_use") => {
+                                    let id = b
+                                        .get("id")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("call_1")
+                                        .to_string();
+                                    let name = b
+                                        .get("name")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let args = b.get("input").cloned().unwrap_or_else(|| json!({}));
+                                    if !name.is_empty() {
+                                        id_to_name.insert(id.clone(), name.clone());
+                                        tool_calls.push((id, name, args));
+                                    }
+                                }
+                                // Drop thinking / redacted_thinking when translating across protocols.
+                                _ => {}
+                            }
+                        }
+                    }
+                    if !text.is_empty() || !tool_calls.is_empty() {
+                        canonical.push(CanonicalTurn::Assistant { text, tool_calls });
+                    }
+                } else {
+                    let mut text = String::new();
+                    let mut results = Vec::new();
+                    if let Some(s) = msg.get("content").and_then(Value::as_str) {
+                        text.push_str(s);
+                    } else if let Some(blocks) = msg.get("content").and_then(Value::as_array) {
+                        for b in blocks {
+                            match b.get("type").and_then(Value::as_str) {
+                                Some("text") => {
+                                    if let Some(t) = b.get("text").and_then(Value::as_str) {
+                                        if !text.is_empty() {
+                                            text.push('\n');
+                                        }
+                                        text.push_str(t);
+                                    }
+                                }
+                                Some("tool_result") => {
+                                    let id = b
+                                        .get("tool_use_id")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("call_1")
+                                        .to_string();
+                                    let is_error = b
+                                        .get("is_error")
+                                        .and_then(Value::as_bool)
+                                        .unwrap_or(false);
+                                    let out = match b.get("content") {
+                                        Some(Value::String(s)) => s.clone(),
+                                        Some(Value::Array(arr)) => arr
+                                            .iter()
+                                            .filter_map(|p| p.get("text").and_then(Value::as_str))
+                                            .collect::<Vec<_>>()
+                                            .join("\n"),
+                                        _ => String::new(),
+                                    };
+                                    let name = id_to_name
+                                        .get(&id)
+                                        .cloned()
+                                        .unwrap_or_else(|| "tool".to_string());
+                                    results.push((id, name, out, is_error));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    if !results.is_empty() {
+                        canonical.push(CanonicalTurn::ToolResults(results));
+                    }
+                    if !text.is_empty() {
+                        canonical.push(CanonicalTurn::UserText(text));
+                    }
+                }
+            }
+            ApiProtocol::OpenAiCompat => {
+                let role = msg.get("role").and_then(Value::as_str).unwrap_or("user");
+                match role {
+                    "assistant" => {
+                        let text = msg
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let mut tool_calls = Vec::new();
+                        if let Some(arr) = msg.get("tool_calls").and_then(Value::as_array) {
+                            for tc in arr {
+                                let id = tc
+                                    .get("id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("call_1")
+                                    .to_string();
+                                let func = tc.get("function");
+                                let name = func
+                                    .and_then(|f| f.get("name"))
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let args = func
+                                    .and_then(|f| f.get("arguments"))
+                                    .and_then(Value::as_str)
+                                    .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                                    .unwrap_or_else(|| json!({}));
+                                if !name.is_empty() {
+                                    id_to_name.insert(id.clone(), name.clone());
+                                    tool_calls.push((id, name, args));
+                                }
+                            }
+                        }
+                        if !text.is_empty() || !tool_calls.is_empty() {
+                            canonical.push(CanonicalTurn::Assistant { text, tool_calls });
+                        }
+                    }
+                    "tool" => {
+                        let id = msg
+                            .get("tool_call_id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("call_1")
+                            .to_string();
+                        let out = msg
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let name = id_to_name
+                            .get(&id)
+                            .cloned()
+                            .unwrap_or_else(|| "tool".to_string());
+                        if let Some(CanonicalTurn::ToolResults(ref mut list)) =
+                            canonical.last_mut()
+                        {
+                            list.push((id, name, out, false));
+                        } else {
+                            canonical.push(CanonicalTurn::ToolResults(vec![(
+                                id, name, out, false,
+                            )]));
+                        }
+                    }
+                    _ => {
+                        let text = match msg.get("content") {
+                            Some(Value::String(s)) => s.clone(),
+                            Some(Value::Array(arr)) => arr
+                                .iter()
+                                .filter_map(|p| p.get("text").and_then(Value::as_str))
+                                .collect::<Vec<_>>()
+                                .join("\n"),
+                            _ => String::new(),
+                        };
+                        if !text.is_empty() {
+                            canonical.push(CanonicalTurn::UserText(text));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for turn in canonical {
+        match (to, turn) {
+            (ApiProtocol::Gemini, CanonicalTurn::UserText(t)) => {
+                out.push(json!({ "role": "user", "parts": [{ "text": t }] }));
+            }
+            (ApiProtocol::Gemini, CanonicalTurn::Assistant { text, tool_calls }) => {
+                let mut parts = Vec::new();
+                if !text.is_empty() {
+                    parts.push(json!({ "text": text }));
+                }
+                for (_, name, args) in tool_calls {
+                    parts.push(json!({ "functionCall": { "name": name, "args": args } }));
+                }
+                out.push(json!({ "role": "model", "parts": parts }));
+            }
+            (ApiProtocol::Gemini, CanonicalTurn::ToolResults(results)) => {
+                let parts: Vec<Value> = results
+                    .into_iter()
+                    .map(|(_, name, output, is_err)| {
+                        json!({
+                            "functionResponse": {
+                                "name": name,
+                                "response": { "ok": !is_err, "output": output }
+                            }
+                        })
+                    })
+                    .collect();
+                out.push(json!({ "role": "user", "parts": parts }));
+            }
+            (ApiProtocol::Anthropic, CanonicalTurn::UserText(t)) => {
+                out.push(json!({ "role": "user", "content": [{ "type": "text", "text": t }] }));
+            }
+            (ApiProtocol::Anthropic, CanonicalTurn::Assistant { text, tool_calls }) => {
+                let mut blocks = Vec::new();
+                if !text.is_empty() {
+                    blocks.push(json!({ "type": "text", "text": text }));
+                }
+                for (id, name, args) in tool_calls {
+                    blocks.push(json!({ "type": "tool_use", "id": id, "name": name, "input": args }));
+                }
+                out.push(json!({ "role": "assistant", "content": blocks }));
+            }
+            (ApiProtocol::Anthropic, CanonicalTurn::ToolResults(results)) => {
+                let blocks: Vec<Value> = results
+                    .into_iter()
+                    .map(|(id, _, output, is_err)| {
+                        json!({
+                            "type": "tool_result",
+                            "tool_use_id": id,
+                            "content": output,
+                            "is_error": is_err
+                        })
+                    })
+                    .collect();
+                out.push(json!({ "role": "user", "content": blocks }));
+            }
+            (ApiProtocol::OpenAiCompat, CanonicalTurn::UserText(t)) => {
+                out.push(json!({ "role": "user", "content": t }));
+            }
+            (ApiProtocol::OpenAiCompat, CanonicalTurn::Assistant { text, tool_calls }) => {
+                if tool_calls.is_empty() {
+                    out.push(json!({ "role": "assistant", "content": text }));
+                } else {
+                    let tcs: Vec<Value> = tool_calls
+                        .into_iter()
+                        .map(|(id, name, args)| {
+                            json!({
+                                "id": id,
+                                "type": "function",
+                                "function": { "name": name, "arguments": args.to_string() }
+                            })
+                        })
+                        .collect();
+                    out.push(json!({
+                        "role": "assistant",
+                        "content": if text.is_empty() { Value::Null } else { Value::String(text) },
+                        "tool_calls": tcs
+                    }));
+                }
+            }
+            (ApiProtocol::OpenAiCompat, CanonicalTurn::ToolResults(results)) => {
+                for (id, _, output, _) in results {
+                    out.push(json!({
+                        "role": "tool",
+                        "tool_call_id": id,
+                        "content": output
+                    }));
+                }
+            }
+        }
+    }
+    out
+}
+
 fn load_prior_conversation_messages(
     protocol: ApiProtocol,
     store: &AgentStoreState,
@@ -10918,7 +11911,7 @@ where
             ApiProtocol::Gemini => json!({ "role": "user", "parts": mm["parts"] }),
             _ => json!({ "role": "user", "content": mm }),
         });
-    } else {
+    } else if !prompt.trim().is_empty() || messages.is_empty() {
         messages.push(match protocol {
             ApiProtocol::Gemini => json!({ "role": "user", "parts": [{ "text": prompt.trim() }] }),
             _ => json!({ "role": "user", "content": prompt.trim() }),
@@ -12255,8 +13248,15 @@ where
                     model_parts.push(json!({ "text": resp.text }));
                 }
                 for tc in &resp.tool_calls {
-                    model_parts
-                        .push(json!({ "functionCall": { "name": tc.name, "args": tc.args } }));
+                    let mut part = json!({ "functionCall": { "name": tc.name, "args": tc.args } });
+                    if let Some(sig) = resp
+                        .provider_state
+                        .gemini_thought_signatures
+                        .get(&tc.id)
+                    {
+                        part["thoughtSignature"] = json!(sig);
+                    }
+                    model_parts.push(part);
                 }
                 messages.push(json!({ "role": "model", "parts": model_parts }));
                 let mut resp_parts: Vec<Value> = Vec::new();
@@ -12282,6 +13282,9 @@ where
             }
             ApiProtocol::Anthropic => {
                 let mut blocks = Vec::new();
+                if !resp.provider_state.anthropic_thinking_blocks.is_empty() {
+                    blocks.extend(resp.provider_state.anthropic_thinking_blocks.iter().cloned());
+                }
                 if !resp.text.is_empty() {
                     blocks.push(json!({ "type": "text", "text": resp.text }));
                 }
@@ -12330,11 +13333,17 @@ where
                         })
                     })
                     .collect();
-                messages.push(json!({
+                let mut assistant_obj = json!({
                     "role": "assistant",
                     "content": if resp.text.is_empty() { Value::Null } else { Value::String(resp.text.clone()) },
                     "tool_calls": tc_json
-                }));
+                });
+                if let Some(ref rc) = resp.provider_state.reasoning_content {
+                    if !rc.is_empty() {
+                        assistant_obj["reasoning_content"] = Value::String(rc.clone());
+                    }
+                }
+                messages.push(assistant_obj);
                 let mut turn_images: Vec<ImageAttachment> = Vec::new();
                 for outcome in turn_outcomes {
                     if let Some(imgs) = outcome.images {
@@ -12924,6 +13933,8 @@ pub(crate) fn start_engine_run_inner(
         let last_event_seq_t = Arc::new(AtomicI64::new(prior_head_seq));
         let last_emit_ms = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let emitted_assistant_text = Arc::new(AtomicBool::new(false));
+        let turn_emitted_text = Arc::new(AtomicBool::new(false));
+        let last_attempt_msgs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
         let completed_turns = Arc::new(AtomicUsize::new(0));
         let persona_allowed_t = persona_allowed.clone();
         let persona_denied_t = persona_denied.clone();
@@ -13002,6 +14013,7 @@ pub(crate) fn start_engine_run_inner(
             }
         }
 
+        #[allow(clippy::too_many_arguments)]
         let run_once = |attempt_protocol: ApiProtocol,
                         attempt_base_url: &str,
                         attempt_model: &str,
@@ -13009,6 +14021,10 @@ pub(crate) fn start_engine_run_inner(
                         attempt_key_label: &str,
                         attempt_provider_label: &str,
                         attempt_history: &[Value],
+                        attempt_prompt: &str,
+                        attempt_turns: usize,
+                        prior_turns: usize,
+                        prior_outcomes: &[ToolOutcome],
                         skip_initial_user_prompt_event: bool,
                         fallback_from: Option<&str>| {
             let tool_chunk_cb: Option<ToolChunkCallback> = emitter.clone().map(|app| {
@@ -13151,8 +14167,8 @@ pub(crate) fn start_engine_run_inner(
                 Some(&store_worker),
                 &dynamic_mcp,
                 attempt_history,
-                &prompt,
-                turns,
+                attempt_prompt,
+                attempt_turns,
                 &cancel_t,
                 true,
                 mode,
@@ -13218,6 +14234,10 @@ pub(crate) fn start_engine_run_inner(
                     decision
                 },
                 |msgs| {
+                    turn_emitted_text.store(false, Ordering::Relaxed);
+                    if let Ok(mut saved) = last_attempt_msgs.lock() {
+                        *saved = msgs.to_vec();
+                    }
                     let snap_delta = Arc::clone(&snap_t);
                     let emit_delta = emitter.clone();
                     let last_emit_delta = Arc::clone(&last_emit_ms);
@@ -13225,6 +14245,7 @@ pub(crate) fn start_engine_run_inner(
                     let emit_reason = emitter.clone();
                     let last_emit_reason = Arc::clone(&last_emit_ms);
                     let emitted_flag = Arc::clone(&emitted_assistant_text);
+                    let turn_emitted_flag = Arc::clone(&turn_emitted_text);
                     let mut turn_text_cleared = false;
                     let mut turn_reason_cleared = false;
                     let effective_effort: Option<&str> =
@@ -13257,6 +14278,7 @@ pub(crate) fn start_engine_run_inner(
                         move |delta_chunk| {
                             if !delta_chunk.is_empty() {
                                 emitted_flag.store(true, Ordering::Relaxed);
+                                turn_emitted_flag.store(true, Ordering::Relaxed);
                             }
                             let maybe_snap = if let Ok(mut g) = snap_delta.lock() {
                                 if !turn_text_cleared {
@@ -13354,12 +14376,19 @@ pub(crate) fn start_engine_run_inner(
                     Ok(response)
                 },
                 |turn, text, outcomes, in_tok, out_tok| {
-                    completed_turns.fetch_max(turn, Ordering::Relaxed);
+                    let total_turn = prior_turns.saturating_add(turn);
+                    completed_turns.fetch_max(total_turn, Ordering::Relaxed);
                     let latest_seq = last_event_seq_t.load(Ordering::Relaxed);
                     let progress_snap = if let Ok(mut g) = snap_t.lock() {
-                        g.turns = turn;
+                        g.turns = total_turn;
                         g.text = text.to_string();
-                        g.tool_calls = outcomes.to_vec();
+                        g.tool_calls = if prior_outcomes.is_empty() {
+                            outcomes.to_vec()
+                        } else {
+                            let mut combined = prior_outcomes.to_vec();
+                            combined.extend_from_slice(outcomes);
+                            combined
+                        };
                         g.usage = EngineUsage {
                             input_tokens: in_tok.saturating_add(plan_usage.input_tokens),
                             output_tokens: out_tok.saturating_add(plan_usage.output_tokens),
@@ -13392,6 +14421,10 @@ pub(crate) fn start_engine_run_inner(
             &expected_key_label,
             &provider_label,
             &initial_history,
+            &prompt,
+            turns,
+            0,
+            &[],
             false,
             None,
         );
@@ -13402,18 +14435,28 @@ pub(crate) fn start_engine_run_inner(
         let primary_ok = matches!(res, Ok(ref s) if matches!(s.status, EngineRunStatus::Completed | EngineRunStatus::Limited));
         let _ = (&primary_ok, &mut worker_probe);
 
-        // Single automatic fallback on retryable 429/5xx/unavailable turn-1 error before any assistant output text.
+        // Automatic fallback on retryable 429/5xx/unavailable error — both on turn 1 before output
+        // and mid-run before partial text on the failing turn (translating live history across protocols).
         if let Err(ref primary_err) = res {
             // Free selections fail over strictly to other zero-cost providers (never paid).
             let is_free_selection = kilo_auto_free || is_free_model_id(&model);
-            let can_fallback = !cancel_t.load(Ordering::Relaxed)
-                && is_retryable_fallback_error(primary_err)
-                && completed_turns.load(Ordering::Relaxed) == 0
+            let done_turns = completed_turns.load(Ordering::Relaxed);
+            let is_turn_zero_clean = done_turns == 0
                 && !emitted_assistant_text.load(Ordering::Relaxed)
                 && snap_t
                     .lock()
                     .map(|g| g.tool_calls.is_empty() && g.text.is_empty())
                     .unwrap_or(false);
+            let is_mid_run_clean = done_turns > 0
+                && done_turns < turns
+                && !turn_emitted_text.load(Ordering::Relaxed)
+                && last_attempt_msgs
+                    .lock()
+                    .map(|m| !m.is_empty())
+                    .unwrap_or(false);
+            let can_fallback = !cancel_t.load(Ordering::Relaxed)
+                && is_retryable_fallback_error(primary_err)
+                && (is_turn_zero_clean || is_mid_run_clean);
             if can_fallback {
                 let open_breakers: Vec<String> = Vec::new();
                 let picked: Option<(String, String)> = if !configured_fallbacks.is_empty() {
@@ -13505,6 +14548,8 @@ pub(crate) fn start_engine_run_inner(
                                             "toProvider": fb_provider,
                                             "toModel": fb_model,
                                             "reason": reason,
+                                            "midRun": is_mid_run_clean,
+                                            "resumedAfterTurn": done_turns,
                                         })
                                         .to_string(),
                                     ) {
@@ -13512,18 +14557,53 @@ pub(crate) fn start_engine_run_inner(
                                     }
                                 }
                                 let latest_seq = last_event_seq_t.load(Ordering::Relaxed);
-                                if let Ok(mut g) = snap_t.lock() {
+                                let (prior_tool_calls, prior_usage_snap) = if let Ok(mut g) = snap_t.lock() {
                                     g.fallback_from = active_fallback_from.clone();
                                     if latest_seq > 0 {
                                         g.last_event_seq = Some(latest_seq);
                                     }
-                                }
-                                let fb_history = load_prior_conversation_messages(
-                                    fb_protocol,
-                                    &store_worker,
-                                    &sid_t,
-                                    Some(prior_head_seq),
-                                );
+                                    if is_mid_run_clean {
+                                        (g.tool_calls.clone(), g.usage.clone())
+                                    } else {
+                                        (Vec::new(), EngineUsage {
+                                            input_tokens: 0,
+                                            output_tokens: 0,
+                                            total_tokens: 0,
+                                            context_tokens: 0,
+                                            cache_read_tokens: 0,
+                                            cache_creation_tokens: 0,
+                                        })
+                                    }
+                                } else {
+                                    (Vec::new(), EngineUsage {
+                                        input_tokens: 0,
+                                        output_tokens: 0,
+                                        total_tokens: 0,
+                                        context_tokens: 0,
+                                        cache_read_tokens: 0,
+                                        cache_creation_tokens: 0,
+                                    })
+                                };
+                                let (fb_history, fb_prompt, fb_turns, fb_prior_turns) = if is_mid_run_clean {
+                                    let saved_msgs = last_attempt_msgs
+                                        .lock()
+                                        .map(|m| m.clone())
+                                        .unwrap_or_default();
+                                    let translated = translate_messages_for_protocol(
+                                        protocol,
+                                        fb_protocol,
+                                        &saved_msgs,
+                                    );
+                                    (translated, "", turns.saturating_sub(done_turns).max(1), done_turns)
+                                } else {
+                                    let hist = load_prior_conversation_messages(
+                                        fb_protocol,
+                                        &store_worker,
+                                        &sid_t,
+                                        Some(prior_head_seq),
+                                    );
+                                    (hist, prompt.as_str(), turns, 0)
+                                };
                                 let primary_err_summary =
                                     cap_utf8(&redact_secret(primary_err, secret.as_deref()), 240);
                                 res = run_once(
@@ -13534,9 +14614,42 @@ pub(crate) fn start_engine_run_inner(
                                     &fb_expected_key_label,
                                     fb_provider,
                                     &fb_history,
+                                    fb_prompt,
+                                    fb_turns,
+                                    fb_prior_turns,
+                                    &prior_tool_calls,
                                     true,
                                     active_fallback_from.as_deref(),
                                 );
+                                if is_mid_run_clean {
+                                    if let Ok(ref mut fb_snap) = res {
+                                        let mut merged_calls = prior_tool_calls;
+                                        merged_calls.append(&mut fb_snap.tool_calls);
+                                        fb_snap.tool_calls = merged_calls;
+                                        fb_snap.turns = fb_snap.turns.saturating_add(done_turns);
+                                        fb_snap.max_turns = turns;
+                                        fb_snap.usage.input_tokens = fb_snap
+                                            .usage
+                                            .input_tokens
+                                            .saturating_add(prior_usage_snap.input_tokens);
+                                        fb_snap.usage.output_tokens = fb_snap
+                                            .usage
+                                            .output_tokens
+                                            .saturating_add(prior_usage_snap.output_tokens);
+                                        fb_snap.usage.total_tokens = fb_snap
+                                            .usage
+                                            .total_tokens
+                                            .saturating_add(prior_usage_snap.total_tokens);
+                                        fb_snap.usage.cache_read_tokens = fb_snap
+                                            .usage
+                                            .cache_read_tokens
+                                            .saturating_add(prior_usage_snap.cache_read_tokens);
+                                        fb_snap.usage.cache_creation_tokens = fb_snap
+                                            .usage
+                                            .cache_creation_tokens
+                                            .saturating_add(prior_usage_snap.cache_creation_tokens);
+                                    }
+                                }
                                 if let Err(fb_err) = res {
                                     res = Err(format!(
                                         "{} failed ({}); fallback {} also failed: {}",
@@ -14711,14 +15824,39 @@ pub fn resolve_model_harness_profile(provider: &str, model: &str) -> ModelHarnes
             prompt_hint: "Keep tool arguments strictly typed and confirm exact paths before editing.",
         }
     } else {
-        ModelHarnessProfile {
-            family: ModelFamily::OpenWeight,
-            prefer_parallel_reads: false,
-            max_tools_per_turn: 64,
-            supports_reasoning_effort: false,
-            recommended_context_bytes: MAX_MESSAGES_CONTEXT_BYTES,
-            free_model_optimized: true,
-            prompt_hint: "Perform one focused tool call at a time and keep edits small.",
+        let is_free = is_free_model_id(&m);
+        let is_frontier_open_weight = !is_free
+            && (m.contains("deepseek-r1")
+                || m.contains("deepseek-reasoner")
+                || m.contains("deepseek-v3")
+                || m.contains("kimi-k2")
+                || m.contains("glm-4.5")
+                || m.contains("glm-4.6")
+                || m.contains("glm-4.7")
+                || m.contains("glm-5")
+                || m.contains("qwen3-coder")
+                || m.contains("qwen3-235b")
+                || m.contains("qwen3-32b"));
+        if is_frontier_open_weight {
+            ModelHarnessProfile {
+                family: ModelFamily::OpenWeight,
+                prefer_parallel_reads: true,
+                max_tools_per_turn: 64,
+                supports_reasoning_effort: true,
+                recommended_context_bytes: MAX_MESSAGES_CONTEXT_BYTES,
+                free_model_optimized: false,
+                prompt_hint: "Batch independent read-only calls in parallel; keep edits minimal and verify with focused checks.",
+            }
+        } else {
+            ModelHarnessProfile {
+                family: ModelFamily::OpenWeight,
+                prefer_parallel_reads: false,
+                max_tools_per_turn: 64,
+                supports_reasoning_effort: false,
+                recommended_context_bytes: MAX_MESSAGES_CONTEXT_BYTES,
+                free_model_optimized: true,
+                prompt_hint: "Perform one focused tool call at a time and keep edits small.",
+            }
         }
     }
 }
@@ -14745,7 +15883,16 @@ pub(crate) fn model_context_window_tokens(_provider: &str, model: &str) -> u64 {
     if m.contains("512k") {
         return 512_000;
     }
-    if m.contains("gpt-5") || m.contains("gpt-6") || m.contains("codex") || m.contains("kimi") || m.contains("256k") {
+    if m.contains("gpt-5") && !m.contains("256k") {
+        return 400_000;
+    }
+    if m.contains("gpt-5")
+        || m.contains("gpt-6")
+        || m.contains("codex")
+        || m.contains("kimi")
+        || (m.contains("qwen3-coder") && !m.contains("128k"))
+        || m.contains("256k")
+    {
         return 256_000;
     }
     if m.contains("claude") || m.contains("200k") || m.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| matches!(t, "o1" | "o3" | "o4")) {
@@ -15123,6 +16270,7 @@ mod tests {
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
             input_tokens: 0, output_tokens: 0, tool_args_errors: vec![], incomplete: None, truncated: false,
+            provider_state: TurnProviderState::default(),
         };
         let mut outcome = ToolOutcome {
             call_id: "1".into(), name: "read_file".into(), ok: true, output: "a".into(),
@@ -16357,6 +17505,7 @@ mod tests {
                         cache_creation_tokens: 0,
                         incomplete: None,
                         truncated: false,
+                        provider_state: TurnProviderState::default(),
                     })
                 }
             },
@@ -16429,6 +17578,7 @@ mod tests {
                         cache_creation_tokens: 0,
                         incomplete: None,
                         truncated: false,
+                        provider_state: TurnProviderState::default(),
                     })
                 }
             },
@@ -17058,6 +18208,7 @@ mod tests {
                     cache_creation_tokens: 0,
                     incomplete: Some("stream ended early".into()),
                     truncated: false,
+                    provider_state: TurnProviderState::default(),
                 })
             },
             |_, _, _, _, _| {},
@@ -18889,6 +20040,7 @@ mod tests {
                     incomplete: None,
                     truncated: false,
                     tool_args_errors: Vec::new(),
+                    provider_state: TurnProviderState::default(),
                 })
             },
             |_, _, _, _, _| {},
@@ -18967,6 +20119,7 @@ mod tests {
                         incomplete: None,
                         truncated: false,
                         tool_args_errors: Vec::new(),
+                        provider_state: TurnProviderState::default(),
                     })
                 } else {
                     Ok(TurnResponse {
@@ -18979,6 +20132,7 @@ mod tests {
                         incomplete: None,
                         truncated: false,
                         tool_args_errors: Vec::new(),
+                        provider_state: TurnProviderState::default(),
                     })
                 }
             },
@@ -20796,6 +21950,7 @@ mod tests {
                         tool_args_errors: Vec::new(),
                         incomplete: None,
                         truncated: false,
+                        provider_state: TurnProviderState::default(),
                     })
                 } else {
                     Ok(TurnResponse {
@@ -20808,6 +21963,7 @@ mod tests {
                         tool_args_errors: Vec::new(),
                         incomplete: None,
                         truncated: false,
+                        provider_state: TurnProviderState::default(),
                     })
                 }
             },
@@ -21126,6 +22282,7 @@ mod tests {
                         tool_args_errors: Vec::new(),
                         incomplete: None,
                         truncated: true,
+                        provider_state: TurnProviderState::default(),
                     })
                 } else {
                     Ok(TurnResponse {
@@ -21138,6 +22295,7 @@ mod tests {
                         tool_args_errors: Vec::new(),
                         incomplete: None,
                         truncated: false,
+                        provider_state: TurnProviderState::default(),
                     })
                 }
             },
@@ -21267,5 +22425,318 @@ mod tests {
             crate::governor::evaluate_permission_rules(&rules, "read_file", &json!({"path": ".env.local"})),
             Some(crate::governor::RuleVerdict::Deny(_))
         ));
+    }
+
+    #[test]
+    fn gemini_thought_signature_round_trips_non_streaming_and_sse() {
+        let raw_json = json!({
+            "candidates": [{
+                "finishReason": "STOP",
+                "content": {
+                    "parts": [{
+                        "functionCall": { "name": "read_file", "args": { "path": "a.rs" } },
+                        "thoughtSignature": "sig-gem-abc"
+                    }]
+                }
+            }]
+        })
+        .to_string();
+        let parsed = parse_turn_response(ApiProtocol::Gemini, &raw_json).unwrap();
+        assert_eq!(parsed.tool_calls.len(), 1);
+        let id = &parsed.tool_calls[0].id;
+        assert_eq!(
+            parsed.provider_state.gemini_thought_signatures.get(id).map(String::as_str),
+            Some("sig-gem-abc")
+        );
+
+        let sse = format!(
+            "data: {}\n\n",
+            json!({
+                "candidates": [{
+                    "finishReason": "STOP",
+                    "content": {
+                        "parts": [{
+                            "functionCall": { "name": "read_file", "args": { "path": "b.rs" } },
+                            "thoughtSignature": "sig-gem-sse"
+                        }]
+                    }
+                }]
+            })
+        );
+        let sse_parsed = parse_sse_turn_response(ApiProtocol::Gemini, &sse, |_| {}).unwrap();
+        let sid = &sse_parsed.tool_calls[0].id;
+        assert_eq!(
+            sse_parsed.provider_state.gemini_thought_signatures.get(sid).map(String::as_str),
+            Some("sig-gem-sse")
+        );
+    }
+
+    #[test]
+    fn openai_compat_reasoning_content_round_trips_and_prunes_stale() {
+        let raw_json = json!({
+            "choices": [{
+                "finish_reason": "tool_calls",
+                "message": {
+                    "role": "assistant",
+                    "content": null,
+                    "reasoning_content": "Let me inspect main.rs first.",
+                    "tool_calls": [{
+                        "id": "call_1",
+                        "type": "function",
+                        "function": { "name": "read_file", "arguments": "{\"path\":\"main.rs\"}" }
+                    }]
+                }
+            }]
+        })
+        .to_string();
+        let parsed = parse_turn_response(ApiProtocol::OpenAiCompat, &raw_json).unwrap();
+        assert_eq!(
+            parsed.provider_state.reasoning_content.as_deref(),
+            Some("Let me inspect main.rs first.")
+        );
+
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Step 1. \"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"finish_reason\":\"tool_calls\",\"delta\":{}}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let sse_parsed = parse_sse_turn_response(ApiProtocol::OpenAiCompat, sse, |_| {}).unwrap();
+        let rc = sse_parsed.provider_state.reasoning_content.as_deref().unwrap();
+        assert_eq!(rc, "Step 1. ");
+        assert!(!rc.contains("Preparing"));
+
+        let mut msgs = vec![
+            json!({ "role": "assistant", "content": null, "reasoning_content": "old chain", "tool_calls": [] }),
+            json!({ "role": "user", "content": "recent" }),
+        ];
+        let pruned = prune_stale_tool_outputs(ApiProtocol::OpenAiCompat, &mut msgs, 1, 100);
+        assert!(pruned >= 1);
+        assert!(msgs[0].get("reasoning_content").is_none());
+    }
+
+    #[test]
+    fn anthropic_thinking_blocks_round_trip_with_signature_non_streaming_and_sse() {
+        let raw_json = json!({
+            "stop_reason": "tool_use",
+            "content": [
+                { "type": "thinking", "thinking": "hmm", "signature": "sig-123" },
+                { "type": "redacted_thinking", "data": "opaque" },
+                { "type": "tool_use", "id": "tu_1", "name": "read_file", "input": { "path": "a.rs" } }
+            ]
+        })
+        .to_string();
+        let parsed = parse_turn_response(ApiProtocol::Anthropic, &raw_json).unwrap();
+        assert_eq!(parsed.provider_state.anthropic_thinking_blocks.len(), 2);
+        assert_eq!(
+            parsed.provider_state.anthropic_thinking_blocks[0]["signature"],
+            "sig-123"
+        );
+        assert_eq!(
+            parsed.provider_state.anthropic_thinking_blocks[1]["type"],
+            "redacted_thinking"
+        );
+
+        let sse = concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"plan\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig-sse\"}}\n\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let sse_parsed = parse_sse_turn_response(ApiProtocol::Anthropic, sse, |_| {}).unwrap();
+        assert_eq!(sse_parsed.provider_state.anthropic_thinking_blocks.len(), 1);
+        assert_eq!(sse_parsed.provider_state.anthropic_thinking_blocks[0]["thinking"], "plan");
+        assert_eq!(sse_parsed.provider_state.anthropic_thinking_blocks[0]["signature"], "sig-sse");
+    }
+
+    #[test]
+    fn sanitize_tool_schema_for_gemini_strips_unsupported_and_normalizes_unions() {
+        let raw = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "ghost"],
+            "properties": {
+                "path": { "type": "string", "title": "Path", "default": "." },
+                "limit": { "type": ["integer", "null"], "examples": [10] },
+                "mode": { "const": "fast" },
+                "note": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
+            }
+        });
+        let cleaned = sanitize_tool_schema_for_gemini(&raw);
+        assert!(cleaned.get("$schema").is_none());
+        assert!(cleaned.get("additionalProperties").is_none());
+        assert_eq!(cleaned["required"], json!(["path"]));
+        assert_eq!(cleaned["properties"]["limit"]["type"], "integer");
+        assert_eq!(cleaned["properties"]["limit"]["nullable"], true);
+        assert_eq!(cleaned["properties"]["mode"]["enum"], json!(["fast"]));
+        assert!(cleaned["properties"]["mode"].get("const").is_none());
+        assert_eq!(cleaned["properties"]["note"]["type"], "string");
+        assert_eq!(cleaned["properties"]["note"]["nullable"], true);
+    }
+
+    #[test]
+    fn edit_file_multi_tier_fuzzy_handles_crlf_indent_and_block_anchor_uniquely() {
+        // Tier 1: CRLF/LF normalization preserves file CRLF.
+        let crlf_text = "fn a() {\r\n    let x = 1;\r\n}\r\n";
+        let m1 = find_unique_fuzzy_edit_match(crlf_text, "fn a() {\n    let x = 1;\n}", "fn a() {\n    let x = 2;\n}")
+            .unwrap()
+            .unwrap();
+        assert_eq!(m1.tier, "line-ending tolerance");
+        assert!(m1.replacement.contains("\r\n"));
+
+        // Tier 3: Indentation shift re-indents replacement to match file base indent.
+        let indented = "mod m {\n        let a = 1;\n        let b = 2;\n}\n";
+        let m3 = find_unique_fuzzy_edit_match(indented, "    let a = 1;\n    let b = 2;", "    let a = 10;\n    let b = 20;")
+            .unwrap()
+            .unwrap();
+        assert_eq!(m3.tier, "indentation tolerance");
+        assert_eq!(m3.replacement, "        let a = 10;\n        let b = 20;");
+
+        // Tier 4: Block-anchor unique match on 3+ lines.
+        let anchored = "fn compute() {\n    let total = alpha + beta + gamma;\n}\n";
+        let m4 = find_unique_fuzzy_edit_match(
+            anchored,
+            "fn compute() {\n    let total = alpha + beta + gama;\n}",
+            "fn compute() {\n    let total = 42;\n}",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(m4.tier, "block-anchor tolerance");
+
+        // Ambiguous indentation match must error.
+        let dup = "    let a = 1;\n    let b = 2;\n\n        let a = 1;\n        let b = 2;\n";
+        assert!(find_unique_fuzzy_edit_match(dup, "let a = 1;\nlet b = 2;", "let c = 3;").is_err());
+    }
+
+    #[test]
+    fn multi_family_profile_context_window_and_effort_mapping() {
+        let ds = resolve_model_harness_profile("deepseek-api", "deepseek-r1");
+        assert_eq!(ds.family, ModelFamily::OpenWeight);
+        assert!(ds.prefer_parallel_reads);
+        assert!(ds.supports_reasoning_effort);
+        assert!(!ds.free_model_optimized);
+
+        let free_qwen = resolve_model_harness_profile("kilocode-api", "qwen/qwen3-coder:free");
+        assert!(!free_qwen.prefer_parallel_reads);
+        assert!(!free_qwen.supports_reasoning_effort);
+
+        assert_eq!(model_context_window_tokens("openai-api", "gpt-5"), 400_000);
+        assert_eq!(openai_effort("deepseek-api", "deepseek-r1", Some("minimal")), Some("low"));
+        assert_eq!(openai_effort("deepseek-api", "deepseek-r1", Some("max")), Some("high"));
+        assert!(is_openai_developer_role_model("o3-mini"));
+        assert!(is_openai_developer_role_model("gpt-5-codex"));
+        assert!(!is_openai_developer_role_model("gpt-4o"));
+    }
+
+    #[test]
+    fn translate_messages_for_protocol_converts_all_six_protocol_pairs() {
+        let openai_msgs = vec![
+            json!({ "role": "user", "content": "check a.rs" }),
+            json!({
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "drop me",
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": { "name": "read_file", "arguments": "{\"path\":\"a.rs\"}" }
+                }]
+            }),
+            json!({ "role": "tool", "tool_call_id": "call_1", "content": "fn main() {}" }),
+        ];
+
+        let anth = translate_messages_for_protocol(ApiProtocol::OpenAiCompat, ApiProtocol::Anthropic, &openai_msgs);
+        assert_eq!(anth.len(), 3);
+        assert_eq!(anth[1]["content"][0]["type"], "tool_use");
+        assert_eq!(anth[2]["content"][0]["type"], "tool_result");
+
+        let gem = translate_messages_for_protocol(ApiProtocol::Anthropic, ApiProtocol::Gemini, &anth);
+        assert_eq!(gem.len(), 3);
+        assert_eq!(gem[1]["role"], "model");
+        assert_eq!(gem[1]["parts"][0]["functionCall"]["name"], "read_file");
+        assert_eq!(gem[2]["parts"][0]["functionResponse"]["name"], "read_file");
+
+        let back_oai = translate_messages_for_protocol(ApiProtocol::Gemini, ApiProtocol::OpenAiCompat, &gem);
+        assert_eq!(back_oai.len(), 3);
+        assert_eq!(back_oai[1]["tool_calls"][0]["function"]["name"], "read_file");
+        assert_eq!(back_oai[2]["role"], "tool");
+    }
+
+    #[test]
+    fn run_agent_loop_resumes_mid_run_from_translated_protocol_history() {
+        let dir = temp_repo("mid_run_resume");
+        let saved_openai_msgs = vec![
+            json!({ "role": "user", "content": "read hello.txt" }),
+            json!({
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "provider-specific thought",
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": { "name": "read_file", "arguments": "{\"path\":\"hello.txt\"}" }
+                }]
+            }),
+            json!({ "role": "tool", "tool_call_id": "call_1", "content": "hello world" }),
+        ];
+        let translated = translate_messages_for_protocol(
+            ApiProtocol::OpenAiCompat,
+            ApiProtocol::Anthropic,
+            &saved_openai_msgs,
+        );
+        let cancel = AtomicBool::new(false);
+        let mut saw_msgs: Vec<Value> = Vec::new();
+        let active_child = Arc::new(Mutex::new(None));
+        let opts = LoopOptions {
+            active_child: &active_child,
+            max_total_tokens: MAX_RUN_TOTAL_TOKENS,
+            enforce_persisted_budget: false,
+            saw_untrusted_flag: None,
+            skip_initial_user_prompt_event: true,
+            fallback_from: Some("openai-api"),
+            last_event_seq: None,
+            on_tool_chunk: None,
+            steer_queue: None,
+            ask_user: None,
+            pricing: None,
+            effort_override: None,
+            on_retry_notice: None,
+            initial_images: None,
+            subagent_exec: None,
+            tool_allowlist: None,
+            allowed_tools: &[],
+            disallowed_tools: &[],
+        };
+        let snap = run_agent_loop_with_options(
+            ApiProtocol::Anthropic,
+            &dir,
+            "ws",
+            "s-mid",
+            None,
+            &[],
+            &translated,
+            "",
+            3,
+            &cancel,
+            false,
+            PermissionMode::Bypass,
+            opts,
+            |_, _| ApprovalDecision::Approve,
+            |msgs| {
+                saw_msgs = msgs.to_vec();
+                Ok(plain_turn_response("Done reading hello.txt".into(), vec![], 10, 5))
+            },
+            |_, _, _, _, _| {},
+        )
+        .unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(snap.status, EngineRunStatus::Completed);
+        assert_eq!(snap.text, "Done reading hello.txt");
+        // No duplicate empty user message appended after the translated tool_result turn.
+        assert_eq!(saw_msgs.len(), 3);
+        assert_eq!(saw_msgs[1]["content"][0]["type"], "tool_use");
+        assert_eq!(saw_msgs[2]["content"][0]["type"], "tool_result");
     }
 }
