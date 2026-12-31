@@ -402,6 +402,7 @@ where
             allowed_tools: &[],
             disallowed_tools: &disallowed_for_write,
             semantic_compactor: None,
+            on_compaction: None,
         };
 
         let cancel_for_model = Arc::clone(&child_cancel);

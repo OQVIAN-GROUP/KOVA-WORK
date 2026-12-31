@@ -602,4 +602,318 @@ mod tests {
         assert!(err.contains("repository is not trusted"), "{err}");
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn lsp_content_length_framing_round_trips() {
+        let msg = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
+        let mut buf = Vec::new();
+        write_lsp_message(&mut buf, &msg).unwrap();
+        let mut cursor = std::io::Cursor::new(buf);
+        let decoded = read_lsp_message(&mut cursor).unwrap();
+        assert_eq!(decoded["id"], 1);
+        assert_eq!(decoded["method"], "initialize");
+    }
+
+    #[test]
+    fn lsp_server_selection_maps_rust_ts_python_extensions() {
+        assert_eq!(lsp_server_for_path(Path::new("src/main.rs")).unwrap().0, "rust-analyzer");
+        assert_eq!(
+            lsp_server_for_path(Path::new("src/App.tsx")).unwrap().0,
+            "typescript-language-server"
+        );
+        assert_eq!(
+            lsp_server_for_path(Path::new("script.py")).unwrap().0,
+            "pyright-langserver"
+        );
+        assert!(lsp_server_for_path(Path::new("notes.md")).is_none());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Persistent JSON-RPC 2.0 LSP client manager (Issue #440)
+// ---------------------------------------------------------------------------
+
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Stdio};
+use std::sync::{Mutex, OnceLock};
+
+pub(crate) fn lsp_server_for_path(path: &Path) -> Option<(&'static str, &'static [&'static str], &'static str)> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "rs" => Some(("rust-analyzer", &[], "rust")),
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => {
+            Some(("typescript-language-server", &["--stdio"], "typescript"))
+        }
+        "py" => Some(("pyright-langserver", &["--stdio"], "python")),
+        _ => None,
+    }
+}
+
+pub(crate) fn write_lsp_message<W: Write>(writer: &mut W, msg: &Value) -> Result<(), String> {
+    let body = serde_json::to_vec(msg).map_err(|e| format!("LSP serialize failed: {e}"))?;
+    let header = format!("Content-Length: {}\r\n\r\n", body.len());
+    writer
+        .write_all(header.as_bytes())
+        .and_then(|_| writer.write_all(&body))
+        .and_then(|_| writer.flush())
+        .map_err(|e| format!("LSP write failed: {e}"))
+}
+
+pub(crate) fn read_lsp_message<R: BufRead>(reader: &mut R) -> Result<Value, String> {
+    let mut content_length: Option<usize> = None;
+    loop {
+        let mut line = String::new();
+        let n = reader
+            .read_line(&mut line)
+            .map_err(|e| format!("LSP header read failed: {e}"))?;
+        if n == 0 {
+            return Err("LSP stream closed".into());
+        }
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse::<usize>().ok();
+            }
+        }
+    }
+    let len = content_length.ok_or_else(|| "LSP message missing Content-Length".to_string())?;
+    if len > 16 * 1024 * 1024 {
+        return Err("LSP message exceeded 16 MiB cap".into());
+    }
+    let mut body = vec![0u8; len];
+    reader
+        .read_exact(&mut body)
+        .map_err(|e| format!("LSP body read failed: {e}"))?;
+    serde_json::from_slice(&body).map_err(|e| format!("LSP JSON decode failed: {e}"))
+}
+
+struct LspClientSession {
+    child: Child,
+    stdin: ChildStdin,
+    stdout: BufReader<ChildStdout>,
+    next_id: u64,
+    opened_versions: HashMap<String, i32>,
+    diagnostics: HashMap<String, Vec<Value>>,
+}
+
+impl LspClientSession {
+    fn spawn(repo_root: &Path, bin: &str, args: &[&str]) -> Result<Self, String> {
+        let mut cmd = Command::new(bin);
+        cmd.args(args)
+            .current_dir(repo_root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = crate::util::no_window(cmd)
+            .spawn()
+            .map_err(|e| format!("Failed spawning LSP server '{bin}': {e}"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| format!("LSP server '{bin}' missing stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| format!("LSP server '{bin}' missing stdout"))?;
+        let mut sess = Self {
+            child,
+            stdin,
+            stdout: BufReader::new(stdout),
+            next_id: 1,
+            opened_versions: HashMap::new(),
+            diagnostics: HashMap::new(),
+        };
+        let root_uri = path_to_file_uri(repo_root);
+        let _ = sess.request(
+            "initialize",
+            json!({
+                "processId": std::process::id(),
+                "rootUri": root_uri,
+                "capabilities": {}
+            }),
+        )?;
+        sess.notify("initialized", json!({}))?;
+        Ok(sess)
+    }
+
+    fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
+        write_lsp_message(
+            &mut self.stdin,
+            &json!({ "jsonrpc": "2.0", "method": method, "params": params }),
+        )
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next_id;
+        self.next_id += 1;
+        write_lsp_message(
+            &mut self.stdin,
+            &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }),
+        )?;
+        for _ in 0..200 {
+            let msg = read_lsp_message(&mut self.stdout)?;
+            if msg.get("method").and_then(Value::as_str) == Some("textDocument/publishDiagnostics") {
+                if let Some(p) = msg.get("params") {
+                    if let (Some(uri), Some(diags)) = (
+                        p.get("uri").and_then(Value::as_str),
+                        p.get("diagnostics").and_then(Value::as_array),
+                    ) {
+                        self.diagnostics.insert(uri.to_string(), diags.clone());
+                    }
+                }
+                continue;
+            }
+            if msg.get("id").and_then(Value::as_u64) == Some(id) {
+                if let Some(err) = msg.get("error") {
+                    return Err(format!("LSP error: {err}"));
+                }
+                return Ok(msg.get("result").cloned().unwrap_or(Value::Null));
+            }
+        }
+        Err(format!("LSP request '{method}' timed out waiting for response"))
+    }
+
+    fn sync_file(&mut self, abs_path: &Path, lang_id: &str) -> Result<String, String> {
+        let uri = path_to_file_uri(abs_path);
+        let text = fs::read_to_string(abs_path)
+            .map_err(|e| format!("Failed reading '{}': {e}", abs_path.display()))?;
+        if let Some(ver) = self.opened_versions.get_mut(&uri) {
+            *ver += 1;
+            let v = *ver;
+            self.notify(
+                "textDocument/didChange",
+                json!({
+                    "textDocument": { "uri": uri, "version": v },
+                    "contentChanges": [{ "text": text }]
+                }),
+            )?;
+        } else {
+            self.opened_versions.insert(uri.clone(), 1);
+            self.notify(
+                "textDocument/didOpen",
+                json!({
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": lang_id,
+                        "version": 1,
+                        "text": text
+                    }
+                }),
+            )?;
+        }
+        Ok(uri)
+    }
+
+    fn shutdown(&mut self) {
+        let _ = self.notify("exit", json!(null));
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn path_to_file_uri(path: &Path) -> String {
+    let norm = path.to_string_lossy().replace('\\', "/");
+    if norm.starts_with('/') {
+        format!("file://{norm}")
+    } else {
+        format!("file:///{norm}")
+    }
+}
+
+fn lsp_sessions() -> &'static Mutex<HashMap<(PathBuf, String), LspClientSession>> {
+    static MAP: OnceLock<Mutex<HashMap<(PathBuf, String), LspClientSession>>> = OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn lsp_shutdown_all() {
+    if let Ok(mut map) = lsp_sessions().lock() {
+        for (_, mut sess) in map.drain() {
+            sess.shutdown();
+        }
+    }
+}
+
+pub fn lsp_query_inner(
+    repo_root: &Path,
+    file_path: &Path,
+    line: u32,
+    character: u32,
+    action: &str,
+) -> Result<Value, String> {
+    let (bin, args, lang_id) = lsp_server_for_path(file_path)
+        .ok_or_else(|| format!("No LSP server configured for '{}'", file_path.display()))?;
+    let key = (repo_root.to_path_buf(), bin.to_string());
+    let mut map = lsp_sessions()
+        .lock()
+        .map_err(|_| "LSP session lock poisoned".to_string())?;
+    if !map.contains_key(&key) {
+        let sess = LspClientSession::spawn(repo_root, bin, args)?;
+        map.insert(key.clone(), sess);
+    }
+    let sess = map
+        .get_mut(&key)
+        .ok_or_else(|| "LSP session unavailable".to_string())?;
+    let uri = sess.sync_file(file_path, lang_id)?;
+    let res = match action.trim().to_ascii_lowercase().as_str() {
+        "definition" => sess.request(
+            "textDocument/definition",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": character }
+            }),
+        )?,
+        "hover" => sess.request(
+            "textDocument/hover",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": character }
+            }),
+        )?,
+        "references" => sess.request(
+            "textDocument/references",
+            json!({
+                "textDocument": { "uri": uri },
+                "position": { "line": line, "character": character },
+                "context": { "includeDeclaration": true }
+            }),
+        )?,
+        "diagnostics" => {
+            let diags = sess.diagnostics.get(&uri).cloned().unwrap_or_default();
+            json!({ "uri": uri, "diagnostics": diags })
+        }
+        other => {
+            return Err(format!(
+                "Unsupported LSP action '{other}' (expected definition, hover, references, or diagnostics)"
+            ))
+        }
+    };
+    Ok(json!({
+        "ok": true,
+        "server": bin,
+        "action": action,
+        "result": res,
+    }))
+}
+
+#[tauri::command]
+pub fn harness_lsp_query(
+    repo_cwd: String,
+    file_path: String,
+    line: u32,
+    character: u32,
+    action: String,
+) -> Result<Value, String> {
+    let root = Path::new(repo_cwd.trim());
+    let target = if Path::new(&file_path).is_absolute() {
+        PathBuf::from(&file_path)
+    } else {
+        root.join(&file_path)
+    };
+    lsp_query_inner(root, &target, line, character, &action)
 }

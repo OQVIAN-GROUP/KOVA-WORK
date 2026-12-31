@@ -92,7 +92,53 @@ CREATE VIRTUAL TABLE IF NOT EXISTS agent_memories_fts USING fts5(
     title,
     content
 );
+
+CREATE VIRTUAL TABLE IF NOT EXISTS agent_events_fts USING fts5(
+    session_id UNINDEXED,
+    seq UNINDEXED,
+    event_type UNINDEXED,
+    payload_text
+);
+
+CREATE TRIGGER IF NOT EXISTS agent_events_ai AFTER INSERT ON agent_events BEGIN
+    INSERT INTO agent_events_fts(rowid, session_id, seq, event_type, payload_text)
+    VALUES (new.rowid, new.session_id, new.seq, new.event_type, new.payload_json);
+END;
+
+CREATE TRIGGER IF NOT EXISTS agent_events_ad AFTER DELETE ON agent_events BEGIN
+    DELETE FROM agent_events_fts WHERE rowid = old.rowid;
+END;
+
+CREATE TRIGGER IF NOT EXISTS agent_events_au AFTER UPDATE ON agent_events BEGIN
+    DELETE FROM agent_events_fts WHERE rowid = old.rowid;
+    INSERT INTO agent_events_fts(rowid, session_id, seq, event_type, payload_text)
+    VALUES (new.rowid, new.session_id, new.seq, new.event_type, new.payload_json);
+END;
 ";
+
+const BACKFILL_EVENTS_FTS_SQL: &str = "
+INSERT INTO agent_events_fts(rowid, session_id, seq, event_type, payload_text)
+SELECT rowid, session_id, seq, event_type, payload_json
+FROM agent_events
+WHERE rowid NOT IN (SELECT rowid FROM agent_events_fts);
+";
+
+fn sanitize_events_fts5_query(raw: &str) -> String {
+    raw.split_whitespace()
+        .filter_map(|tok| {
+            let clean: String = tok
+                .chars()
+                .filter(|c| c.is_alphanumeric() || matches!(*c, '_' | '-'))
+                .collect();
+            if clean.is_empty() {
+                None
+            } else {
+                Some(format!("\"{clean}\"*"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
 
 #[derive(Clone)]
 pub struct AgentStoreState(pub Arc<Mutex<Connection>>);
@@ -122,6 +168,7 @@ impl AgentStoreState {
         }
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| format!("Failed initializing agent store schema: {e}"))?;
+        let _ = conn.execute_batch(BACKFILL_EVENTS_FTS_SQL);
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
 
@@ -131,6 +178,7 @@ impl AgentStoreState {
             .map_err(|e| format!("Failed opening in-memory sqlite: {e}"))?;
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| format!("Failed initializing in-memory schema: {e}"))?;
+        let _ = conn.execute_batch(BACKFILL_EVENTS_FTS_SQL);
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
 }
@@ -230,8 +278,39 @@ pub fn search_session_excerpts(
         return Ok(Vec::new());
     }
     let needle_lower = q.to_lowercase();
-    let pattern = format!("%{}%", needle_lower);
     let cap = limit.min(200) as i64;
+    let fts_query = sanitize_events_fts5_query(q);
+    if !fts_query.is_empty() {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT s.id, s.title, s.updated_at_ms, f.event_type,
+                    snippet(agent_events_fts, 3, '', '', '…', 32)
+             FROM agent_events_fts f
+             JOIN agent_sessions s ON s.id = f.session_id
+             WHERE s.workspace_id = ?1
+               AND agent_events_fts MATCH ?2
+             ORDER BY bm25(agent_events_fts), s.updated_at_ms DESC
+             LIMIT ?3",
+        ) {
+            if let Ok(rows) = stmt.query_map(params![ws, fts_query, cap], |r| {
+                Ok(SessionSearchExcerpt {
+                    session_id: r.get(0)?,
+                    title: r.get(1)?,
+                    updated_at: r.get(2)?,
+                    event_type: r.get(3)?,
+                    snippet: r.get(4)?,
+                })
+            }) {
+                let mut fts_out = Vec::new();
+                for item in rows.flatten() {
+                    fts_out.push(item);
+                }
+                if !fts_out.is_empty() {
+                    return Ok(fts_out);
+                }
+            }
+        }
+    }
+    let pattern = format!("%{}%", needle_lower);
     let mut stmt = conn
         .prepare(
             "SELECT s.id, s.title, s.updated_at_ms, e.event_type, e.payload_json
@@ -1541,5 +1620,37 @@ mod tests {
 
         let fallback = update_memory(&conn, "company", &mem.id, None, None, Some("!!!"), None).unwrap();
         assert_eq!(fallback.scope_tag, "general");
+    }
+
+    #[test]
+    fn fts5_agent_events_bm25_ranks_and_migrates_existing_events() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let conn = store.0.lock().unwrap();
+        let s1 = create_session(&conn, "company", "Alpha session", "/repo", "openai-api", "gpt-5").unwrap();
+        let s2 = create_session(&conn, "company", "Beta session", "/repo", "openai-api", "gpt-5").unwrap();
+        append_event(
+            &conn,
+            &s1.id,
+            "assistant_message",
+            r#"{"text":"Refactored rust analyzer protocol handler"}"#,
+        )
+        .unwrap();
+        append_event(
+            &conn,
+            &s2.id,
+            "assistant_message",
+            r#"{"text":"rust rust rust rust analyzer framing"}"#,
+        )
+        .unwrap();
+
+        // Simulate a legacy DB that had rows before FTS5 backfill ran.
+        conn.execute("DELETE FROM agent_events_fts", []).unwrap();
+        conn.execute_batch(BACKFILL_EVENTS_FTS_SQL).unwrap();
+
+        let hits = search_session_excerpts(&conn, "company", "rust analyzer", 10).unwrap();
+        assert_eq!(hits.len(), 2);
+        // Punctuation-heavy query never errors.
+        let safe = search_session_excerpts(&conn, "company", "rust: (analyzer)!", 10).unwrap();
+        assert!(!safe.is_empty());
     }
 }

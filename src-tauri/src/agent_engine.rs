@@ -275,7 +275,12 @@ pub fn requires_approval_with_context(
     if is_read_only_tool(tool_name) {
         return false;
     }
-    if saw_untrusted_data && matches!(tool_name, "memory_save" | "browser_action") {
+    if saw_untrusted_data
+        && matches!(
+            tool_name,
+            "memory_save" | "memory_note_save" | "create_skill" | "browser_action"
+        )
+    {
         return mode != PermissionMode::Bypass;
     }
     match mode {
@@ -11975,6 +11980,7 @@ fn normalized_edit_key(rel: &str) -> String {
 }
 
 pub(crate) type SemanticCompactorFn<'a> = &'a (dyn Fn(&str) -> Option<String> + Send + Sync);
+pub(crate) type CompactionEventCallback = Arc<dyn Fn(bool, Option<&str>) + Send + Sync>;
 
 pub(crate) struct LoopOptions<'a> {
     pub(crate) active_child: &'a Arc<Mutex<Option<Child>>>,
@@ -11999,6 +12005,8 @@ pub(crate) struct LoopOptions<'a> {
     pub(crate) disallowed_tools: &'a [String],
     /// Optional auxiliary-LLM semantic compactor (returns a structured summary for older turns).
     pub(crate) semantic_compactor: Option<SemanticCompactorFn<'a>>,
+    /// Optional live mid-run compaction state callback (`compacting = true/false`, optional summary).
+    pub(crate) on_compaction: Option<CompactionEventCallback>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -12660,6 +12668,7 @@ where
         allowed_tools: &[],
         disallowed_tools: &[],
         semantic_compactor: None,
+        on_compaction: None,
     };
     run_agent_loop_with_options(
         protocol,
@@ -12933,8 +12942,12 @@ where
             || (opts.pricing.is_some()
                 && last_context_tokens >= (model_ctx_tokens * auto_compact_pct) / 100)
         {
+            if let Some(ref cb) = opts.on_compaction {
+                cb(true, None);
+            }
             let compact_target = (ctx_budget * 70) / 100;
             let mut semantic_done = false;
+            let mut final_summary: Option<String> = None;
             if let Some(compactor) = opts.semantic_compactor {
                 if messages.len() > 4 {
                     let older_end = messages.len().saturating_sub(4);
@@ -12952,6 +12965,7 @@ where
                                 4,
                             ) {
                                 semantic_done = true;
+                                final_summary = Some(summary.clone());
                                 if let Some(st) = store {
                                     let _ = compact_engine_session_inner(
                                         st,
@@ -12969,9 +12983,24 @@ where
                 compact_messages_to_budget(protocol, &mut messages, compact_target);
                 if !semantic_done {
                     if let Some(st) = store {
-                        let _ = compact_engine_session_inner(st, session_id, 4, None);
+                        if let Ok(res) = compact_engine_session_inner(st, session_id, 4, None) {
+                            final_summary = res
+                                .get("summary")
+                                .and_then(Value::as_str)
+                                .map(ToString::to_string);
+                        }
                     }
                 }
+            }
+            if let Some(ref cb) = opts.on_compaction {
+                cb(
+                    false,
+                    Some(
+                        final_summary
+                            .as_deref()
+                            .unwrap_or("Conversation compacted to fit context window."),
+                    ),
+                );
             }
         }
 
@@ -14557,10 +14586,18 @@ pub(crate) fn start_engine_run_inner(
         .map(|s| format!("\n- Detected stack: {s}"))
         .unwrap_or_default();
     let mut system_parts = if tool_tier == ToolTier::None {
-        vec![
+        let mut parts = vec![
             custom_base.unwrap_or_else(|| default_base_prompt.to_string()),
             format!("Current UTC date: {}", current_utc_date()),
-        ]
+        ];
+        // Issue #445: inject user-level ~/.kova/MEMORY.md, USER.md, SOUL.md even on chat-only turns.
+        let global_kova_dir = dirs::home_dir().map(|h| h.join(".kova"));
+        let (user_md, _) =
+            load_instruction_md_context(Path::new(""), global_kova_dir.as_deref(), 4096);
+        if let Some(u) = user_md {
+            parts.push(u);
+        }
+        parts
     } else {
         vec![
             custom_base.unwrap_or_else(|| default_base_prompt.to_string()),
@@ -15072,6 +15109,26 @@ pub(crate) fn start_engine_run_inner(
                 let trimmed = out.trim();
                 (!trimmed.is_empty()).then(|| trimmed.to_string())
             };
+            let snap_compact = Arc::clone(&snap_t);
+            let emit_compact = emitter.clone();
+            let last_emit_compact = Arc::clone(&last_emit_ms);
+            let on_compaction_cb: CompactionEventCallback = Arc::new(move |compacting, summary| {
+                let maybe_snap = if let Ok(mut g) = snap_compact.lock() {
+                    g.compacting = compacting;
+                    if !compacting {
+                        g.auto_compacted = true;
+                        if let Some(s) = summary {
+                            g.compaction_summary = Some(s.to_string());
+                        }
+                    }
+                    Some(g.clone())
+                } else {
+                    None
+                };
+                if let Some(ref s) = maybe_snap {
+                    emit_run_snapshot(&emit_compact, s, &last_emit_compact, true);
+                }
+            });
             let opts = LoopOptions {
                 active_child: &child_t,
                 max_total_tokens: MAX_RUN_TOTAL_TOKENS.saturating_sub(plan_usage.total_tokens),
@@ -15092,6 +15149,7 @@ pub(crate) fn start_engine_run_inner(
                 allowed_tools: &persona_allowed_t,
                 disallowed_tools: &persona_denied_t,
                 semantic_compactor: Some(&semantic_compactor_fn),
+                on_compaction: Some(on_compaction_cb),
             };
             run_agent_loop_with_options(
                 attempt_protocol,
@@ -15112,7 +15170,11 @@ pub(crate) fn start_engine_run_inner(
                     let untrusted_seen = saw_untrusted_approve.load(Ordering::Relaxed);
                     let allow_accept_edits = cur_mode == PermissionMode::Ask
                         && is_edit_tool(&tc.name)
-                        && !(untrusted_seen && tc.name == "memory_save");
+                        && !(untrusted_seen
+                            && matches!(
+                                tc.name.as_str(),
+                                "memory_save" | "memory_note_save" | "create_skill"
+                            ));
                     let approval_snap = if let Ok(mut g) = snap_t.lock() {
                         g.status = EngineRunStatus::AwaitingApproval;
                         g.permission_mode = cur_mode;
@@ -15628,6 +15690,11 @@ pub(crate) fn start_engine_run_inner(
                         .total_tokens
                         .saturating_add(plan_usage.total_tokens);
                     final_snap.plan = std::mem::take(&mut g.plan);
+                    if !final_snap.auto_compacted && g.auto_compacted {
+                        final_snap.auto_compacted = true;
+                        final_snap.compaction_summary = g.compaction_summary.take();
+                    }
+                    final_snap.compacting = false;
                     *g = final_snap;
                 }
                 Err(e) => {
@@ -16879,6 +16946,102 @@ pub(crate) fn free_model_retry_delay_ms(attempt: usize) -> u64 {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn capture_turn_git_snapshot(repo_root: &Path) -> Option<String> {
+    if !repo_root.is_dir() {
+        return None;
+    }
+    let stash_out = crate::util::no_window(Command::new("git"))
+        .args(["stash", "create"])
+        .current_dir(repo_root)
+        .output()
+        .ok();
+    if let Some(o) = stash_out {
+        if o.status.success() {
+            let s = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if !s.is_empty() {
+                return Some(s);
+            }
+        }
+    }
+    let head_out = crate::util::no_window(Command::new("git"))
+        .args(["rev-parse", "HEAD"])
+        .current_dir(repo_root)
+        .output()
+        .ok()?;
+    if head_out.status.success() {
+        let h = String::from_utf8_lossy(&head_out.stdout).trim().to_string();
+        (!h.is_empty()).then_some(h)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn rewind_session_with_files_inner(
+    store: &AgentStoreState,
+    session_id: &str,
+    target_seq: i64,
+    repo_cwd: Option<&str>,
+    rollback_files: bool,
+) -> Result<Value, String> {
+    let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
+    let events = list_events(&conn, session_id)?;
+    let checkpoint_ref = events
+        .iter()
+        .rev()
+        .find(|ev| ev.event_type == "turn_checkpoint" && ev.seq <= target_seq)
+        .or_else(|| {
+            events
+                .iter()
+                .find(|ev| ev.event_type == "turn_checkpoint" && ev.seq > target_seq)
+        })
+        .and_then(|ev| serde_json::from_str::<Value>(&ev.payload_json).ok())
+        .and_then(|v| v.get("gitRef").and_then(Value::as_str).map(ToString::to_string));
+    let mut files_rolled_back = false;
+    if rollback_files {
+        if let (Some(ref git_ref), Some(cwd)) = (&checkpoint_ref, repo_cwd.map(str::trim).filter(|s| !s.is_empty())) {
+            let repo_path = Path::new(cwd);
+            let verify = crate::util::no_window(Command::new("git"))
+                .args(["rev-parse", "--verify", git_ref])
+                .current_dir(repo_path)
+                .output()
+                .map_err(|e| format!("git verify failed: {e}"))?;
+            if verify.status.success() {
+                let checkout = crate::util::no_window(Command::new("git"))
+                    .args(["checkout", git_ref, "--", "."])
+                    .current_dir(repo_path)
+                    .output()
+                    .map_err(|e| format!("git checkout failed: {e}"))?;
+                files_rolled_back = checkout.status.success();
+            }
+        }
+    }
+    let payload = json!({
+        "targetSeq": target_seq,
+        "gitRef": checkpoint_ref,
+        "filesRolledBack": files_rolled_back,
+    });
+    let _ = append_event(&conn, session_id, "session_rewound", &payload.to_string());
+    Ok(payload)
+}
+
+#[tauri::command]
+pub fn engine_session_rewind_files(
+    store: tauri::State<'_, AgentStoreState>,
+    session_id: String,
+    target_seq: i64,
+    repo_cwd: Option<String>,
+    rollback_files: bool,
+) -> Result<Value, String> {
+    rewind_session_with_files_inner(
+        store.inner(),
+        &session_id,
+        target_seq,
+        repo_cwd.as_deref(),
+        rollback_files,
+    )
+}
+
 #[tauri::command]
 pub fn engine_model_profile(
     provider: String,
@@ -17922,6 +18085,7 @@ mod tests {
                 allowed_tools: &[],
                 disallowed_tools: &[],
                 semantic_compactor: None,
+                on_compaction: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -18185,6 +18349,7 @@ mod tests {
                 allowed_tools: &[],
                 disallowed_tools: &[],
                 semantic_compactor: None,
+                on_compaction: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -18306,6 +18471,7 @@ mod tests {
                 allowed_tools: &allowed,
                 disallowed_tools: &[],
                 semantic_compactor: None,
+                on_compaction: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -18417,6 +18583,7 @@ mod tests {
                 allowed_tools: &[],
                 disallowed_tools: &[],
                 semantic_compactor: None,
+                on_compaction: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -18492,6 +18659,7 @@ mod tests {
                 allowed_tools: &[],
                 disallowed_tools: &[],
                 semantic_compactor: None,
+                on_compaction: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -19650,6 +19818,7 @@ mod tests {
                 allowed_tools: &[],
                 disallowed_tools: &[],
                 semantic_compactor: None,
+                on_compaction: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -20299,6 +20468,7 @@ mod tests {
                 allowed_tools: &[],
                 disallowed_tools: &[],
                 semantic_compactor: None,
+                on_compaction: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -20959,6 +21129,7 @@ mod tests {
                 allowed_tools: &[],
                 disallowed_tools: &[],
                 semantic_compactor: None,
+                on_compaction: None,
             },
             |_, _| ApprovalDecision::Approve,
             |msgs| {
@@ -21040,6 +21211,7 @@ mod tests {
                 allowed_tools: &[],
                 disallowed_tools: &[],
                 semantic_compactor: None,
+                on_compaction: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_msgs| {
@@ -21295,6 +21467,7 @@ mod tests {
                 allowed_tools: &[],
                 disallowed_tools: &[],
                 semantic_compactor: None,
+                on_compaction: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -21587,6 +21760,7 @@ mod tests {
                 allowed_tools: &[],
                 disallowed_tools: &[],
                 semantic_compactor: None,
+                on_compaction: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| Ok(plain_turn_response("hi".into(), vec![], 12, 8)),
@@ -22594,6 +22768,7 @@ mod tests {
                 allowed_tools: &[],
                 disallowed_tools: &[],
                 semantic_compactor: None,
+                on_compaction: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -22878,6 +23053,7 @@ mod tests {
                 allowed_tools: &[],
                 disallowed_tools: &[],
                 semantic_compactor: None,
+                on_compaction: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -23008,6 +23184,7 @@ mod tests {
                 allowed_tools: &[],
                 disallowed_tools: &[],
                 semantic_compactor: None,
+                on_compaction: None,
             },
             |_, _| ApprovalDecision::Approve,
             |_| {
@@ -23657,6 +23834,7 @@ mod tests {
             allowed_tools: &[],
             disallowed_tools: &[],
             semantic_compactor: None,
+            on_compaction: None,
         };
         let snap = run_agent_loop_with_options(
             ApiProtocol::Anthropic,
@@ -23797,5 +23975,67 @@ mod tests {
             name: "edit_file".into(),
             args: json!({ "path": "a.rs" }),
         }));
+    }
+
+    #[test]
+    fn untrusted_guard_blocks_memory_note_save_and_create_skill_without_bypass() {
+        assert!(requires_approval_with_context(PermissionMode::AcceptEdits, "memory_note_save", true));
+        assert!(requires_approval_with_context(PermissionMode::AcceptEdits, "create_skill", true));
+        assert!(requires_approval_with_context(PermissionMode::Ask, "memory_note_save", true));
+        assert!(!requires_approval_with_context(PermissionMode::Bypass, "memory_note_save", true));
+        assert!(!requires_approval_with_context(PermissionMode::Bypass, "create_skill", true));
+    }
+
+    #[test]
+    fn turn_git_checkpoint_capture_and_rewind_restores_file_contents() {
+        let dir = temp_repo("rewind_git");
+        let git_ok = |args: &[&str]| {
+            let status = crate::util::no_window(Command::new("git"))
+                .args(args)
+                .current_dir(&dir)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git_ok(&["init", "-q"]);
+        fs::write(dir.join("note.txt"), "v1\n").unwrap();
+        git_ok(&["add", "note.txt"]);
+        git_ok(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ]);
+        let snap_ref = capture_turn_git_snapshot(&dir).unwrap();
+        fs::write(dir.join("note.txt"), "v2-modified\n").unwrap();
+
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let sess = {
+            let conn = store.0.lock().unwrap();
+            let s = create_session(&conn, "company", "Rewind test", &dir.to_string_lossy(), "openai-api", "gpt-5").unwrap();
+            append_event(
+                &conn,
+                &s.id,
+                "turn_checkpoint",
+                &json!({ "turn": 1, "gitRef": snap_ref }).to_string(),
+            )
+            .unwrap();
+            s
+        };
+        let res = rewind_session_with_files_inner(
+            &store,
+            &sess.id,
+            1,
+            Some(&dir.to_string_lossy()),
+            true,
+        )
+        .unwrap();
+        assert_eq!(res["filesRolledBack"], true);
+        assert_eq!(fs::read_to_string(dir.join("note.txt")).unwrap(), "v1\n");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -348,6 +348,8 @@ pub fn run() {
             bundle::workspace_bundle_export,
             bundle::workspace_bundle_import,
             lsp_diag::harness_lsp_diagnostics,
+            lsp_diag::harness_lsp_query,
+            agent_engine::engine_session_rewind_files,
             harness::harness_agent_card_match,
             runner::runner_retry_plan,
             runner::runner_retry_step,
@@ -442,6 +444,7 @@ pub fn run() {
                     eng_mgr.cancel_all();
                 }
                 let _ = extensions::evict_all_warm_mcp_sessions();
+                lsp_diag::lsp_shutdown_all();
                 if let Some(dm) = app_handle.try_state::<daemon::DaemonState>() {
                     dm.stop();
                 }
