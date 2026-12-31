@@ -8,9 +8,7 @@ use crate::agent_engine::{
     cancel_engine_run_inner, poll_engine_run_inner, start_engine_run_inner, AgentEngineState,
     EngineRunStatus, PermissionMode,
 };
-use crate::agent_store::{
-    create_session, get_session, list_events, AgentStoreState,
-};
+use crate::agent_store::{create_session, get_session, list_events, AgentStoreState};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
@@ -25,9 +23,11 @@ const JSONRPC_INTERNAL_ERROR: i64 = -32603;
 
 /// Custom ACP error codes.
 const SESSION_NOT_FOUND: i64 = -32001;
+const MAX_ACP_FRAME_SIZE: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug)]
 struct AcpSession {
+    workspace_id: String,
     cwd: PathBuf,
     provider: Option<String>,
     model: Option<String>,
@@ -200,7 +200,7 @@ fn handle_request(
                 if let Ok(conn) = st.0.lock() {
                     create_session(
                         &conn,
-                        "default",
+                        "acp",
                         "ACP Session",
                         &cwd.to_string_lossy(),
                         provider.as_deref().unwrap_or("openai-api"),
@@ -217,6 +217,7 @@ fn handle_request(
             sessions.insert(
                 sid.clone(),
                 AcpSession {
+                    workspace_id: "acp".to_string(),
                     cwd,
                     provider,
                     model,
@@ -284,24 +285,43 @@ fn handle_request(
                             })
                         })
                         .collect();
+                    sessions.insert(
+                        session.id.clone(),
+                        AcpSession {
+                            workspace_id: session.workspace_id.clone(),
+                            cwd: PathBuf::from(&session.repo_cwd),
+                            provider: Some(session.provider_id.clone()),
+                            model: Some(session.model.clone()),
+                            permission_mode: None,
+                            effort: None,
+                            active_run_id: None,
+                        },
+                    );
                     write_json_line(
                         writer,
-                        &jsonrpc_ok(id, json!({
-                            "sessionId": session.id,
-                            "workspaceId": session.workspace_id,
-                            "title": session.title,
-                            "repoCwd": session.repo_cwd,
-                            "providerId": session.provider_id,
-                            "model": session.model,
-                            "headSeq": session.head_seq,
-                            "events": updates,
-                        })),
+                        &jsonrpc_ok(
+                            id,
+                            json!({
+                                "sessionId": session.id,
+                                "workspaceId": session.workspace_id,
+                                "title": session.title,
+                                "repoCwd": session.repo_cwd,
+                                "providerId": session.provider_id,
+                                "model": session.model,
+                                "headSeq": session.head_seq,
+                                "events": updates,
+                            }),
+                        ),
                     )?;
                 }
                 Err(_) => {
                     write_json_line(
                         writer,
-                        &jsonrpc_err(id, SESSION_NOT_FOUND, &format!("Session not found: {session_id}")),
+                        &jsonrpc_err(
+                            id,
+                            SESSION_NOT_FOUND,
+                            &format!("Session not found: {session_id}"),
+                        ),
                     )?;
                 }
             }
@@ -317,7 +337,11 @@ fn handle_request(
             if sid.is_empty() || raw_prompt.is_empty() {
                 write_json_line(
                     writer,
-                    &jsonrpc_err(id, JSONRPC_INVALID_PARAMS, "sessionId and prompt are required"),
+                    &jsonrpc_err(
+                        id,
+                        JSONRPC_INVALID_PARAMS,
+                        "sessionId and prompt are required",
+                    ),
                 )?;
                 return Ok(());
             }
@@ -345,7 +369,7 @@ fn handle_request(
                 eng,
                 st,
                 None,
-                "acp".to_string(),
+                sess.workspace_id.clone(),
                 provider,
                 model,
                 repo_cwd,
@@ -440,7 +464,11 @@ fn handle_request(
         _ => {
             write_json_line(
                 writer,
-                &jsonrpc_err(id, JSONRPC_METHOD_NOT_FOUND, &format!("Method not found: {method}")),
+                &jsonrpc_err(
+                    id,
+                    JSONRPC_METHOD_NOT_FOUND,
+                    &format!("Method not found: {method}"),
+                ),
             )?;
         }
     }
@@ -497,19 +525,30 @@ fn next_jsonrpc_frame(buf: &mut Vec<u8>) -> FrameResult {
                 return FrameResult::Invalid;
             }
         };
+        if content_length > MAX_ACP_FRAME_SIZE {
+            buf.drain(..header_end);
+            return FrameResult::Invalid;
+        }
         let body_start = header_end;
-        if buf.len() < body_start + content_length {
+        let frame_end = match body_start.checked_add(content_length) {
+            Some(end) => end,
+            None => {
+                buf.drain(..header_end);
+                return FrameResult::Invalid;
+            }
+        };
+        if buf.len() < frame_end {
             return FrameResult::Incomplete; // body incomplete
         }
-        let body = match std::str::from_utf8(&buf[body_start..body_start + content_length]) {
+        let body = match std::str::from_utf8(&buf[body_start..frame_end]) {
             Ok(s) => s,
             Err(_) => {
-                buf.drain(..body_start + content_length);
+                buf.drain(..frame_end);
                 return FrameResult::Invalid;
             }
         };
         let parsed = serde_json::from_str::<Value>(body);
-        buf.drain(..body_start + content_length);
+        buf.drain(..frame_end);
         return match parsed {
             Ok(v) => FrameResult::Request(v),
             Err(_) => FrameResult::Invalid,
@@ -558,7 +597,9 @@ pub(crate) fn run_acp_with_io<R: BufRead, W: Write>(
     let mut chunk = [0u8; 8192];
 
     loop {
-        let n = reader.read(&mut chunk).map_err(|e| format!("stdin read failed: {e}"))?;
+        let n = reader
+            .read(&mut chunk)
+            .map_err(|e| format!("stdin read failed: {e}"))?;
         if n == 0 {
             break; // EOF
         }
@@ -631,7 +672,10 @@ mod tests {
         assert_eq!(lines.len(), 4);
         assert_eq!(lines[0]["result"]["protocolVersion"], 1);
         assert_eq!(lines[0]["result"]["agentInfo"]["name"], "kova");
-        assert!(lines[1]["result"]["sessionId"].as_str().unwrap().starts_with("acp-"));
+        assert!(lines[1]["result"]["sessionId"]
+            .as_str()
+            .unwrap()
+            .starts_with("acp-"));
         assert_eq!(lines[2]["error"]["code"], JSONRPC_METHOD_NOT_FOUND);
         assert_eq!(lines[3]["error"]["code"], JSONRPC_PARSE_ERROR);
     }
@@ -683,7 +727,16 @@ mod tests {
         };
         assert_eq!(b["method"], "session/new");
         assert_eq!(b["id"], 2);
-        assert!(matches!(next_jsonrpc_frame(&mut buf), FrameResult::Incomplete));
+        assert!(matches!(
+            next_jsonrpc_frame(&mut buf),
+            FrameResult::Incomplete
+        ));
+    }
+
+    #[test]
+    fn acp_rejects_oversized_content_length_frame() {
+        let mut buf = format!("Content-Length: {}\r\n\r\n", MAX_ACP_FRAME_SIZE + 1).into_bytes();
+        assert!(matches!(next_jsonrpc_frame(&mut buf), FrameResult::Invalid));
     }
 
     #[test]
@@ -694,41 +747,60 @@ mod tests {
             let conn = store.0.lock().unwrap();
             let session = create_session(&conn, "ws", "load test", ".", "openai-api", "gpt-4")
                 .expect("create session");
-            let _ev = append_event(
-                &conn,
-                &session.id,
-                "user_prompt",
-                "{\"prompt\":\"hello\"}",
-            )
-            .expect("append event");
+            let _ev = append_event(&conn, &session.id, "user_prompt", "{\"prompt\":\"hello\"}")
+                .expect("append event");
             session.id
         };
 
-        let input =
-            serde_json::to_string(&serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "session/load",
-                "params": { "sessionId": sid }
-            })).unwrap()
-            + "\n";
+        let load = serde_json::to_string(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "session/load",
+            "params": { "sessionId": sid }
+        }))
+        .unwrap();
+        let prompt = serde_json::to_string(&serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/prompt",
+            "params": { "sessionId": sid, "prompt": "hello" }
+        }))
+        .unwrap();
+        let input = format!("{load}\n{prompt}\n");
         let mut out = Vec::new();
         run_acp_with_io(input.as_bytes(), &mut out, Some(&store), None).unwrap();
         let text = String::from_utf8(out).unwrap();
-        let resp: Value = serde_json::from_str(text.trim()).expect("valid JSON response");
-        assert!(resp["error"].is_null(), "load should not error: {resp}");
-        assert_eq!(resp["result"]["sessionId"], sid);
-        let events = resp["result"]["events"].as_array().expect("events array");
-        assert!(events.len() >= 1, "expected at least one event");
+        let responses: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("valid JSON response"))
+            .collect();
+        assert_eq!(responses.len(), 2);
+        let load_response = &responses[0];
+        assert!(
+            load_response["error"].is_null(),
+            "load should not error: {load_response}"
+        );
+        assert_eq!(load_response["result"]["sessionId"], sid);
+        let events = load_response["result"]["events"]
+            .as_array()
+            .expect("events array");
+        assert!(!events.is_empty(), "expected at least one event");
+        assert_eq!(
+            responses[1]["error"]["code"], JSONRPC_INTERNAL_ERROR,
+            "loaded session should be registered before prompt handling"
+        );
 
         // Unknown session → SESSION_NOT_FOUND
         let input2 = serde_json::to_string(&serde_json::json!({
             "jsonrpc": "2.0", "id": 2, "method": "session/load",
             "params": { "sessionId": "does-not-exist" }
-        })).unwrap() + "\n";
+        }))
+        .unwrap()
+            + "\n";
         let mut out2 = Vec::new();
         run_acp_with_io(input2.as_bytes(), &mut out2, Some(&store), None).unwrap();
         let text2 = String::from_utf8(out2).unwrap();
         let resp2: Value = serde_json::from_str(text2.trim()).expect("valid JSON response");
         assert_eq!(resp2["error"]["code"], SESSION_NOT_FOUND);
-    }}
+    }
+}
