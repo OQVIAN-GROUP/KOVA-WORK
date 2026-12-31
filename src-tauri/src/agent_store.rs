@@ -172,7 +172,8 @@ impl AgentStoreState {
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
 
-    #[cfg(test)]
+    /// Open an in-memory store (schema only, no persistence). Used by the ACP
+    /// server for ephemeral sessions and by unit tests.
     pub fn open_in_memory() -> Result<Self, String> {
         let conn = Connection::open_in_memory()
             .map_err(|e| format!("Failed opening in-memory sqlite: {e}"))?;
