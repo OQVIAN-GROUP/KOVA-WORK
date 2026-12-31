@@ -1057,7 +1057,7 @@ pub fn run_login_command(args: &[String]) -> i32 {
                 EXIT_RUNTIME_ERROR
             }
         },
-        "github" => match crate::oauth::oauth_github_device_start_blocking(None) {
+        "github" => match crate::oauth::oauth_github_device_start_blocking(None, crate::oauth::GITHUB_BASE_URL) {
             Ok(start) => {
                 let device_code = start["deviceCode"].as_str().unwrap_or("").to_string();
                 let user_code = start["userCode"].as_str().unwrap_or("");
@@ -1068,7 +1068,7 @@ pub fn run_login_command(args: &[String]) -> i32 {
                 println!("Visit {uri} and enter code: {user_code}");
                 for _ in 0..60 {
                     std::thread::sleep(Duration::from_secs(interval));
-                    match crate::oauth::oauth_github_device_poll_blocking(None, device_code.clone()) {
+                    match crate::oauth::oauth_github_device_poll_blocking(None, device_code.clone(), crate::oauth::GITHUB_BASE_URL) {
                         Ok(res) => match res["state"].as_str() {
                             Some("completed") => {
                                 println!(
@@ -1836,6 +1836,126 @@ mod tests {
         assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(report["cwdExists"], true);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn cli_tmp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "kova-cli-{tag}-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn cli_skill_add_returns_ok_and_writes_skill_file() {
+        let dir = cli_tmp_dir("skill-add");
+        fs::write(dir.join("my-skill.md"), "---\nname: my-skill\n---\n# Hi\n").unwrap();
+        let source = dir.join("my-skill.md").to_str().unwrap().to_string();
+        let code = run_skill_command(&[
+            "add".to_string(),
+            source,
+            "--cwd".to_string(),
+            dir.to_str().unwrap().to_string(),
+            "--repo".to_string(),
+        ]);
+        assert_eq!(code, EXIT_OK, "skill add should succeed");
+        let skills_root = dir.join(".kova").join("skills");
+        let mut found = false;
+        if let Ok(entries) = fs::read_dir(&skills_root) {
+            for e in entries.flatten() {
+                if e.path().join("SKILL.md").is_file() {
+                    found = true;
+                }
+            }
+        }
+        assert!(found, "no installed SKILL.md found under {:?}", skills_root);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_skill_add_returns_usage_on_missing_source() {
+        let dir = cli_tmp_dir("skill-add-usage");
+        let code = run_skill_command(&[
+            "add".to_string(),
+            "--cwd".to_string(),
+            dir.to_str().unwrap().to_string(),
+        ]);
+        assert_eq!(code, EXIT_USAGE, "skill add without source should be usage error");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_mcp_add_and_list_return_ok() {
+        let dir = cli_tmp_dir("mcp-add-list");
+        let code = run_mcp_command(&[
+            "add".to_string(),
+            "fs".to_string(),
+            "--command".to_string(),
+            "npx".to_string(),
+            "--arg".to_string(),
+            "-y".to_string(),
+            "--arg".to_string(),
+            "server".to_string(),
+            "--cwd".to_string(),
+            dir.to_str().unwrap().to_string(),
+        ]);
+        assert_eq!(code, EXIT_OK, "mcp add should succeed");
+        let code = run_mcp_command(&[
+            "list".to_string(),
+            "--cwd".to_string(),
+            dir.to_str().unwrap().to_string(),
+            "--json".to_string(),
+        ]);
+        assert_eq!(code, EXIT_OK, "mcp list should succeed");
+        let mcp_path = dir.join(".kova/mcp.json");
+        let servers = read_mcp_servers_redacted(&mcp_path);
+        assert!(
+            servers.iter().any(|s| s["id"] == "fs"),
+            "added fs server missing: {servers:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_mcp_add_returns_usage_on_missing_command_and_url() {
+        let dir = cli_tmp_dir("mcp-add-usage");
+        let code = run_mcp_command(&[
+            "add".to_string(),
+            "fs".to_string(),
+            "--cwd".to_string(),
+            dir.to_str().unwrap().to_string(),
+        ]);
+        assert_eq!(
+            code,
+            EXIT_USAGE,
+            "mcp add without command/url should be usage error"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_stats_returns_ok() {
+        let code = run_stats_command(&["--json".to_string()]);
+        assert_eq!(code, EXIT_OK, "stats --json should succeed");
+    }
+
+    #[test]
+    fn cli_bug_report_returns_ok_and_redacts() {
+        let dir = cli_tmp_dir("bug-report");
+        let code = run_bug_report_command(&[
+            "--cwd".to_string(),
+            dir.to_str().unwrap().to_string(),
+        ]);
+        assert_eq!(code, EXIT_OK, "bug-report should succeed");
+        let report = build_redacted_bug_report(Some(&dir), None, None);
+        assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
+        assert_eq!(report["cwdExists"], true);
         let _ = fs::remove_dir_all(&dir);
     }
 }
