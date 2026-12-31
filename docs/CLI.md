@@ -4,7 +4,23 @@ KOVA includes a non-interactive terminal mode for scripts, CI, and piped
 workflows. It runs the same Rust tool-calling engine as the desktop app but
 never initializes Tauri or opens a desktop window.
 
-## Build
+## Install
+
+**Linux / macOS:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/OQVIAN-GROUP/KOVA-WORK/main/scripts/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/OQVIAN-GROUP/KOVA-WORK/main/scripts/install.ps1 | iex
+```
+
+For CI pull-request workflows, see [GITHUB-ACTION.md](./GITHUB-ACTION.md). For editor setup, see [EDITOR-INTEGRATION.md](./EDITOR-INTEGRATION.md).
+
+## Build from source
 
 ```bash
 cargo build --manifest-path src-tauri/Cargo.toml --bin kova
@@ -23,6 +39,12 @@ echo "prompt or context" | kova run [OPTIONS]
 kova sessions list [--cwd <DIR>] [--json]
 kova sessions show <id> [--json]
 kova doctor [--cwd <DIR>] [--json]
+kova acp
+kova skill list [--cwd <DIR>] [--json]
+kova skill add <SOURCE> [--name <SLUG>] [--repo] [--cwd <DIR>]
+kova mcp list [--cwd <DIR>] [--json]
+kova mcp add <ID> (--command <CMD> [--arg <A>...] | --url <URL>) [--cwd <DIR>]
+kova bug-report [--cwd <DIR>] [--session <ID>] [--output <PATH>]
 ```
 
 | Option | Description |
@@ -47,6 +69,17 @@ kova doctor [--cwd <DIR>] [--json]
 | `kova sessions list [--cwd <DIR>] [--json]` | List stored CLI sessions, optionally filtered to the repository directory. |
 | `kova sessions show <id> [--json]` | Show a session summary and its event timeline. |
 | `kova doctor [--cwd <DIR>] [--json]` | Print the engine diagnostics report (platform, tools, repo stack, MCP pool, sandbox). |
+
+### Platform subcommands
+
+| Command | Description |
+| --- | --- |
+| `kova acp` | Run the stdio JSON-RPC 2.0 Agent Client Protocol server (see [EDITOR-INTEGRATION.md](./EDITOR-INTEGRATION.md)). |
+| `kova skill list [--cwd <DIR>] [--json]` | List discovered skills from repo and global skill directories. |
+| `kova skill add <SOURCE> [--name <SLUG>] [--repo] [--cwd <DIR>]` | Install a skill from a local path, `SKILL.md` file, or `https://` git URL (secret-scrubbed atomic write). |
+| `kova mcp list [--cwd <DIR>] [--json]` | List configured MCP servers from `.kova/mcp.json` (env keys only; secret values are redacted). |
+| `kova mcp add <ID> (--command <CMD> [--arg <A>...] \| --url <URL>) [--cwd <DIR>]` | Add or update an MCP server entry atomically in `.kova/mcp.json`. |
+| `kova bug-report [--cwd <DIR>] [--session <ID>] [--output <PATH>]` | Export a redacted JSON diagnostic bundle for troubleshooting. |
 
 If no positional prompt is supplied, piped stdin becomes the prompt. If a
 positional prompt is supplied and stdin is piped, stdin is appended as
@@ -88,6 +121,14 @@ kova sessions list --cwd .
 kova sessions list --cwd . --json
 kova sessions show esess_abc123
 kova doctor --json
+
+# Editor protocol, skills, MCP, and redacted diagnostics
+kova acp
+kova skill list --cwd .
+kova skill add ./my-skill --repo --cwd .
+kova mcp add my-server --command npx --arg -y --arg @example/mcp-server --cwd .
+kova mcp list --cwd . --json
+kova bug-report --cwd . --session esess_abc123 --output /tmp/kova-report.json
 ```
 
 ## JSON event stream
