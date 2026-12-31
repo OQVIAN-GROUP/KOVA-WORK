@@ -1034,8 +1034,10 @@ fn path_to_file_uri(path: &Path) -> String {
     }
 }
 
-fn lsp_sessions() -> &'static Mutex<HashMap<(PathBuf, String), LspClientSession>> {
-    static MAP: OnceLock<Mutex<HashMap<(PathBuf, String), LspClientSession>>> = OnceLock::new();
+type LspSessionKey = (PathBuf, String, Vec<String>);
+
+fn lsp_sessions() -> &'static Mutex<HashMap<LspSessionKey, LspClientSession>> {
+    static MAP: OnceLock<Mutex<HashMap<LspSessionKey, LspClientSession>>> = OnceLock::new();
     MAP.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -1055,7 +1057,7 @@ pub fn lsp_evict_idle_sessions() {
         return;
     };
     let now = Instant::now();
-    let idle_keys: Vec<(PathBuf, String)> = map
+    let idle_keys: Vec<LspSessionKey> = map
         .iter()
         .filter(|(_, sess)| sess.is_idle(now, ttl))
         .map(|(k, _)| k.clone())
@@ -1086,7 +1088,7 @@ pub fn lsp_query_inner(
         Some((cmd, argv)) => (cmd, argv),
         None => (base.0.to_string(), base.1.iter().map(|s| s.to_string()).collect()),
     };
-    let key = (repo_root.to_path_buf(), bin.clone());
+    let key = (repo_root.to_path_buf(), bin.clone(), args.clone());
     let mut map = lsp_sessions()
         .lock()
         .map_err(|_| "LSP session lock poisoned".to_string())?;
@@ -1160,11 +1162,15 @@ pub fn lsp_warm_post_edit_diagnostics(
         return None;
     }
     let lang_id = base.2;
-    let bin = match project.lsp_server_for_lang(lang_id) {
-        Some((cmd, _argv)) => cmd,
-        None => base.0.to_string(),
-    };
-    let key = (repo_root.to_path_buf(), bin.clone());
+    let (bin, args) = project
+        .lsp_server_for_lang(lang_id)
+        .unwrap_or_else(|| {
+            (
+                base.0.to_string(),
+                base.1.iter().map(|arg| arg.to_string()).collect(),
+            )
+        });
+    let key = (repo_root.to_path_buf(), bin.clone(), args);
     let mut map = lsp_sessions().lock().ok()?;
     let sess = map.get_mut(&key)?;
     sess.touch();
