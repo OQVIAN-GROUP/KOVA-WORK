@@ -25,6 +25,7 @@ mod hive;
 pub mod job_queue;
 pub mod job_worker;
 pub mod lsp_diag;
+pub mod oauth;
 pub mod messaging_gateway;
 mod pty;
 pub mod pipeline;
@@ -349,6 +350,10 @@ pub fn run() {
             bundle::workspace_bundle_import,
             lsp_diag::harness_lsp_diagnostics,
             lsp_diag::harness_lsp_query,
+            oauth::oauth_openrouter_start,
+            oauth::oauth_openrouter_status,
+            oauth::oauth_github_device_start,
+            oauth::oauth_github_device_poll,
             agent_engine::engine_session_rewind_files,
             harness::harness_agent_card_match,
             runner::runner_retry_plan,

@@ -179,6 +179,7 @@ fn is_read_only_tool(name: &str) -> bool {
             | "bg_logs"
             | "git_status_diff"
             | "lsp_diagnostics"
+            | "lsp_query"
             | "memory_recall"
             | "memory_note_read"
             | "session_search"
@@ -1075,6 +1076,16 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
             "description": "Read a local image (.png, .jpg, .jpeg, .webp, .gif) as a base64 data URL for vision inspection.",
             "parameters": { "type": "object", "required": ["path"], "properties": {
                 "path": { "type": "string", "description": "Repo-relative image path" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
+            "name": "lsp_query",
+            "description": "Query the persistent language server (rust-analyzer, typescript-language-server, pyright-langserver) for definition, hover, references, or diagnostics at a file position.",
+            "parameters": { "type": "object", "required": ["path", "action"], "properties": {
+                "path": { "type": "string", "description": "Repo-relative file path" },
+                "action": { "type": "string", "enum": ["definition", "hover", "references", "diagnostics"], "description": "LSP query action" },
+                "line": { "type": "integer", "description": "0-based line number (default 0)" },
+                "character": { "type": "integer", "description": "0-based column offset (default 0)" }
             }}
         }}),
         json!({ "type": "function", "function": {
@@ -5506,6 +5517,7 @@ fn is_parallel_read_only_tool(name: &str) -> bool {
             | "list_dir"
             | "glob_files"
             | "search_text"
+            | "lsp_query"
             | "git_status_diff"
             | "lsp_diagnostics"
             | "memory_recall"
@@ -7655,6 +7667,32 @@ pub(crate) fn execute_tool_with_runtime_for_session(
             } else {
                 Err(formatted)
             }
+        })(),
+        "lsp_query" => (|| -> Result<String, String> {
+            let rel = call
+                .args
+                .get("path")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "lsp_query requires a non-empty 'path' string".to_string())?;
+            let action = call
+                .args
+                .get("action")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("diagnostics");
+            let line = call.args.get("line").and_then(Value::as_u64).unwrap_or(0) as u32;
+            let character = call
+                .args
+                .get("character")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u32;
+            let path = resolve_contained_path(repo_root, rel, false)?;
+            let res = crate::lsp_diag::lsp_query_inner(repo_root, &path, line, character, action)?;
+            serde_json::to_string_pretty(&res)
+                .map_err(|e| format!("Failed serializing lsp_query result: {e}"))
         })(),
         "spawn_subagent" => (|| -> Result<String, String> {
             let task = call
@@ -13468,6 +13506,26 @@ where
             ));
         }
 
+        // Issue #435: capture a lightweight git checkpoint before any mutating turn executes.
+        if resp.tool_calls.iter().any(|tc| !is_read_only_tool(&tc.name)) {
+            if let Some(st) = store {
+                if let Some(git_ref) = capture_turn_git_snapshot(repo_root) {
+                    if let Ok(conn) = st.0.lock() {
+                        if let Ok(ev) = append_event(
+                            &conn,
+                            session_id,
+                            "turn_checkpoint",
+                            &json!({ "turn": turn, "gitRef": git_ref }).to_string(),
+                        ) {
+                            last_event_seq =
+                                Some(last_event_seq.map_or(ev.seq, |prev| prev.max(ev.seq)));
+                            record_event_seq(opts.last_event_seq, ev.seq);
+                        }
+                    }
+                }
+            }
+        }
+
         // Unified per-tool execution loop guarantees identical loop/thrashing/oscillation
         // and cancellation checks across Gemini, Anthropic, and OpenAI protocols.
         // Contiguous parallel read-only runs are executed on demand inside the loop so
@@ -16946,7 +17004,6 @@ pub(crate) fn free_model_retry_delay_ms(attempt: usize) -> u64 {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn capture_turn_git_snapshot(repo_root: &Path) -> Option<String> {
     if !repo_root.is_dir() {
         return None;
@@ -18960,8 +19017,8 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 42);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 43);
+        assert_eq!(base_tools.as_array().unwrap().len(), 43);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 44);
         for required in [
             "edit_file",
             "create_dir",
@@ -20031,7 +20088,7 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 5);
-        assert_eq!(full_tools.as_array().unwrap().len(), 42);
+        assert_eq!(full_tools.as_array().unwrap().len(), 43);
         assert!(is_read_only_tool("load_skill") && is_untrusted_external_tool("load_skill"));
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(
@@ -24037,5 +24094,17 @@ mod tests {
         assert_eq!(res["filesRolledBack"], true);
         assert_eq!(fs::read_to_string(dir.join("note.txt")).unwrap(), "v1\n");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lsp_query_is_registered_and_read_only() {
+        assert!(is_read_only_tool("lsp_query"));
+        assert!(is_parallel_read_only_tool("lsp_query"));
+        let tools = tool_definitions_openai();
+        assert!(tools
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["function"]["name"] == "lsp_query"));
     }
 }

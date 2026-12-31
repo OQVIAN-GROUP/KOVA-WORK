@@ -41,6 +41,7 @@ USAGE:
     kova mcp list [--cwd <DIR>] [--json]
     kova mcp add <ID> (--command <CMD> [--arg <A>...] | --url <URL>) [--cwd <DIR>]
     kova bug-report [--cwd <DIR>] [--session <ID>] [--output <PATH>]
+    kova login [openrouter|github] [--no-browser]
 
 RUN OPTIONS:
     --cwd <DIR>                 Working directory / repository root (default: current directory)
@@ -942,7 +943,82 @@ pub fn run_if_requested() -> Option<i32> {
         Some("skill") => Some(run_skill_command(&args[2..])),
         Some("mcp") => Some(run_mcp_command(&args[2..])),
         Some("bug-report") => Some(run_bug_report_command(&args[2..])),
+        Some("login") => Some(run_login_command(&args[2..])),
         _ => None,
+    }
+}
+
+pub fn run_login_command(args: &[String]) -> i32 {
+    let mut provider = "openrouter".to_string();
+    let mut no_browser = false;
+    for arg in args {
+        match arg.as_str() {
+            "--no-browser" => no_browser = true,
+            "openrouter" | "github" => provider = arg.clone(),
+            other => {
+                eprintln!("error: unknown login argument '{other}' (expected openrouter, github, or --no-browser)");
+                return EXIT_USAGE;
+            }
+        }
+    }
+    match provider.as_str() {
+        "openrouter" => match crate::oauth::openrouter_oauth_login(!no_browser, 180) {
+            Ok(val) => {
+                println!(
+                    "Connected OpenRouter (saved to Vault secret {}).",
+                    val["secretName"].as_str().unwrap_or("OPENROUTER_API_KEY")
+                );
+                EXIT_OK
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                EXIT_RUNTIME_ERROR
+            }
+        },
+        "github" => match crate::oauth::oauth_github_device_start(None) {
+            Ok(start) => {
+                let device_code = start["deviceCode"].as_str().unwrap_or("").to_string();
+                let user_code = start["userCode"].as_str().unwrap_or("");
+                let uri = start["verificationUri"]
+                    .as_str()
+                    .unwrap_or("https://github.com/login/device");
+                let interval = start["interval"].as_u64().unwrap_or(5).clamp(2, 30);
+                println!("Visit {uri} and enter code: {user_code}");
+                for _ in 0..60 {
+                    std::thread::sleep(Duration::from_secs(interval));
+                    match crate::oauth::oauth_github_device_poll(None, device_code.clone()) {
+                        Ok(res) => match res["state"].as_str() {
+                            Some("completed") => {
+                                println!(
+                                    "Connected GitHub (saved to Vault secret {}).",
+                                    res["secretName"].as_str().unwrap_or("GITHUB_TOKEN")
+                                );
+                                return EXIT_OK;
+                            }
+                            Some("pending") => continue,
+                            _ => {
+                                eprintln!(
+                                    "error: GitHub authorization failed ({})",
+                                    res["error"].as_str().unwrap_or("unknown")
+                                );
+                                return EXIT_RUNTIME_ERROR;
+                            }
+                        },
+                        Err(e) => {
+                            eprintln!("error: {e}");
+                            return EXIT_RUNTIME_ERROR;
+                        }
+                    }
+                }
+                eprintln!("error: GitHub device authorization timed out");
+                EXIT_RUNTIME_ERROR
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                EXIT_RUNTIME_ERROR
+            }
+        },
+        _ => EXIT_USAGE,
     }
 }
 
@@ -1400,6 +1476,7 @@ pub fn run_cli_binary() -> i32 {
         Some("skill") => run_skill_command(&args[2..]),
         Some("mcp") => run_mcp_command(&args[2..]),
         Some("bug-report") => run_bug_report_command(&args[2..]),
+        Some("login") => run_login_command(&args[2..]),
         Some("-h") | Some("--help") | Some("help") | None => {
             print!("{USAGE}");
             EXIT_OK

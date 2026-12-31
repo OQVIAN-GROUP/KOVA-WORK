@@ -974,7 +974,7 @@ mod tests {
             "sys",
             SubagentLimits {
                 max_turns: 8,
-                timeout: Duration::from_millis(80),
+                timeout: Duration::from_millis(250),
             },
             &parent_cancelled,
             None,

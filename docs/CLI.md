@@ -80,6 +80,7 @@ kova bug-report [--cwd <DIR>] [--session <ID>] [--output <PATH>]
 | `kova mcp list [--cwd <DIR>] [--json]` | List configured MCP servers from `.kova/mcp.json` (env keys only; secret values are redacted). |
 | `kova mcp add <ID> (--command <CMD> [--arg <A>...] \| --url <URL>) [--cwd <DIR>]` | Add or update an MCP server entry atomically in `.kova/mcp.json`. |
 | `kova bug-report [--cwd <DIR>] [--session <ID>] [--output <PATH>]` | Export a redacted JSON diagnostic bundle for troubleshooting. |
+| `kova login [openrouter\|github] [--no-browser]` | Connect OpenRouter (OAuth PKCE) or GitHub (device flow) and save credentials directly into the encrypted Secret Vault. |
 
 If no positional prompt is supplied, piped stdin becomes the prompt. If a
 positional prompt is supplied and stdin is piped, stdin is appended as

@@ -1,0 +1,463 @@
+//! 1-Click OAuth Provider Onboarding (OpenRouter PKCE & GitHub Device Flow).
+//!
+//! Zero new dependencies: uses `getrandom`, `sha2`, `base64`, `reqwest::blocking`,
+//! and a loopback-only ephemeral `TcpListener` on `127.0.0.1:0`.
+//! Raw API keys and OAuth tokens are written straight into the encrypted Secret
+//! Vault (`crate::secrets::write_secret_internal`) and are never logged or
+//! returned over IPC.
+
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::process::Command;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const OPENROUTER_KEY_SECRET: &str = "OPENROUTER_API_KEY";
+const GITHUB_TOKEN_SECRET: &str = "GITHUB_TOKEN";
+
+#[derive(Clone, Debug)]
+struct OAuthStatus {
+    state: String,
+    secret_name: Option<String>,
+    error: Option<String>,
+}
+
+impl Default for OAuthStatus {
+    fn default() -> Self {
+        Self {
+            state: "idle".to_string(),
+            secret_name: None,
+            error: None,
+        }
+    }
+}
+
+fn openrouter_state() -> &'static Mutex<OAuthStatus> {
+    static STATE: OnceLock<Mutex<OAuthStatus>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(OAuthStatus::default()))
+}
+
+/// Generates a `(code_verifier, code_challenge)` pair for OAuth 2.0 PKCE (`S256`).
+pub(crate) fn generate_pkce_pair() -> Result<(String, String), String> {
+    let mut random_bytes = [0u8; 32];
+    getrandom::getrandom(&mut random_bytes)
+        .map_err(|e| format!("Failed generating PKCE entropy: {e}"))?;
+    let verifier = URL_SAFE_NO_PAD.encode(random_bytes);
+    let mut hasher = Sha256::new();
+    hasher.update(verifier.as_bytes());
+    let challenge = URL_SAFE_NO_PAD.encode(hasher.finalize());
+    Ok((verifier, challenge))
+}
+
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn percent_decode(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_val(bytes[i + 1]), hex_val(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(10 + b - b'a'),
+        b'A'..=b'F' => Some(10 + b - b'A'),
+        _ => None,
+    }
+}
+
+/// Builds the OpenRouter PKCE authorization URL.
+pub(crate) fn build_openrouter_auth_url(callback_url: &str, code_challenge: &str) -> String {
+    format!(
+        "https://openrouter.ai/auth?callback_url={}&code_challenge={}&code_challenge_method=S256",
+        percent_encode(callback_url),
+        percent_encode(code_challenge)
+    )
+}
+
+/// Extracts `(code, state)` from an HTTP GET callback request line.
+pub(crate) fn parse_oauth_callback_code(request_line: &str) -> Option<(Option<String>, Option<String>)> {
+    if request_line.len() > 4096 {
+        return None;
+    }
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next()?;
+    let target = parts.next()?;
+    if !method.eq_ignore_ascii_case("GET") {
+        return None;
+    }
+    let (_, query) = target.split_once('?')?;
+    let mut code = None;
+    let mut state = None;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            match k {
+                "code" => code = Some(percent_decode(v)),
+                "state" => state = Some(percent_decode(v)),
+                _ => {}
+            }
+        }
+    }
+    Some((code, state))
+}
+
+fn open_system_browser(url: &str) -> bool {
+    if cfg!(target_os = "macos") {
+        crate::util::no_window(Command::new("open"))
+            .arg(url)
+            .spawn()
+            .is_ok()
+    } else if cfg!(target_os = "windows") {
+        crate::util::no_window(Command::new("cmd"))
+            .args(["/C", "start", "", url])
+            .spawn()
+            .is_ok()
+    } else {
+        crate::util::no_window(Command::new("xdg-open"))
+            .arg(url)
+            .spawn()
+            .is_ok()
+    }
+}
+
+fn exchange_openrouter_code(code: &str, verifier: &str) -> Result<String, String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("Failed building HTTP client: {e}"))?;
+    let payload = json!({
+        "code": code,
+        "code_verifier": verifier,
+        "code_challenge_method": "S256"
+    })
+    .to_string();
+    let resp = client
+        .post("https://openrouter.ai/api/v1/auth/keys")
+        .header("Content-Type", "application/json")
+        .body(payload)
+        .send()
+        .map_err(|e| format!("OpenRouter token exchange failed: {e}"))?;
+    let status = resp.status();
+    let raw = resp
+        .text()
+        .map_err(|e| format!("Invalid OpenRouter token response ({status}): {e}"))?;
+    let body: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Invalid OpenRouter token JSON ({status}): {e}"))?;
+    if !status.is_success() {
+        let msg = body
+            .get("error")
+            .and_then(|e| e.get("message").or(Some(e)))
+            .and_then(Value::as_str)
+            .unwrap_or("token exchange rejected");
+        return Err(format!("OpenRouter OAuth failed ({status}): {msg}"));
+    }
+    let key = body
+        .get("key")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or_else(|| "OpenRouter response missing API key".to_string())?;
+    Ok(key.to_string())
+}
+
+fn wait_for_loopback_code(listener: TcpListener, timeout: Duration) -> Result<String, String> {
+    listener
+        .set_nonblocking(true)
+        .map_err(|e| format!("Failed setting listener non-blocking: {e}"))?;
+    let start = Instant::now();
+    loop {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
+                let mut req_line = String::new();
+                let _ = reader.read_line(&mut req_line);
+                let parsed = parse_oauth_callback_code(&req_line);
+                let body = "<!doctype html><html><body style='font-family:sans-serif;padding:2rem'><h2>Connected to KOVA</h2><p>You may close this tab and return to KOVA.</p></body></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.flush();
+                if let Some((Some(code), _)) = parsed {
+                    if !code.trim().is_empty() {
+                        return Ok(code);
+                    }
+                }
+                return Err("OAuth callback did not include an authorization code".into());
+            }
+            Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if start.elapsed() >= timeout {
+                    return Err("Timed out waiting for OAuth browser callback".into());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(format!("OAuth callback accept failed: {e}")),
+        }
+    }
+}
+
+/// Runs the OpenRouter OAuth PKCE flow synchronously (used by `kova login openrouter`).
+pub fn openrouter_oauth_login(open_browser: bool, timeout_secs: u64) -> Result<Value, String> {
+    let (verifier, challenge) = generate_pkce_pair()?;
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Failed binding loopback OAuth port: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed reading loopback port: {e}"))?
+        .port();
+    let callback_url = format!("http://127.0.0.1:{port}/callback");
+    let auth_url = build_openrouter_auth_url(&callback_url, &challenge);
+    if open_browser {
+        let _ = open_system_browser(&auth_url);
+    }
+    eprintln!("Open this URL to authorize OpenRouter:\n{auth_url}");
+    let code = wait_for_loopback_code(listener, Duration::from_secs(timeout_secs.clamp(30, 300)))?;
+    let key = exchange_openrouter_code(&code, &verifier)?;
+    crate::secrets::write_secret_internal(OPENROUTER_KEY_SECRET, &key)?;
+    Ok(json!({
+        "ok": true,
+        "provider": "openrouter",
+        "secretName": OPENROUTER_KEY_SECRET,
+    }))
+}
+
+#[tauri::command]
+pub fn oauth_openrouter_start() -> Result<Value, String> {
+    let (verifier, challenge) = generate_pkce_pair()?;
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Failed binding loopback OAuth port: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Failed reading loopback port: {e}"))?
+        .port();
+    let callback_url = format!("http://127.0.0.1:{port}/callback");
+    let auth_url = build_openrouter_auth_url(&callback_url, &challenge);
+    if let Ok(mut st) = openrouter_state().lock() {
+        *st = OAuthStatus {
+            state: "pending".to_string(),
+            secret_name: None,
+            error: None,
+        };
+    }
+    let _ = open_system_browser(&auth_url);
+    std::thread::spawn(move || {
+        let outcome = wait_for_loopback_code(listener, Duration::from_secs(180))
+            .and_then(|code| exchange_openrouter_code(&code, &verifier))
+            .and_then(|key| {
+                crate::secrets::write_secret_internal(OPENROUTER_KEY_SECRET, &key)?;
+                Ok(OPENROUTER_KEY_SECRET.to_string())
+            });
+        if let Ok(mut st) = openrouter_state().lock() {
+            match outcome {
+                Ok(secret_name) => {
+                    *st = OAuthStatus {
+                        state: "completed".to_string(),
+                        secret_name: Some(secret_name),
+                        error: None,
+                    };
+                }
+                Err(e) => {
+                    *st = OAuthStatus {
+                        state: "failed".to_string(),
+                        secret_name: None,
+                        error: Some(e),
+                    };
+                }
+            }
+        }
+    });
+    Ok(json!({
+        "authUrl": auth_url,
+        "callbackUrl": callback_url,
+        "state": "pending",
+    }))
+}
+
+#[tauri::command]
+pub fn oauth_openrouter_status() -> Value {
+    let st = openrouter_state()
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    json!({
+        "state": st.state,
+        "secretName": st.secret_name,
+        "error": st.error,
+    })
+}
+
+fn resolve_github_client_id(client_id: Option<String>) -> Result<String, String> {
+    client_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            std::env::var("KOVA_GITHUB_OAUTH_CLIENT_ID")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        })
+        .ok_or_else(|| {
+            "Missing GitHub OAuth client id. Pass client_id or set KOVA_GITHUB_OAUTH_CLIENT_ID."
+                .to_string()
+        })
+}
+
+#[tauri::command]
+pub fn oauth_github_device_start(client_id: Option<String>) -> Result<Value, String> {
+    let cid = resolve_github_client_id(client_id)?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("Failed building HTTP client: {e}"))?;
+    let resp = client
+        .post("https://github.com/login/device/code")
+        .header("Accept", "application/json")
+        .form(&[("client_id", cid.as_str()), ("scope", "read:user")])
+        .send()
+        .map_err(|e| format!("GitHub device flow start failed: {e}"))?;
+    let raw = resp
+        .text()
+        .map_err(|e| format!("Invalid GitHub device response: {e}"))?;
+    let body: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Invalid GitHub device JSON: {e}"))?;
+    let device_code = body
+        .get("device_code")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "GitHub response missing device_code".to_string())?;
+    let user_code = body
+        .get("user_code")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "GitHub response missing user_code".to_string())?;
+    let verification_uri = body
+        .get("verification_uri")
+        .and_then(Value::as_str)
+        .unwrap_or("https://github.com/login/device");
+    Ok(json!({
+        "deviceCode": device_code,
+        "userCode": user_code,
+        "verificationUri": verification_uri,
+        "expiresIn": body.get("expires_in").and_then(Value::as_u64).unwrap_or(900),
+        "interval": body.get("interval").and_then(Value::as_u64).unwrap_or(5),
+    }))
+}
+
+#[tauri::command]
+pub fn oauth_github_device_poll(
+    client_id: Option<String>,
+    device_code: String,
+) -> Result<Value, String> {
+    let cid = resolve_github_client_id(client_id)?;
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .map_err(|e| format!("Failed building HTTP client: {e}"))?;
+    let resp = client
+        .post("https://github.com/login/oauth/access_token")
+        .header("Accept", "application/json")
+        .form(&[
+            ("client_id", cid.as_str()),
+            ("device_code", device_code.as_str()),
+            ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
+        ])
+        .send()
+        .map_err(|e| format!("GitHub device flow poll failed: {e}"))?;
+    let raw = resp
+        .text()
+        .map_err(|e| format!("Invalid GitHub poll response: {e}"))?;
+    let body: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("Invalid GitHub poll JSON: {e}"))?;
+    if let Some(token) = body
+        .get("access_token")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        crate::secrets::write_secret_internal(GITHUB_TOKEN_SECRET, token)?;
+        return Ok(json!({
+            "state": "completed",
+            "secretName": GITHUB_TOKEN_SECRET,
+        }));
+    }
+    let err_code = body
+        .get("error")
+        .and_then(Value::as_str)
+        .unwrap_or("authorization_pending");
+    let state = if matches!(err_code, "authorization_pending" | "slow_down") {
+        "pending"
+    } else {
+        "failed"
+    };
+    Ok(json!({
+        "state": state,
+        "error": err_code,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pkce_pair_is_valid_s256_and_url_safe() {
+        let (verifier, challenge) = generate_pkce_pair().unwrap();
+        assert!(verifier.len() >= 43);
+        assert!(verifier
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')));
+        let mut h = Sha256::new();
+        h.update(verifier.as_bytes());
+        assert_eq!(URL_SAFE_NO_PAD.encode(h.finalize()), challenge);
+    }
+
+    #[test]
+    fn parse_oauth_callback_code_extracts_code_and_rejects_bad_lines() {
+        let (code, state) =
+            parse_oauth_callback_code("GET /callback?code=abc%2B123&state=xyz HTTP/1.1\r\n")
+                .unwrap();
+        assert_eq!(code.as_deref(), Some("abc+123"));
+        assert_eq!(state.as_deref(), Some("xyz"));
+        assert!(parse_oauth_callback_code("POST /callback?code=abc HTTP/1.1").is_none());
+        assert!(parse_oauth_callback_code("GET /noquery HTTP/1.1").is_none());
+    }
+
+    #[test]
+    fn build_openrouter_auth_url_encodes_callback_and_challenge() {
+        let url = build_openrouter_auth_url("http://127.0.0.1:4321/callback", "chal_1-2");
+        assert!(url.starts_with("https://openrouter.ai/auth?"));
+        assert!(url.contains("callback_url=http%3A%2F%2F127.0.0.1%3A4321%2Fcallback"));
+        assert!(url.contains("code_challenge=chal_1-2"));
+        assert!(url.contains("code_challenge_method=S256"));
+    }
+}
