@@ -64,17 +64,35 @@ impl ProjectPermissionConfig {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectLspServerConfig {
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectLspConfig {
+    pub enabled: Option<bool>,
+    pub servers: BTreeMap<String, ProjectLspServerConfig>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProjectConfig {
     pub providers: BTreeMap<String, ProjectProviderConfig>,
     pub agents: BTreeMap<String, ProjectAgentConfig>,
     pub permission: ProjectPermissionConfig,
+    pub lsp: ProjectLspConfig,
 }
 
 impl ProjectConfig {
     pub fn is_empty(&self) -> bool {
-        self.providers.is_empty() && self.agents.is_empty() && self.permission == ProjectPermissionConfig::default()
+        self.providers.is_empty()
+            && self.agents.is_empty()
+            && self.permission == ProjectPermissionConfig::default()
+            && self.lsp == ProjectLspConfig::default()
     }
 
     /// Layer `other` on top of `self`: user config first, workspace config last.
@@ -140,6 +158,15 @@ impl ProjectConfig {
                 slot.permission_mode = incoming.permission_mode.clone();
             }
         }
+        for (lang, incoming) in &other.lsp.servers {
+            if incoming.command.trim().is_empty() {
+                continue;
+            }
+            self.lsp.servers.insert(lang.clone(), incoming.clone());
+        }
+        if other.lsp.enabled.is_some() {
+            self.lsp.enabled = other.lsp.enabled;
+        }
         for (src, dst) in [
             (&other.permission.allow, &mut self.permission.allow),
             (&other.permission.ask, &mut self.permission.ask),
@@ -154,6 +181,29 @@ impl ProjectConfig {
                 }
             }
         }
+    }
+
+    /// True when a project config explicitly disables LSP integration.
+    pub fn lsp_disabled(&self) -> bool {
+        self.lsp.enabled == Some(false)
+    }
+
+    /// Returns a resolved `(command, args)` override for a language id
+    /// (`rust`, `typescript`, `python`, ...), if the project config provides one.
+    pub fn lsp_server_for_lang(&self, lang_id: &str) -> Option<(String, Vec<String>)> {
+        let lang = lang_id.trim().to_ascii_lowercase();
+        let server = self.lsp.servers.get(&lang)?;
+        if server.command.trim().is_empty() {
+            return None;
+        }
+        Some((server.command.clone(), server.args.clone()))
+    }
+
+    /// Loads the project config layers for `repo_root` and returns the
+    /// `(command, args)` LSP server override for `lang_id`, if any.
+    pub fn lsp_override_for_repo(repo_root: Option<&Path>, lang_id: &str) -> Option<(String, Vec<String>)> {
+        let project = load_project_config_for_repo(repo_root, None, None);
+        project.lsp_server_for_lang(lang_id)
     }
 }
 
@@ -454,6 +504,47 @@ fn parse_providers(val: &Value, out: &mut BTreeMap<String, ProjectProviderConfig
     }
 }
 
+fn parse_lsp_server_entry(key: &str, entry: &Value) -> Option<ProjectLspServerConfig> {
+    let key = key.trim();
+    if key.is_empty() || key.len() > 128 {
+        return None;
+    }
+    let obj = entry.as_object()?;
+    let command = string_field(obj, &["command", "bin", "cmd", "executable"])?;
+    if command.trim().is_empty() {
+        return None;
+    }
+    let args = list_field(obj, &["args", "arguments", "flags"]);
+    Some(ProjectLspServerConfig { command, args })
+}
+
+fn parse_lsp(val: &Value, out: &mut ProjectLspConfig) {
+    let Some(map) = val.as_object() else {
+        return;
+    };
+    let mut servers_map: BTreeMap<String, Value> = BTreeMap::new();
+    if let Some(v) = get_any(map, &["servers", "languageServers", "language_servers"]) {
+        if let Value::Object(m) = v {
+            for (k, item) in m {
+                servers_map.insert(k.clone(), item.clone());
+            }
+        }
+    }
+    for (k, v) in map {
+        if !matches!(k.as_str(), "enabled" | "servers" | "languageServers" | "language_servers") {
+            servers_map.insert(k.clone(), v.clone());
+        }
+    }
+    for (k, v) in servers_map {
+        if let Some(s) = parse_lsp_server_entry(&k, &v) {
+            out.servers.insert(k, s);
+        }
+    }
+    if let Some(v) = get_any(map, &["enabled"]) {
+        out.enabled = v.as_bool();
+    }
+}
+
 fn parse_agent_entry(name: &str, entry: &Value) -> Option<ProjectAgentConfig> {
     let name = valid_agent_name(name)?;
     let obj = entry.as_object()?;
@@ -583,6 +674,9 @@ pub fn parse_project_config_value(value: &Value) -> ProjectConfig {
     }
     if let Some(v) = get_any(obj, &["permission", "permissions"]) {
         parse_permission_rules(v, &mut cfg.permission);
+    }
+    if let Some(v) = get_any(obj, &["lsp", "languageServers", "language_servers"]) {
+        parse_lsp(v, &mut cfg.lsp);
     }
     cfg
 }

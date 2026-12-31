@@ -627,6 +627,173 @@ mod tests {
         );
         assert!(lsp_server_for_path(Path::new("notes.md")).is_none());
     }
+
+    #[test]
+    fn lsp_mock_stdio_round_trip_and_idle_shutdown() {
+        set_lsp_idle_ttl_for_test(Some(Duration::from_secs(1)));
+        const MOCK_SERVER_JS: &str = r#"
+let buf = Buffer.alloc(0);
+function send(obj) {
+  const body = Buffer.from(JSON.stringify(obj), 'utf8');
+  process.stdout.write('Content-Length: ' + body.length + '\r\n\r\n');
+  process.stdout.write(body);
+}
+function sendResult(id, result) {
+  send({ jsonrpc: '2.0', id: id, result: result });
+}
+function sendNotification(method, params) {
+  send({ jsonrpc: '2.0', method: method, params: params });
+}
+let docs = {};
+function handle(msg) {
+  const method = msg.method;
+  if (method === 'initialize') {
+    sendResult(msg.id, { capabilities: { textDocumentSync: 1 } });
+    return;
+  }
+  if (method === 'initialized') {
+    return;
+  }
+  if (method === 'textDocument/didOpen') {
+    const td = msg.params && msg.params.textDocument;
+    if (td) {
+      docs[td.uri] = { text: td.text, version: td.version };
+      sendNotification('textDocument/publishDiagnostics', {
+        uri: td.uri,
+        diagnostics: [{
+          range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+          severity: 1,
+          source: 'mock',
+          message: 'mock diagnostic v' + td.version
+        }]
+      });
+    }
+    return;
+  }
+  if (method === 'textDocument/didChange') {
+    const td = msg.params && msg.params.textDocument;
+    if (td) {
+      const change = msg.params.contentChanges && msg.params.contentChanges[0];
+      docs[td.uri] = { text: change ? change.text : '', version: td.version };
+      sendNotification('textDocument/publishDiagnostics', {
+        uri: td.uri,
+        diagnostics: [{
+          range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
+          severity: 1,
+          source: 'mock',
+          message: 'mock diagnostic v' + td.version
+        }]
+      });
+    }
+    return;
+  }
+  if (method === 'textDocument/documentSymbol') {
+    sendResult(msg.id, [{
+      name: 'mockSymbol',
+      kind: 12,
+      range: { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } },
+      selectionRange: { start: { line: 0, character: 0 }, end: { line: 0, character: 5 } }
+    }]);
+    return;
+  }
+  if (method === 'textDocument/definition') {
+    sendResult(msg.id, []);
+    return;
+  }
+  if (method === 'textDocument/hover') {
+    sendResult(msg.id, { contents: 'mock hover' });
+    return;
+  }
+  if (method === 'textDocument/references') {
+    sendResult(msg.id, []);
+    return;
+  }
+  if (msg.id !== undefined) {
+    sendResult(msg.id, null);
+  }
+}
+function drain() {
+  while (true) {
+    const idx = buf.indexOf('\r\n\r\n');
+    if (idx === -1) return;
+    const header = buf.slice(0, idx).toString('utf8');
+    const m = /content-length:\s*(\d+)/i.exec(header);
+    if (!m) { buf = buf.slice(idx + 4); continue; }
+    const len = parseInt(m[1], 10);
+    if (buf.length < idx + 4 + len) return;
+    const body = buf.slice(idx + 4, idx + 4 + len).toString('utf8');
+    buf = buf.slice(idx + 4 + len);
+    try { handle(JSON.parse(body)); } catch (e) { /* ignore */ }
+  }
+}
+process.stdin.on('data', (chunk) => {
+  buf = Buffer.concat([buf, chunk]);
+  drain();
+});
+process.stdin.on('end', () => process.exit(0));
+"#;
+        let repo = std::env::temp_dir().join(format!(
+            "kova-lsp-mock-{}-{}",
+            std::process::id(),
+            crate::util::now_epoch_ms()
+        ));
+        fs::create_dir_all(repo.join("src")).unwrap();
+        let mock_path = repo.join("mock_lsp_server.js");
+        fs::write(&mock_path, MOCK_SERVER_JS).unwrap();
+        let file = repo.join("src").join("main.rs");
+        fs::write(&file, "fn foo() {}\n").unwrap();
+
+        let config = serde_json::json!({
+            "lsp": {
+                "servers": {
+                    "rust": {
+                        "command": "node",
+                        "args": [mock_path.to_string_lossy().to_string()],
+                    },
+                },
+            },
+        });
+        fs::create_dir_all(repo.join(".kova")).unwrap();
+        fs::write(repo.join(".kova").join("config.json"), serde_json::to_string(&config).unwrap()).unwrap();
+
+        // initialize + didOpen -> diagnostics recorded by the initialize request loop
+        let res = lsp_query_inner(&repo, &file, 0, 0, "definition").unwrap();
+        assert_eq!(res["ok"].as_bool(), Some(true));
+        assert_eq!(res["server"].as_str(), Some("node"));
+
+        let diags = lsp_query_inner(&repo, &file, 0, 0, "diagnostics").unwrap();
+        let d = diags["result"]["diagnostics"].as_array().unwrap();
+        assert!(!d.is_empty());
+        let first_msg = d[0]["message"].as_str().unwrap().to_string();
+        assert!(first_msg.starts_with("mock diagnostic v"));
+
+        // didChange -> updated diagnostics (version bumps on every sync)
+        fs::write(&file, "fn bar() {}\n").unwrap();
+        let res2 = lsp_query_inner(&repo, &file, 0, 0, "definition").unwrap();
+        assert_eq!(res2["ok"].as_bool(), Some(true));
+
+        let diags2 = lsp_query_inner(&repo, &file, 0, 0, "diagnostics").unwrap();
+        let d2 = diags2["result"]["diagnostics"].as_array().unwrap();
+        assert_eq!(d2.len(), 1);
+        let second_msg = d2[0]["message"].as_str().unwrap().to_string();
+        assert!(second_msg.starts_with("mock diagnostic v"));
+        assert_ne!(second_msg, first_msg);
+
+        // document_symbols -> structured symbol result
+        let sym = lsp_query_inner(&repo, &file, 0, 0, "document_symbols").unwrap();
+        assert_eq!(sym["ok"].as_bool(), Some(true));
+        let syms = sym["result"].as_array().unwrap();
+        assert_eq!(syms.len(), 1);
+        assert_eq!(syms[0]["name"], "mockSymbol");
+        assert_eq!(syms[0]["kind"], 12);
+
+        // idle eviction after TTL expires
+        std::thread::sleep(Duration::from_secs(2));
+        lsp_evict_idle_sessions();
+        assert_eq!(lsp_session_count(), 0);
+
+        set_lsp_idle_ttl_for_test(None);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -639,6 +806,35 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Stdio};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Idle time after which an unused language server child process is evicted.
+const LSP_IDLE_TTL: Duration = Duration::from_secs(15 * 60);
+
+static LSP_IDLE_TTL_OVERRIDE: OnceLock<Mutex<Option<Duration>>> = OnceLock::new();
+
+fn lsp_idle_ttl() -> Duration {
+    LSP_IDLE_TTL_OVERRIDE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .unwrap_or(LSP_IDLE_TTL)
+}
+
+#[cfg(test)]
+fn set_lsp_idle_ttl_for_test(ttl: Option<Duration>) {
+    *LSP_IDLE_TTL_OVERRIDE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap() = ttl;
+}
+
+#[cfg(test)]
+fn lsp_session_count() -> usize {
+    lsp_sessions().lock().map(|m| m.len()).unwrap_or(0)
+}
+
 
 pub(crate) fn lsp_server_for_path(path: &Path) -> Option<(&'static str, &'static [&'static str], &'static str)> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -697,13 +893,14 @@ struct LspClientSession {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    last_used: Instant,
     next_id: u64,
     opened_versions: HashMap<String, i32>,
     diagnostics: HashMap<String, Vec<Value>>,
 }
 
 impl LspClientSession {
-    fn spawn(repo_root: &Path, bin: &str, args: &[&str]) -> Result<Self, String> {
+    fn spawn(repo_root: &Path, bin: &str, args: &[String]) -> Result<Self, String> {
         let mut cmd = Command::new(bin);
         cmd.args(args)
             .current_dir(repo_root)
@@ -725,6 +922,7 @@ impl LspClientSession {
             child,
             stdin,
             stdout: BufReader::new(stdout),
+            last_used: Instant::now(),
             next_id: 1,
             opened_versions: HashMap::new(),
             diagnostics: HashMap::new(),
@@ -742,7 +940,16 @@ impl LspClientSession {
         Ok(sess)
     }
 
+    fn touch(&mut self) {
+        self.last_used = Instant::now();
+    }
+
+    fn is_idle(&self, now: Instant, ttl: Duration) -> bool {
+        now.saturating_duration_since(self.last_used) >= ttl
+    }
+
     fn notify(&mut self, method: &str, params: Value) -> Result<(), String> {
+        self.touch();
         write_lsp_message(
             &mut self.stdin,
             &json!({ "jsonrpc": "2.0", "method": method, "params": params }),
@@ -750,6 +957,7 @@ impl LspClientSession {
     }
 
     fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        self.touch();
         let id = self.next_id;
         self.next_id += 1;
         write_lsp_message(
@@ -839,6 +1047,26 @@ pub fn lsp_shutdown_all() {
     }
 }
 
+/// Evicts and cleanly shuts down all language server sessions that have been
+/// idle longer than the configured TTL (default 15 minutes).
+pub fn lsp_evict_idle_sessions() {
+    let ttl = lsp_idle_ttl();
+    let Ok(mut map) = lsp_sessions().lock() else {
+        return;
+    };
+    let now = Instant::now();
+    let idle_keys: Vec<(PathBuf, String)> = map
+        .iter()
+        .filter(|(_, sess)| sess.is_idle(now, ttl))
+        .map(|(k, _)| k.clone())
+        .collect();
+    for key in idle_keys {
+        if let Some(mut sess) = map.remove(&key) {
+            sess.shutdown();
+        }
+    }
+}
+
 pub fn lsp_query_inner(
     repo_root: &Path,
     file_path: &Path,
@@ -846,19 +1074,31 @@ pub fn lsp_query_inner(
     character: u32,
     action: &str,
 ) -> Result<Value, String> {
-    let (bin, args, lang_id) = lsp_server_for_path(file_path)
+    lsp_evict_idle_sessions();
+    let base = lsp_server_for_path(file_path)
         .ok_or_else(|| format!("No LSP server configured for '{}'", file_path.display()))?;
-    let key = (repo_root.to_path_buf(), bin.to_string());
+    let project = crate::project_config::load_project_config_for_repo(Some(repo_root), None, None);
+    if project.lsp_disabled() {
+        return Err("LSP integration is disabled in project config".to_string());
+    }
+    let lang_id = base.2;
+    let (bin, args) = match project.lsp_server_for_lang(lang_id) {
+        Some((cmd, argv)) => (cmd, argv),
+        None => (base.0.to_string(), base.1.iter().map(|s| s.to_string()).collect()),
+    };
+    let key = (repo_root.to_path_buf(), bin.clone());
     let mut map = lsp_sessions()
         .lock()
         .map_err(|_| "LSP session lock poisoned".to_string())?;
     if !map.contains_key(&key) {
-        let sess = LspClientSession::spawn(repo_root, bin, args)?;
+        let mut sess = LspClientSession::spawn(repo_root, &bin, &args)?;
+        sess.touch();
         map.insert(key.clone(), sess);
     }
     let sess = map
         .get_mut(&key)
         .ok_or_else(|| "LSP session unavailable".to_string())?;
+    sess.touch();
     let uri = sess.sync_file(file_path, lang_id)?;
     let res = match action.trim().to_ascii_lowercase().as_str() {
         "definition" => sess.request(
@@ -883,13 +1123,19 @@ pub fn lsp_query_inner(
                 "context": { "includeDeclaration": true }
             }),
         )?,
+        "document_symbols" => sess.request(
+            "textDocument/documentSymbol",
+            json!({
+                "textDocument": { "uri": uri }
+            }),
+        )?,
         "diagnostics" => {
             let diags = sess.diagnostics.get(&uri).cloned().unwrap_or_default();
             json!({ "uri": uri, "diagnostics": diags })
         }
         other => {
             return Err(format!(
-                "Unsupported LSP action '{other}' (expected definition, hover, references, or diagnostics)"
+                "Unsupported LSP action '{other}' (expected definition, hover, references, diagnostics, or document_symbols)"
             ))
         }
     };
@@ -907,10 +1153,21 @@ pub fn lsp_warm_post_edit_diagnostics(
     repo_root: &Path,
     file_path: &Path,
 ) -> Option<Vec<LspDiagnostic>> {
-    let (bin, _args, lang_id) = lsp_server_for_path(file_path)?;
-    let key = (repo_root.to_path_buf(), bin.to_string());
+    lsp_evict_idle_sessions();
+    let base = lsp_server_for_path(file_path)?;
+    let project = crate::project_config::load_project_config_for_repo(Some(repo_root), None, None);
+    if project.lsp_disabled() {
+        return None;
+    }
+    let lang_id = base.2;
+    let bin = match project.lsp_server_for_lang(lang_id) {
+        Some((cmd, _argv)) => cmd,
+        None => base.0.to_string(),
+    };
+    let key = (repo_root.to_path_buf(), bin.clone());
     let mut map = lsp_sessions().lock().ok()?;
     let sess = map.get_mut(&key)?;
+    sess.touch();
     let uri = sess.sync_file(file_path, lang_id).ok()?;
     let raw = sess.diagnostics.get(&uri)?;
     let rel = file_path
