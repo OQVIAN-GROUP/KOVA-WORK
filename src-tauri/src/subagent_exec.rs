@@ -283,6 +283,19 @@ pub(crate) fn cleanup_worktree_if_clean(
     removed
 }
 
+/// Safely applies an isolated subagent worktree back into the parent repository.
+/// Refuses to run when the parent working tree is dirty (uncommitted changes) and
+/// aborts cleanly (running `git merge --abort`) when the merge conflicts, leaving
+/// no half-merged state behind.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn subagent_apply_worktree(
+    repo_root: &Path,
+    branch: &str,
+    squash: bool,
+) -> Result<Value, String> {
+    crate::agent_engine::worktree_merge_back_inner(repo_root, branch, squash)
+}
+
 /// Runs the bounded child loop and returns its final snapshot.
 ///
 /// `call_model(system_prompt, messages, child_cancel)` performs one model turn;
@@ -1150,6 +1163,165 @@ mod tests {
     }
 
     #[test]
+    fn subagent_apply_worktree_refuses_dirty_tree() {
+        let base = temp_repo("wt_apply_dirty");
+        let git_ok = |cwd: &Path, args: &[&str]| {
+            let status = crate::util::no_window(std::process::Command::new("git"))
+                .args(args)
+                .current_dir(cwd)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git_ok(&base, &["init", "-q"]);
+        fs::write(base.join("file.txt"), "base\n").unwrap();
+        git_ok(&base, &["add", "file.txt"]);
+        git_ok(
+            &base,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@e.com",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        );
+        git_ok(&base, &["checkout", "-b", "ox/task-1"]);
+        fs::write(base.join("file.txt"), "branch\n").unwrap();
+        git_ok(&base, &["add", "file.txt"]);
+        git_ok(
+            &base,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@e.com",
+                "commit",
+                "-q",
+                "-m",
+                "branch",
+            ],
+        );
+        let default_branch = {
+            let out = crate::util::no_window(std::process::Command::new("git"))
+                .args(["rev-parse", "--abbrev-ref", "HEAD"])
+                .current_dir(&base)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git_ok(&base, &["checkout", "-q", &default_branch]);
+
+        // Clean merge succeeds.
+        let res = subagent_apply_worktree(&base, "ox/task-1", false).unwrap();
+        assert_eq!(res["merged"], true);
+        assert_eq!(fs::read_to_string(base.join("file.txt")).unwrap(), "branch\n");
+
+        // Dirty working tree is refused.
+        fs::write(base.join("file.txt"), "dirty\n").unwrap();
+        let err = subagent_apply_worktree(&base, "ox/task-1", false).unwrap_err();
+        assert!(err.contains("uncommitted changes"), "{}", err);
+        // Tree must be untouched (no half-apply).
+        assert_eq!(fs::read_to_string(base.join("file.txt")).unwrap(), "dirty\n");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn subagent_apply_worktree_aborts_on_conflict_leaves_clean_tree() {
+        let base = temp_repo("wt_apply_conflict");
+        let git_ok = |cwd: &Path, args: &[&str]| {
+            let status = crate::util::no_window(std::process::Command::new("git"))
+                .args(args)
+                .current_dir(cwd)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        let run_git = |args: &[&str]| -> String {
+            let out = crate::util::no_window(std::process::Command::new("git"))
+                .args(args)
+                .current_dir(&base)
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git_ok(&base, &["init", "-q"]);
+        fs::write(base.join("file.txt"), "line1\n").unwrap();
+        git_ok(&base, &["add", "file.txt"]);
+        git_ok(
+            &base,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@e.com",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        );
+        let main_branch = run_git(&["rev-parse", "--abbrev-ref", "HEAD"]);
+        git_ok(&base, &["checkout", "-b", "ox/task-2"]);
+        fs::write(base.join("file.txt"), "branch version\n").unwrap();
+        git_ok(&base, &["add", "file.txt"]);
+        git_ok(
+            &base,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@e.com",
+                "commit",
+                "-q",
+                "-m",
+                "branch",
+            ],
+        );
+        git_ok(&base, &["checkout", "-q", &main_branch]);
+        fs::write(base.join("file.txt"), "main version\n").unwrap();
+        git_ok(&base, &["add", "file.txt"]);
+        git_ok(
+            &base,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=t@e.com",
+                "commit",
+                "-q",
+                "-m",
+                "main",
+            ],
+        );
+
+        // Conflicting merge fails and aborts internally (no half-merged state).
+        let res = subagent_apply_worktree(&base, "ox/task-2", false);
+        assert!(res.is_err(), "conflict merge should fail: {:?}", res);
+        let status = crate::util::no_window(std::process::Command::new("git"))
+            .args(["status", "--porcelain"])
+            .current_dir(&base)
+            .output()
+            .unwrap();
+        assert!(status.status.success());
+        assert!(
+            String::from_utf8_lossy(&status.stdout).trim().is_empty(),
+            "tree must be clean after abort"
+        );
+        assert_eq!(
+            fs::read_to_string(base.join("file.txt")).unwrap(),
+            "main version\n",
+            "main branch must be unchanged after aborted merge"
+        );
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
     fn bg_subagent_lifecycle_tracks_running_completed_and_cancel() {
         let cancel = Arc::new(AtomicBool::new(false));
         let job_id = format!("test-bg-{}", crate::util::now_epoch_ms());
@@ -1280,6 +1452,25 @@ pub(crate) fn bg_subagent_cancel(workspace_id: &str, job_id: &str) -> bool {
         }
     }
     false
+}
+
+/// Cancels every running background subagent across all workspaces by flipping
+/// their cancellation flags. Used to shut down active background subagents
+/// gracefully on app exit (`RunEvent::Exit`). Returns the number cancelled.
+pub(crate) fn bg_subagent_cancel_all() -> usize {
+    let Ok(mut map) = bg_subagents().lock() else {
+        return 0;
+    };
+    let mut cancelled = 0usize;
+    for entry in map.values_mut() {
+        if entry.status == "running" {
+            entry.cancel.store(true, Ordering::Relaxed);
+            entry.status = "cancelled".to_string();
+            entry.finished_at_ms = Some(crate::util::now_epoch_ms());
+            cancelled += 1;
+        }
+    }
+    cancelled
 }
 
 pub(crate) fn bg_subagent_status(workspace_id: &str, job_id: Option<&str>, wait_ms: u64) -> Value {

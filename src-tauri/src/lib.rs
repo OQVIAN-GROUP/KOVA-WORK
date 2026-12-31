@@ -453,6 +453,7 @@ pub fn run() {
                 if let Some(eng_mgr) = app_handle.try_state::<agent_engine::AgentEngineState>() {
                     eng_mgr.cancel_all();
                 }
+                let _ = subagent_exec::bg_subagent_cancel_all();
                 let _ = extensions::evict_all_warm_mcp_sessions();
                 lsp_diag::lsp_shutdown_all();
                 if let Some(dm) = app_handle.try_state::<daemon::DaemonState>() {
