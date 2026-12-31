@@ -61,3 +61,27 @@ jobs:
         run: npm --prefix frontend-upgrade ci
       - name: Build (frontend-upgrade)
         run: npm --prefix frontend-upgrade run build
+
+  cli-smoke-check:
+    name: CLI Smoke & Platform Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Syntax check install.sh
+        run: bash -n scripts/install.sh
+      - name: Syntax check VS Code extension
+        run: node --check extensions/vscode/extension.js
+      - name: Eval runner self-check
+        run: python3 evals/run_kova_eval.py self-check
+      - name: Build kova CLI binary smoke test
+        run: cargo build --manifest-path src-tauri/Cargo.toml --bin kova
+      - name: kova CLI smoke run
+        run: src-tauri/target/debug/kova --help
