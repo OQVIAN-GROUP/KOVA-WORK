@@ -30,6 +30,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub(crate) const SUBAGENT_EXEC_MAX_TURNS: usize = 8;
+pub(crate) const SUBAGENT_WORKTREE_DEFAULT_TURNS: usize = 16;
+pub(crate) const SUBAGENT_WORKTREE_MAX_TURNS: usize = 24;
 pub(crate) const SUBAGENT_EXEC_DEFAULT_TIMEOUT_SECS: u64 = 180;
 pub(crate) const SUBAGENT_EXEC_MIN_TIMEOUT_SECS: u64 = 5;
 pub(crate) const SUBAGENT_EXEC_MAX_TIMEOUT_SECS: u64 = 600;
@@ -126,6 +128,30 @@ impl SubagentLimits {
         limits
     }
 
+    /// Like `from_args`, but grants isolated code-writing worktree subagents a
+    /// higher turn budget (default 16, max 24).
+    pub(crate) fn from_args_for_mode(args: &Value, write_isolated: bool) -> Self {
+        if !write_isolated {
+            return Self::from_args(args);
+        }
+        let mut limits = Self {
+            max_turns: SUBAGENT_WORKTREE_DEFAULT_TURNS,
+            timeout: Duration::from_secs(SUBAGENT_EXEC_DEFAULT_TIMEOUT_SECS),
+        };
+        if let Some(n) = args.get("maxTurns").and_then(Value::as_u64) {
+            limits.max_turns = (n as usize).clamp(1, SUBAGENT_WORKTREE_MAX_TURNS);
+        }
+        if let Some(n) = args.get("timeoutSecs").and_then(Value::as_u64) {
+            limits.timeout = Duration::from_secs(
+                n.clamp(
+                    SUBAGENT_EXEC_MIN_TIMEOUT_SECS,
+                    SUBAGENT_EXEC_MAX_TIMEOUT_SECS,
+                ),
+            );
+        }
+        limits
+    }
+
     pub(crate) fn timeout_secs(&self) -> u64 {
         self.timeout.as_secs()
     }
@@ -209,6 +235,51 @@ pub(crate) fn collect_worktree_change_summary(worktree_path: &Path) -> Value {
         "changedFiles": changed_files,
         "diffStat": diff_stat,
     })
+}
+
+/// Removes an isolated git worktree automatically when the subagent made zero changes.
+/// Preserves the worktree (and returns `false`) whenever any file was created or modified.
+pub(crate) fn cleanup_worktree_if_clean(
+    repo_root: &Path,
+    worktree_path: &Path,
+    task_id: &str,
+    changes: &Value,
+) -> bool {
+    let no_files = changes
+        .get("changedFiles")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.is_empty());
+    let no_diff = changes
+        .get("diffStat")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .is_empty();
+    if !(no_files && no_diff) {
+        return false;
+    }
+    if crate::harness::harness_worktree_remove_blocking(
+        task_id.to_string(),
+        Some(repo_root.to_string_lossy().to_string()),
+        Some(true),
+    )
+    .is_ok()
+    {
+        return true;
+    }
+    let removed = crate::util::no_window(std::process::Command::new("git"))
+        .args(["worktree", "remove", "--force"])
+        .arg(worktree_path)
+        .current_dir(repo_root)
+        .status()
+        .is_ok_and(|s| s.success());
+    if removed {
+        let _ = crate::util::no_window(std::process::Command::new("git"))
+            .args(["worktree", "prune"])
+            .current_dir(repo_root)
+            .status();
+    }
+    removed
 }
 
 /// Runs the bounded child loop and returns its final snapshot.
@@ -1024,6 +1095,55 @@ mod tests {
         let changes = collect_worktree_change_summary(&wt_dir);
         let changed = changes["changedFiles"].as_array().unwrap();
         assert!(changed.iter().any(|v| v.as_str().unwrap_or("").contains("helper.txt")));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn worktree_subagent_limits_and_clean_worktree_auto_cleanup() {
+        assert_eq!(SubagentLimits::from_args_for_mode(&json!({}), false).max_turns, 8);
+        assert_eq!(SubagentLimits::from_args_for_mode(&json!({ "maxTurns": 20 }), false).max_turns, 8);
+        assert_eq!(SubagentLimits::from_args_for_mode(&json!({}), true).max_turns, 16);
+        assert_eq!(SubagentLimits::from_args_for_mode(&json!({ "maxTurns": 30 }), true).max_turns, 24);
+
+        let base = temp_repo("wt_cleanup");
+        let wt_clean = base.join("_wt_clean");
+        let wt_dirty = base.join("_wt_dirty");
+        let git_ok = |cwd: &Path, args: &[&str]| {
+            let status = crate::util::no_window(std::process::Command::new("git"))
+                .args(args)
+                .current_dir(cwd)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?} failed");
+        };
+        git_ok(&base, &["init", "-q"]);
+        fs::write(base.join("README.md"), "hello\n").unwrap();
+        git_ok(&base, &["add", "README.md"]);
+        git_ok(
+            &base,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.com",
+                "commit",
+                "-q",
+                "-m",
+                "init",
+            ],
+        );
+        git_ok(&base, &["worktree", "add", "--detach", wt_clean.to_str().unwrap()]);
+        git_ok(&base, &["worktree", "add", "--detach", wt_dirty.to_str().unwrap()]);
+
+        let clean_changes = collect_worktree_change_summary(&wt_clean);
+        assert!(cleanup_worktree_if_clean(&base, &wt_clean, "wt-clean", &clean_changes));
+        assert!(!wt_clean.exists());
+
+        fs::write(wt_dirty.join("edited.txt"), "change\n").unwrap();
+        let dirty_changes = collect_worktree_change_summary(&wt_dirty);
+        assert!(!cleanup_worktree_if_clean(&base, &wt_dirty, "wt-dirty", &dirty_changes));
+        assert!(wt_dirty.exists());
+
         let _ = fs::remove_dir_all(&base);
     }
 }

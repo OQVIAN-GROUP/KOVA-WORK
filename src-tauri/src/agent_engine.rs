@@ -1074,7 +1074,7 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
         }}),
         json!({ "type": "function", "function": {
             "name": "spawn_subagent",
-            "description": "Build a scoped subagent packet (optional isolated git worktree). With execute: true, runs a bounded isolated child agent loop (read-only by default, or full write/edit/test access inside an isolated git worktree when worktree: true or isolation: 'worktree') and returns its final summary, tool metrics, and worktreeChanges.",
+            "description": "Build a scoped subagent packet (optional isolated git worktree). With execute: true, runs a bounded isolated child agent loop (multiple execute: true calls in one turn run concurrently). Read-only by default (up to 8 turns); with worktree: true or isolation: 'worktree', allows full write/edit/test access inside an isolated git worktree (default 16, max 24 turns), auto-cleans empty worktrees, and returns final summary, tool metrics, and worktreeChanges.",
             "parameters": { "type": "object", "required": ["task"], "properties": {
                 "task": { "type": "string", "description": "Focused subtask description" },
                 "taskId": { "type": "string", "description": "Optional short identifier for the worktree branch" },
@@ -5484,6 +5484,16 @@ fn quick_post_edit_diagnostic(path: &Path) -> Option<String> {
     None
 }
 
+fn is_parallel_batchable_tool_call(tc: &ToolCall) -> bool {
+    is_parallel_read_only_tool(&tc.name)
+        || (tc.name == "spawn_subagent"
+            && tc
+                .args
+                .get("execute")
+                .and_then(Value::as_bool)
+                .unwrap_or(false))
+}
+
 fn is_parallel_read_only_tool(name: &str) -> bool {
     matches!(
         name,
@@ -7651,6 +7661,8 @@ pub(crate) fn execute_tool_with_runtime_for_session(
             if task.is_empty() {
                 return Err("spawn_subagent requires a non-empty 'task' string".into());
             }
+            static SUBAGENT_TASK_SEQ: std::sync::atomic::AtomicU64 =
+                std::sync::atomic::AtomicU64::new(1);
             let raw_id = call
                 .args
                 .get("taskId")
@@ -7658,7 +7670,13 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
-                .unwrap_or_else(|| format!("sub-{}", crate::util::now_epoch_ms()));
+                .unwrap_or_else(|| {
+                    format!(
+                        "sub-{}-{}",
+                        crate::util::now_epoch_ms(),
+                        SUBAGENT_TASK_SEQ.fetch_add(1, Ordering::Relaxed)
+                    )
+                });
             let want_worktree = call
                 .args
                 .get("worktree")
@@ -7777,12 +7795,15 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 if !exec_ctx.can_spawn_executing_child() {
                     return Err(crate::subagent_exec::SUBAGENT_NESTED_LIMIT_ERROR.to_string());
                 }
-                let limits = crate::subagent_exec::SubagentLimits::from_args(&call.args);
+                let write_isolated = want_worktree && packet["worktreePath"].as_str().is_some();
+                let limits = crate::subagent_exec::SubagentLimits::from_args_for_mode(
+                    &call.args,
+                    write_isolated,
+                );
                 let allowlist: Option<Vec<String>> = selected_persona
                     .as_ref()
                     .map(|p| p.tools.clone())
                     .filter(|tools| !tools.is_empty());
-                let write_isolated = want_worktree && packet["worktreePath"].as_str().is_some();
                 let child_system_prompt = crate::subagent_exec::build_child_system_prompt_for_mode(
                     selected_persona.as_ref().map(|p| p.name.as_str()),
                     selected_persona.as_ref().map(|p| p.prompt.as_str()),
@@ -7879,8 +7900,19 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                             }
                         }
                         if write_isolated {
-                            packet["worktreeChanges"] =
+                            let mut changes =
                                 crate::subagent_exec::collect_worktree_change_summary(&child_repo);
+                            let cleaned = crate::subagent_exec::cleanup_worktree_if_clean(
+                                repo_root,
+                                &child_repo,
+                                &raw_id,
+                                &changes,
+                            );
+                            if let Some(obj) = changes.as_object_mut() {
+                                obj.insert("preserved".into(), json!(!cleaned));
+                            }
+                            packet["worktreeChanges"] = changes;
+                            packet["worktreeCleanedUp"] = json!(cleaned);
                         }
                     }
                     Err(err) => {
@@ -13651,8 +13683,29 @@ where
                 && !cancelled.load(Ordering::Relaxed)
             {
                 let mut end = idx;
+                let mut seen_subagent_task_ids: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
                 while end < resp.tool_calls.len() && end - idx < 8 {
                     let cand = &resp.tool_calls[end];
+                    let is_executing_subagent = cand.name == "spawn_subagent"
+                        && cand
+                            .args
+                            .get("execute")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false);
+                    if is_executing_subagent {
+                        if let Some(tid) = cand
+                            .args
+                            .get("taskId")
+                            .and_then(Value::as_str)
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                        {
+                            if !seen_subagent_task_ids.insert(tid.to_string()) {
+                                break;
+                            }
+                        }
+                    }
                     let rule_verdict = crate::governor::evaluate_permission_rules(
                         &intent_contract.permission_rules,
                         &cand.name,
@@ -13669,7 +13722,7 @@ where
                         opts.disallowed_tools,
                     ) || cand.name == "ask_user"
                         || pre_hooked_failed.contains(&end)
-                        || !is_parallel_read_only_tool(&cand.name)
+                        || !is_parallel_batchable_tool_call(cand)
                         || requires_approval_with_context(
                             permission_mode,
                             &cand.name,
@@ -23725,5 +23778,24 @@ mod tests {
         assert_eq!(msgs.len(), 3);
         assert!(msgs[0]["content"].as_str().unwrap().contains("Fix parser.rs"));
         assert_eq!(msgs[1]["content"], "Now fix it");
+    }
+
+    #[test]
+    fn parallel_batch_predicate_allows_executing_subagents_and_blocks_packet_only() {
+        assert!(is_parallel_batchable_tool_call(&ToolCall {
+            id: "s1".into(),
+            name: "spawn_subagent".into(),
+            args: json!({ "task": "a", "execute": true, "isolation": "worktree" }),
+        }));
+        assert!(!is_parallel_batchable_tool_call(&ToolCall {
+            id: "s2".into(),
+            name: "spawn_subagent".into(),
+            args: json!({ "task": "a", "execute": false }),
+        }));
+        assert!(!is_parallel_batchable_tool_call(&ToolCall {
+            id: "e1".into(),
+            name: "edit_file".into(),
+            args: json!({ "path": "a.rs" }),
+        }));
     }
 }
