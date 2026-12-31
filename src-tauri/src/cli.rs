@@ -120,7 +120,7 @@ pub fn parse_effort(raw: &str) -> Result<String, CliError> {
 
 pub fn parse_max_turns(raw: &str) -> Result<usize, CliError> {
     match raw.trim().parse::<usize>() {
-        Ok(n) if n >= 1 && n <= 10_000 => Ok(n),
+        Ok(n) if (1..=10_000).contains(&n) => Ok(n),
         _ => Err(CliError::Usage(format!(
             "invalid --max-turns '{}' (expected a positive integer)",
             raw.trim()
@@ -554,6 +554,7 @@ pub fn format_doctor_report(report: &Value, json_mode: bool) -> String {
     lines.join("\n")
 }
 
+#[allow(clippy::type_complexity)]
 fn parse_simple_options(
     args: &[String],
     allowed: &[&str],
