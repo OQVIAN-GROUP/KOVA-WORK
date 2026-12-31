@@ -41,6 +41,7 @@ def parse_ndjson_telemetry(stdout: str) -> dict[str, Any]:
     turns = 0
     input_tokens = 0
     output_tokens = 0
+    cache_read_tokens = 0
     error = None
     for line in stdout.splitlines():
         line = line.strip()
@@ -56,27 +57,33 @@ def parse_ndjson_telemetry(stdout: str) -> dict[str, Any]:
         if isinstance(usage, dict):
             input_tokens = max(input_tokens, int(usage.get("inputTokens") or usage.get("input_tokens") or 0))
             output_tokens = max(output_tokens, int(usage.get("outputTokens") or usage.get("output_tokens") or 0))
+            cache_read_tokens = max(cache_read_tokens, int(usage.get("cacheReadTokens") or usage.get("cache_read_tokens") or 0))
         if ev.get("type") == "error" and ev.get("error"):
             error = str(ev["error"])
+    total_input_all = input_tokens + cache_read_tokens
+    cache_hit_pct = round(cache_read_tokens / total_input_all * 100.0, 2) if total_input_all else 0.0
     return {
         "turns": turns,
         "inputTokens": input_tokens,
         "outputTokens": output_tokens,
+        "cacheReadTokens": cache_read_tokens,
+        "cacheHitRatePct": cache_hit_pct,
         "error": error,
     }
 
 
 def format_markdown_table(results: list[dict[str, Any]]) -> str:
     lines = [
-        "| Target | Task | Pass | Turns | Input Tok | Output Tok | Time (s) | Note |",
-        "| --- | --- | --- | ---: | ---: | ---: | ---: | --- |",
+        "| Target | Task | Pass | Turns | Input Tok | Cache Tok | Hit % | Output Tok | Time (s) | Note |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
     ]
     for r in results:
         status = "PASS" if r["passed"] else "FAIL"
         note = (r.get("error") or "").replace("\n", " ")[:80]
         lines.append(
             f"| `{r['target']}` | `{r['taskId']}` | {status} | {r['turns']} | "
-            f"{r['inputTokens']} | {r['outputTokens']} | {r['elapsedSec']:.1f} | {note} |"
+            f"{r['inputTokens']} | {r['cacheReadTokens']} | {r['cacheHitRatePct']}% | {r['outputTokens']} | "
+            f"{r['elapsedSec']:.1f} | {note} |"
         )
     return "\n".join(lines) + "\n"
 
@@ -128,6 +135,8 @@ def run_eval_case(kova_bin: str, provider: str, model: str, task: dict[str, Any]
             "passed": verify.returncode == 0,
             "turns": telemetry["turns"],
             "inputTokens": telemetry["inputTokens"],
+            "cacheReadTokens": telemetry["cacheReadTokens"],
+            "cacheHitRatePct": telemetry["cacheHitRatePct"],
             "outputTokens": telemetry["outputTokens"],
             "elapsedSec": round(elapsed, 2),
             "error": telemetry["error"] or ("" if verify.returncode == 0 else "verify failed"),
@@ -141,6 +150,8 @@ def run_eval_case(kova_bin: str, provider: str, model: str, task: dict[str, Any]
             "passed": False,
             "turns": 0,
             "inputTokens": 0,
+            "cacheReadTokens": 0,
+            "cacheHitRatePct": 0.0,
             "outputTokens": 0,
             "elapsedSec": 0.0,
             "error": str(exc),
@@ -153,12 +164,14 @@ def cmd_self_check() -> int:
     tasks = list_tasks()
     assert len(tasks) >= 1, "expected at least one task in evals/tasks/"
     sample = parse_ndjson_telemetry(
-        '{"type":"progress","turns":2,"usage":{"inputTokens":120,"outputTokens":40}}\n'
+        '{"type":"progress","turns":2,"usage":{"inputTokens":120,"outputTokens":40,"cacheReadTokens":80}}\n'
         '{"type":"final","text":"done"}\n'
     )
     assert sample["turns"] == 2
     assert sample["inputTokens"] == 120
     assert sample["outputTokens"] == 40
+    assert sample["cacheReadTokens"] == 80
+    assert sample["cacheHitRatePct"] == 40.0
     table = format_markdown_table(
         [
             {
@@ -167,6 +180,8 @@ def cmd_self_check() -> int:
                 "passed": True,
                 "turns": 2,
                 "inputTokens": 120,
+                "cacheReadTokens": 80,
+                "cacheHitRatePct": 40.0,
                 "outputTokens": 40,
                 "elapsedSec": 1.2,
                 "error": "",
