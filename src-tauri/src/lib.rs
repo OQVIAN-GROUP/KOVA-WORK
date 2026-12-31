@@ -34,6 +34,7 @@ mod relay;
 pub mod router;
 mod runner;
 pub mod scheduler;
+pub mod subagent_exec;
 mod secrets;
 pub mod skills_auto;
 mod usage;
@@ -341,6 +342,8 @@ pub fn run() {
             extensions::plugin_bundle_add,
             extensions::plugin_bundle_set_enabled,
             extensions::plugin_bundle_remove,
+            extensions::custom_commands_list,
+            extensions::custom_command_expand,
             bundle::workspace_bundle_export,
             bundle::workspace_bundle_import,
             lsp_diag::harness_lsp_diagnostics,
@@ -413,6 +416,7 @@ pub fn run() {
         .setup(|app| {
             browser::init_app_handle(app.handle().clone());
             post_task::init_app_handle(app.handle().clone());
+            extensions::init_app_handle(app.handle().clone());
             harness::spawn_routine_scheduler(app.handle().clone());
             // Background job worker: claims queued scheduler/webhook/Jobs jobs and
             // executes them via agent_engine (Issue #427).

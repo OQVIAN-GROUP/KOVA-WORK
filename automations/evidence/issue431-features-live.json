@@ -1,0 +1,463 @@
+{
+  "issue": 431,
+  "startedAt": "2026-12-30T19:45:44.817Z",
+  "scratch": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue431\\features\\scratch-features",
+  "mockLog": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue431\\features\\mock-requests.json",
+  "checks": {
+    "setup": {
+      "appInfo": {
+        "name": "KOVA AGENT",
+        "version": "0.10.2",
+        "runtime": "rust-tauri-v2",
+        "os": "windows",
+        "arch": "x86_64"
+      },
+      "providerUpsert": {
+        "ok": true,
+        "error": null
+      },
+      "providerKey": {
+        "ok": true,
+        "error": null
+      },
+      "trustedRepoAdd": {
+        "ok": true,
+        "error": null,
+        "canonical": "\\\\?\\C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue431\\features\\scratch-features"
+      },
+      "autoCompactThresholdPct": {
+        "before": 85,
+        "patched": null,
+        "after": 85
+      }
+    },
+    "websearch": {
+      "run": {
+        "runId": "erun-1",
+        "sessionId": "esess-1798659944885-1",
+        "elapsedMs": 1119,
+        "status": "completed",
+        "turns": 2,
+        "maxTurns": 500,
+        "text": "QA431-DONE-websearch: feature check finished",
+        "error": null,
+        "usage": {
+          "inputTokens": 280,
+          "outputTokens": 36,
+          "totalTokens": 316,
+          "contextTokens": 158,
+          "cacheReadTokens": 0,
+          "cacheCreationTokens": 0
+        },
+        "autoCompacted": false,
+        "compactionSummary": null,
+        "toolCalls": [
+          {
+            "name": "web_search",
+            "ok": true,
+            "summary": "Kubernetes official documentation",
+            "durationMs": 855,
+            "output": "<untrusted_external_data source=\"web_search\">\nWeb search results for \"Kubernetes official documentation\" (source: Exa):\n\nTitle: Kubernetes Documentation | Kubernetes\nURL: https://kubernetes.io/docs/home/\nPublished: N/A\nAuthor: N/A\nHighlights:\n# Kubernetes Documentation\n\nKubernetes is an open source container orchestration engine for automating deployment, scaling, and management of containerized applications. The open source project is hosted by the Cloud Native Computing Foundation (CNCF).\n\n## Understand Kubernetes\n\nLearn about Kubernetes and its fundamental concepts.\n\n- Why Kubernetes?\n- Components of a cluster\n- The Kubernetes API\n- Objects In Kubernetes\n- kubectl\n- Containers\n- Workloads and Pods\n\n## Try Kubernetes\n\nFollow tutorials to learn how to deploy applications in Kubernetes.\n\n- Hello Minikube\n- Walkthrough the basics\n- Stateless Example: PHP Guestbook with Redis\n- Stateful Example: Wordpress with Persistent Volumes\n- Deploy a Canary Deployment\n\n## Set up a K8s cluster\n\nGet Kubernetes running based on your resources and needs.\n\n- Learning environment\n- Production environment\n- Install the kubeadm setup tool\n- Metrics\n- Logs\n- Traces\n- Securing a cluster\n- kubeadm command reference\n\n## Learn how to use Kubernetes\n\nLook up common tasks and how to perform them using a short sequence of steps.\n\n- kubectl Quick Reference\n- Install kubectl\n- Configure access to clusters\n- Use the Web UI Dashboard\n- Configure a Pod to Use a ConfigMap\n- Getting help\n\n## Look up reference i"
+          }
+        ],
+        "done": true
+      },
+      "secondRequestToolMessages": [
+        {
+          "tool_call_id": "call_qa431_websearch_0",
+          "content": "<untrusted_external_data source=\"web_search\">\nWeb search results for \"Kubernetes official documentation\" (source: Exa):\n\nTitle: Kubernetes Documentation | Kubernetes\nURL: https://kubernetes.io/docs/home/\nPublished: N/A\nAuthor: N/A\nHighlights:\n# Kubernetes Documentation\n\nKubernetes is an open source container orchestration engine for automating deployment, scaling, and management of containerized applications. The open source project is hosted by the Cloud Native Computing Foundation (CNCF).\n\n## Understand Kubernetes\n\nLearn about Kubernetes and its fundamental concepts.\n\n- Why Kubernetes?\n- Components of a cluster\n- The Kubernetes API\n- Objects In Kubernetes\n- kubectl\n- Containers\n- Workloads and Pods\n\n## Try Kubernetes\n\nFollow tutorials to learn how to deploy applications in Kubernetes.\n\n- Hello Minikube\n- Walkthrough the basics\n- Stateless Example: PHP Guestbook with Redis\n- Stateful Ex\n...[omitted]...\norizontal scaling Scale your application up and down with a simple command, with a UI, or automatically based on CPU usage.\n- IPv4/IPv6 dual-stack Allocation of IPv4 and IPv6 addresses to Pods and Services.\n- Designed for extensibility Add features to your Kubernetes cluster without changing upstream source code.\n\n## What Kubernetes is not\n\nKubernetes is not a traditional, all-inclusive PaaS (Platform as a Service) system. Since Kubernetes operates at the container level rather than at the hardware level, it provides some generally applicable features common to PaaS offerings, such as deployment, scaling, load balancing, and lets users integrate their logging, monitoring, and alerting solutions. However, Kubernetes is not monolithic, and these default solutions are optional and pluggable. Kubernetes provides the building blocks for building developer platforms, but preserves user choice and flexibility where it is important.\n\n...\n\nKubernetes aims to support an extremely diverse variety of workloads, including stateless, stateful, and data-processing workloads.\n\n...\n\n- Does not deploy source code and does not build your application. Continuous Integration,\n</untrusted_external_data>"
+        }
+      ],
+      "toolOffered": true
+    },
+    "mcpDiscovery": {
+      "run": {
+        "runId": "erun-2",
+        "sessionId": "esess-1798659946005-3",
+        "elapsedMs": 420,
+        "status": "completed",
+        "turns": 2,
+        "maxTurns": 500,
+        "text": "QA431-DONE-mcp: feature check finished",
+        "error": null,
+        "usage": {
+          "inputTokens": 280,
+          "outputTokens": 36,
+          "totalTokens": 316,
+          "contextTokens": 158,
+          "cacheReadTokens": 0,
+          "cacheCreationTokens": 0
+        },
+        "autoCompacted": false,
+        "compactionSummary": null,
+        "toolCalls": [
+          {
+            "name": "mcp__qa431__echo",
+            "ok": true,
+            "summary": "mcp__qa431__echo",
+            "durationMs": 110,
+            "output": "<untrusted_external_data source=\"mcp__qa431__echo\">\nQA431-MCP-ECHO: hello-mcp-431\n</untrusted_external_data>"
+          }
+        ],
+        "done": true
+      },
+      "firstRequestToolCount": 43,
+      "mcpToolsOffered": [
+        "mcp__qa431__echo"
+      ],
+      "echoToolOffered": true,
+      "secondRequestToolMessages": [
+        {
+          "tool_call_id": "call_qa431_mcp_0",
+          "content": "<untrusted_external_data source=\"mcp__qa431__echo\">\nQA431-MCP-ECHO: hello-mcp-431\n</untrusted_external_data>"
+        }
+      ]
+    },
+    "previewAndBgStop": {
+      "run": {
+        "runId": "erun-3",
+        "sessionId": "esess-1798659946426-5",
+        "elapsedMs": 286,
+        "status": "completed",
+        "turns": 3,
+        "maxTurns": 500,
+        "text": "QA431-DONE-preview: feature check finished",
+        "error": null,
+        "usage": {
+          "inputTokens": 420,
+          "outputTokens": 54,
+          "totalTokens": 474,
+          "contextTokens": 158,
+          "cacheReadTokens": 0,
+          "cacheCreationTokens": 0
+        },
+        "autoCompacted": false,
+        "compactionSummary": null,
+        "toolCalls": [
+          {
+            "name": "start_preview",
+            "ok": true,
+            "summary": "site",
+            "durationMs": 1,
+            "output": "Preview running at http://127.0.0.1:4317/ (id=preview-4317, open this URL in your browser) for up to 30 minutes."
+          },
+          {
+            "name": "bg_stop",
+            "ok": true,
+            "summary": "preview-4317",
+            "durationMs": 0,
+            "output": "Stopped preview server preview-4317"
+          }
+        ],
+        "done": true
+      },
+      "probes": [
+        {
+          "step": 0,
+          "previewProbe": null
+        },
+        {
+          "step": 1,
+          "previewProbe": {
+            "phase": "after-start_preview",
+            "ok": true,
+            "status": 200,
+            "body": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>QA431 preview</title></head>\n<body><h1>qa431 preview ok</h1><p>Served by start_preview, stopped by bg_stop.</p></body></html>\n"
+          }
+        },
+        {
+          "step": 2,
+          "previewProbe": {
+            "phase": "after-bg_stop",
+            "ok": false,
+            "error": "ECONNREFUSED"
+          }
+        }
+      ],
+      "driverProbeAfterRun": {
+        "ok": false,
+        "error": "ECONNREFUSED"
+      }
+    },
+    "sessionsCreate": {
+      "run": {
+        "runId": "erun-4",
+        "sessionId": "esess-1798659946717-7",
+        "elapsedMs": 157,
+        "status": "completed",
+        "turns": 1,
+        "maxTurns": 500,
+        "text": "QA431-DONE-sessions-create: feature check finished",
+        "error": null,
+        "usage": {
+          "inputTokens": 140,
+          "outputTokens": 18,
+          "totalTokens": 158,
+          "contextTokens": 158,
+          "cacheReadTokens": 0,
+          "cacheCreationTokens": 0
+        },
+        "autoCompacted": false,
+        "compactionSummary": null,
+        "toolCalls": [],
+        "done": true
+      }
+    },
+    "sessionSearch": {
+      "run": {
+        "runId": "erun-5",
+        "sessionId": "esess-1798659946874-8",
+        "elapsedMs": 287,
+        "status": "completed",
+        "turns": 2,
+        "maxTurns": 500,
+        "text": "QA431-DONE-session-search: feature check finished",
+        "error": null,
+        "usage": {
+          "inputTokens": 280,
+          "outputTokens": 36,
+          "totalTokens": 316,
+          "contextTokens": 158,
+          "cacheReadTokens": 0,
+          "cacheCreationTokens": 0
+        },
+        "autoCompacted": false,
+        "compactionSummary": null,
+        "toolCalls": [
+          {
+            "name": "session_search",
+            "ok": true,
+            "summary": "session_search",
+            "durationMs": 0,
+            "output": "[\n  {\n    \"sessionId\": \"esess-1798659946874-8\",\n    \"title\": \"[[QA431:session-search]] Search past sessions for the zephyr codeword from issue 431.\",\n    \"updatedAt\": 1798659947012,\n    \"eventType\": \"tool_call\",\n    \"snippet\": \"{\\\"args\\\":{\\\"limit\\\":5,\\\"query\\\":\\\"zephyr-431-session-marker\\\"},\\\"id\\\":\\\"call_qa431_session-search_0\\\",\\\"name\\\":\\\"session_search\\\"}\"\n  },\n  {\n    \"sessionId\": \"esess-1798659946874-8\",\n    \"title\": \"[[QA431:session-search]] Search past sessions for the zephyr codeword from issue 431.\",\n    \"updatedAt\": 1798659947012,\n    \"eventType\": \"assistant_message\",\n    \"snippet\": \"{\\\"text\\\":\\\"\\\",\\\"toolCalls\\\":[{\\\"args\\\":{\\\"limit\\\":5,\\\"query\\\":\\\"zephyr-431-session-marker\\\"},\\\"id\\\":\\\"call_qa431_session-search_0\\\",\\\"name\\\":\\\"session_search\\\"}],\\\"turn\\\":1}\"\n  },\n  {\n    \"sessionId\": \"esess-1798659946717-7\",\n    \"title\": \"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\",\n    \"updatedAt\": 1798659946861,\n    \"eventType\": \"run_completed\",\n    \"snippet\": \"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\"\n  },\n  {\n    \"sessionId\": \"esess-1798659946717-7\",\n    \"title\": \"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\",\n    \"updatedAt\": 1798659946861,\n    \"eventType\": \"assistant_message\",\n    \"snippet\": \"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\"\n  },\n  {\n    \"sessionId\": \"esess-179"
+          }
+        ],
+        "done": true
+      },
+      "secondRequestToolMessages": [
+        {
+          "tool_call_id": "call_qa431_session-search_0",
+          "content": "[\n  {\n    \"sessionId\": \"esess-1798659946874-8\",\n    \"title\": \"[[QA431:session-search]] Search past sessions for the zephyr codeword from issue 431.\",\n    \"updatedAt\": 1798659947012,\n    \"eventType\": \"tool_call\",\n    \"snippet\": \"{\\\"args\\\":{\\\"limit\\\":5,\\\"query\\\":\\\"zephyr-431-session-marker\\\"},\\\"id\\\":\\\"call_qa431_session-search_0\\\",\\\"name\\\":\\\"session_search\\\"}\"\n  },\n  {\n    \"sessionId\": \"esess-1798659946874-8\",\n    \"title\": \"[[QA431:session-search]] Search past sessions for the zephyr codeword from issue 431.\",\n    \"updatedAt\": 1798659947012,\n    \"eventType\": \"assistant_message\",\n    \"snippet\": \"{\\\"text\\\":\\\"\\\",\\\"toolCalls\\\":[{\\\"args\\\":{\\\"limit\\\":5,\\\"query\\\":\\\"zephyr-431-session-marker\\\"},\\\"id\\\":\\\"call_qa431_session-search_0\\\",\\\"name\\\":\\\"session_search\\\"}],\\\"turn\\\":1}\"\n  },\n  {\n    \"sessionId\": \"esess-1798659946717-7\",\n    \"title\": \"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\",\n    \"updatedAt\": 1798659946861,\n    \"eventType\": \"run_completed\",\n    \"snippet\": \"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\"\n  },\n  {\n    \"sessionId\": \"esess-1798659946717-7\",\n    \"title\": \"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\",\n    \"updatedAt\": 1798659946861,\n    \"eventType\": \"assistant_message\",\n    \"snippet\": \"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\"\n  },\n  {\n    \"sessionId\": \"esess-1798659946717-7\",\n    \"title\": \"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\",\n    \"updatedAt\": 1798659946861,\n    \"eventType\": \"user_prompt\",\n    \"snippet\": \"{\\\"text\\\":\\\"[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\\\"}\"\n  }\n]"
+        }
+      ]
+    },
+    "compactWithFocus": {
+      "sessionId": "esess-1798659946717-7",
+      "runStatuses": [
+        {
+          "status": "completed",
+          "sessionId": "esess-1798659946717-7",
+          "turns": 1,
+          "ok": true
+        },
+        {
+          "status": "completed",
+          "sessionId": "esess-1798659946717-7",
+          "turns": 1,
+          "ok": true
+        },
+        {
+          "status": "completed",
+          "sessionId": "esess-1798659946717-7",
+          "turns": 1,
+          "ok": true
+        }
+      ],
+      "statsBefore": {
+        "totalEvents": 16,
+        "userTurns": 4,
+        "assistantTurns": 4
+      },
+      "compact": {
+        "afterSeq": 11,
+        "beforeTokens": 283,
+        "compacted": true,
+        "estimatedTokens": 217,
+        "summarizedEvents": 6,
+        "summary": "## Focus\ndeployment checklist rollback canary\n\n## Primary Request & Goal\n[[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\n\n## Recent Progress & Timeline\n- User: [[QA431:sessions-create]] Remember: the zephyr-431-session-marker lives in the lantern archive.\n- Agent: QA431-DONE-sessions-create: feature check finished\n- User: [[QA431:plain]] Alpha requirement: the deployment checklist must cover rollback of the api service and a canary step.\n- Agent: QA431-DONE-plain: acknowledged \"[[QA431:plain]] Alpha requirement: the deployment checklist must cover rollback of the api service and a canary step.\"\n- User: [[QA431:plain]] Beta requirement: database migrations run before the canary rollout.\n- Agent: QA431-DONE-plain: acknowledged \"[[QA431:plain]] Beta requirement: database migrations run before the canary rollout.\""
+      },
+      "statsAfter": {
+        "totalEvents": 17
+      },
+      "exportHasFocusSummary": true
+    },
+    "createSkill": {
+      "run": {
+        "runId": "erun-9",
+        "sessionId": "esess-1798659947914-10",
+        "elapsedMs": 298,
+        "status": "completed",
+        "turns": 2,
+        "maxTurns": 500,
+        "text": "QA431-DONE-skill: feature check finished",
+        "error": null,
+        "usage": {
+          "inputTokens": 280,
+          "outputTokens": 36,
+          "totalTokens": 316,
+          "contextTokens": 158,
+          "cacheReadTokens": 0,
+          "cacheCreationTokens": 0
+        },
+        "autoCompacted": false,
+        "compactionSummary": null,
+        "toolCalls": [
+          {
+            "name": "create_skill",
+            "ok": true,
+            "summary": "create_skill",
+            "durationMs": 2,
+            "output": "Created skill 'qa431-echo-skill' at C:\\Users\\User\\.kova\\skills\\qa431-echo-skill\\SKILL.md (active immediately with zero restart)."
+          }
+        ],
+        "done": true
+      },
+      "skillOnDisk": {
+        "exists": true,
+        "path": "C:\\Users\\User\\.kova\\skills\\qa431-echo-skill\\SKILL.md",
+        "content": "---\nname: qa431-echo-skill\ndescription: QA test skill created for issue 431 verification\n---\n\n# QA431 Echo Skill\n\nEchoes the QA431 marker when asked about issue 431.\n"
+      }
+    },
+    "autoCompact85": {
+      "run": {
+        "runId": "erun-10",
+        "sessionId": "esess-1798659948212-12",
+        "elapsedMs": 292,
+        "status": "completed",
+        "turns": 2,
+        "maxTurns": 500,
+        "text": "QA431-DONE-autocompact: feature check finished",
+        "error": null,
+        "usage": {
+          "inputTokens": 117500,
+          "outputTokens": 220,
+          "totalTokens": 117720,
+          "contextTokens": 2520,
+          "cacheReadTokens": 0,
+          "cacheCreationTokens": 0
+        },
+        "autoCompacted": false,
+        "compactionSummary": null,
+        "toolCalls": [
+          {
+            "name": "read_file",
+            "ok": true,
+            "summary": "README.md",
+            "durationMs": 2,
+            "output": "[Showing lines 1-3 of 3]\n1: # qa431 features scratch repo\n2: \n3: Used by the Issue #431 live feature verification."
+          }
+        ],
+        "done": true
+      },
+      "mockSteps": [
+        {
+          "step": 0,
+          "mode": "tool_call",
+          "messageCount": 2,
+          "usage": {
+            "prompt_tokens": 115000,
+            "completion_tokens": 200,
+            "total_tokens": 115200
+          }
+        },
+        {
+          "step": 1,
+          "mode": "final",
+          "messageCount": 4,
+          "usage": {
+            "prompt_tokens": 2500,
+            "completion_tokens": 20,
+            "total_tokens": 2520
+          }
+        }
+      ],
+      "secondRequestMessageRoles": [
+        "system",
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "secondRequestFirstUser": "[[QA431:autocompact]] Read README.md and finish. This run is used to verify the 85% auto-compaction threshold."
+    },
+    "controlNoCompact": {
+      "run": {
+        "runId": "erun-11",
+        "sessionId": "esess-1798659948508-14",
+        "elapsedMs": 291,
+        "status": "completed",
+        "turns": 2,
+        "maxTurns": 500,
+        "text": "QA431-DONE-control-nocompact: feature check finished",
+        "error": null,
+        "usage": {
+          "inputTokens": 51200,
+          "outputTokens": 120,
+          "totalTokens": 51320,
+          "contextTokens": 1220,
+          "cacheReadTokens": 0,
+          "cacheCreationTokens": 0
+        },
+        "autoCompacted": false,
+        "compactionSummary": null,
+        "toolCalls": [
+          {
+            "name": "read_file",
+            "ok": true,
+            "summary": "README.md",
+            "durationMs": 2,
+            "output": "[Showing lines 1-3 of 3]\n1: # qa431 features scratch repo\n2: \n3: Used by the Issue #431 live feature verification."
+          }
+        ],
+        "done": true
+      },
+      "mockSteps": [
+        {
+          "step": 0,
+          "mode": "tool_call",
+          "messageCount": 2,
+          "usage": {
+            "prompt_tokens": 50000,
+            "completion_tokens": 100,
+            "total_tokens": 50100
+          }
+        },
+        {
+          "step": 1,
+          "mode": "final",
+          "messageCount": 4,
+          "usage": {
+            "prompt_tokens": 1200,
+            "completion_tokens": 20,
+            "total_tokens": 1220
+          }
+        }
+      ]
+    },
+    "cleanup": {
+      "cancelAll": {
+        "ok": true,
+        "value": {
+          "ok": true
+        },
+        "ms": 302
+      },
+      "removeCustom": {
+        "ok": true,
+        "value": true,
+        "ms": 4
+      },
+      "deleteSecret": {
+        "ok": true,
+        "value": false,
+        "ms": 1
+      },
+      "removeTrustedRepo": {
+        "ok": true,
+        "value": [],
+        "ms": 4
+      }
+    }
+  },
+  "errors": [],
+  "finishedAt": "2026-12-30T19:45:49.113Z"
+}

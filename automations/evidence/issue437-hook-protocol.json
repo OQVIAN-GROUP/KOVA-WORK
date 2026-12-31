@@ -1,0 +1,116 @@
+{
+  "issue": 437,
+  "title": "[Backend/Hooks] Full lifecycle hook protocol (stdin JSON, exit-code-2 blocking, updatedInput rewrites)",
+  "date": "2026-12-31",
+  "tester": "@hsaif2208-a11y",
+  "host": {
+    "os": "Windows 11 Home 10.0.26300 x64",
+    "linux": "no Linux host - Rust unit tests are cross-platform and run in CI (ubuntu-latest + windows-latest)"
+  },
+  "repoPath": "D:\\Kova\\KOVA-AGENT",
+  "base": {
+    "branch": "main",
+    "commit": "134603c",
+    "prCommit": "58bf359"
+  },
+  "before": {
+    "summary": "run_lifecycle_hooks spawned hooks with stdin=null (governor::run_command_captured_with_stream forced Stdio::null), only set KOVA_HOOK_EVENT/KOVA_HOOK_TOOL env vars, treated any non-zero exit as a block only for PreToolUse rules with blocking=true (stderr only), ignored stdout JSON entirely, discarded PostToolUse results (`let _ = ...`), and had no updatedInput support.",
+    "stdin": null,
+    "jsonStdoutParsed": false,
+    "postToolUseFeedback": false,
+    "updatedInput": false
+  },
+  "after": {
+    "summary": "Hooks receive a Claude Code-compatible JSON payload on stdin: session_id, cwd, hook_event_name, tool_name, tool_input, and tool_response for PostToolUse (plus the legacy KOVA_HOOK_EVENT/KOVA_HOOK_TOOL env vars). governor::run_command_captured_with_stdin feeds stdin and closes it (existing callers unchanged). Exit code 2 is always a hard block returning the hook stderr (or JSON reason); JSON decision:block (+reason), continue:false (+stopReason) and hookSpecificOutput.permissionDecision deny/block are hard blocks too; other non-zero exits keep the legacy blocking-rule behaviour. PreToolUse updatedInput (hookSpecificOutput.updatedInput or top-level updatedInput) rewrites tool args before permission checks, events and execution, chains across hooks (later hooks see the rewrite; last wins), is written back for the parallel read-only batch, and is ignored for PostToolUse/non-objects. PostToolUse exit-2/JSON block marks the tool outcome ok=false and appends `[Blocked by PostToolUse hook: <reason>]` to the output returned to the model. SessionStart/Stop hooks receive the stdin payload (session_id, cwd, hook_event_name) as well.",
+    "touchedFiles": [
+      "src-tauri/src/agent_engine.rs",
+      "src-tauri/src/governor.rs",
+      "docs/HOOKS.md"
+    ]
+  },
+  "tests": {
+    "new": [
+      {
+        "name": "agent_engine::tests::lifecycle_hooks_pass_stdin_json_payload_and_tool_response",
+        "status": "ok"
+      },
+      {
+        "name": "agent_engine::tests::lifecycle_hooks_exit_code_2_and_json_blocks_return_reason_to_model",
+        "status": "ok"
+      },
+      {
+        "name": "agent_engine::tests::lifecycle_hooks_updated_input_rewrites_pre_tool_use",
+        "status": "ok"
+      },
+      {
+        "name": "agent_engine::tests::lifecycle_hook_protocol_applies_to_tool_execution_in_loop",
+        "status": "ok"
+      }
+    ],
+    "existingRelated": [
+      {
+        "name": "agent_engine::tests::lifecycle_hooks_load_match_and_execute",
+        "status": "ok"
+      },
+      {
+        "name": "pipeline::tests::lifecycle_hooks_redact_secrets_and_bound_output",
+        "status": "ok"
+      }
+    ],
+    "fullLibSuite": {
+      "command": "cargo test --lib --manifest-path D:\\Kova\\KOVA-AGENT\\src-tauri\\Cargo.toml",
+      "passed": 526,
+      "failed": 0,
+      "ignored": 0,
+      "note": "baseline on 134603c is 522 tests; +4 new = 526"
+    },
+    "clippy": {
+      "command": "cargo clippy --lib --tests --no-deps",
+      "warnings": 0,
+      "clean": true
+    },
+    "checkBins": {
+      "command": "cargo check --bins",
+      "exit": 0
+    }
+  },
+  "checks": {
+    "stdinPayload": {
+      "pre_tool_use_payload_has_session_cwd_event_tool_name_tool_input": true,
+      "post_tool_use_payload_has_tool_response": true,
+      "session_start_payload_no_tool_fields": true,
+      "matcher_filtering": true
+    },
+    "hardBlocks": {
+      "exit_code_2_blocks_even_when_rule_not_blocking": true,
+      "exit_code_2_stderr_returned_to_model": true,
+      "json_decision_block_with_reason": true,
+      "json_continue_false_with_stop_reason": true,
+      "permission_decision_deny_with_reason": true,
+      "post_tool_use_block_marks_outcome_failed_with_reason": true,
+      "legacy_nonzero_exit_still_honors_blocking_flag": true
+    },
+    "updatedInput": {
+      "nested_hookSpecificOutput_updatedInput": true,
+      "top_level_updatedInput": true,
+      "chained_hooks_observe_previous_rewrite_last_wins": true,
+      "non_object_ignored_and_post_tool_use_ignored": true,
+      "loop_write_file_redirected_to_rewritten_path_and_content": true,
+      "original_path_not_written": true
+    },
+    "suite": {
+      "all_new_tests_pass": true,
+      "existing_hook_tests_still_pass": true,
+      "full_lib_suite_green": true,
+      "clippy_zero_warnings": true,
+      "check_bins_ok": true
+    }
+  },
+  "verdict": "PASS",
+  "caveats": [
+    "Verification is at the Rust unit-test + in-process loop level with real hook processes (node scripts written by the tests); no release-app GUI live smoke was run for this backend protocol change.",
+    "The tests' hook commands invoke `node` (present on dev machines and GitHub runners); production hooks run via `sh -c` (Git Bash/MSYS on Windows) or `cmd /C` and can be any command.",
+    "PostToolUse hard blocks keep the tool's original execution (the tool already ran) but flip the returned outcome to ok=false and append the hook reason, so the model treats it as a blocked/failed tool result.",
+    "`ask_user` remains a special case handled before the gated-tool path; PreToolUse/PostToolUse hooks are not invoked for it (unchanged behaviour)."
+  ]
+}

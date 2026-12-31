@@ -25,7 +25,15 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::State;
+use tauri::{Emitter, State};
+
+static APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+/// Registers the Tauri app handle so MCP session notifications can be emitted
+/// to active UI/session listeners (Issue #458).
+pub fn init_app_handle(app: tauri::AppHandle) {
+    let _ = APP_HANDLE.set(app);
+}
 
 const MAX_STORE_BYTES: u64 = 256 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 512 * 1024;
@@ -73,17 +81,77 @@ fn is_blocked_mcp_env_key(key: &str) -> bool {
         .any(|blocked| blocked.eq_ignore_ascii_case(trimmed))
 }
 
+fn list_changed_kind(method: &str) -> Option<&'static str> {
+    match method {
+        "notifications/tools/list_changed" => Some("tools"),
+        "notifications/resources/list_changed" => Some("resources"),
+        "notifications/prompts/list_changed" => Some("prompts"),
+        _ => None,
+    }
+}
+
 fn handle_mcp_notification(server_id: &str, method: &str) {
-    if matches!(
-        method,
-        "notifications/tools/list_changed"
-            | "notifications/resources/list_changed"
-            | "notifications/prompts/list_changed"
-    ) {
-        crate::events::publish(
-            "mcp.list_changed",
-            "mcp",
-            json!({ "serverId": server_id, "method": method }),
+    let Some(kind) = list_changed_kind(method) else {
+        return;
+    };
+    invalidate_mcp_discovery_cache(server_id);
+    crate::events::publish(
+        "mcp.list_changed",
+        "mcp",
+        json!({ "serverId": server_id, "kind": kind, "method": method }),
+    );
+    if let Some(app) = APP_HANDLE.get() {
+        let _ = app.emit(
+            "mcp:list-changed",
+            json!({ "serverId": server_id, "kind": kind }),
+        );
+    }
+}
+
+struct CachedDiscovery {
+    tools: Vec<McpToolMeta>,
+    fetched_at: Instant,
+}
+
+const MCP_DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(30);
+
+static MCP_DISCOVERY_CACHE: OnceLock<Mutex<HashMap<String, CachedDiscovery>>> = OnceLock::new();
+
+fn mcp_discovery_cache() -> &'static Mutex<HashMap<String, CachedDiscovery>> {
+    MCP_DISCOVERY_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub(crate) fn invalidate_mcp_discovery_cache(server_id: &str) {
+    if let Ok(mut cache) = mcp_discovery_cache().lock() {
+        cache.remove(server_id);
+    }
+}
+
+pub(crate) fn invalidate_all_mcp_discovery_cache() {
+    if let Ok(mut cache) = mcp_discovery_cache().lock() {
+        cache.clear();
+    }
+}
+
+fn cached_discovered_tools(server_id: &str) -> Option<Vec<McpToolMeta>> {
+    let mut cache = mcp_discovery_cache().lock().ok()?;
+    if let Some(entry) = cache.get(server_id) {
+        if entry.fetched_at.elapsed() <= MCP_DISCOVERY_CACHE_TTL {
+            return Some(entry.tools.clone());
+        }
+        cache.remove(server_id);
+    }
+    None
+}
+
+fn cache_discovered_tools(server_id: &str, tools: Vec<McpToolMeta>) {
+    if let Ok(mut cache) = mcp_discovery_cache().lock() {
+        cache.insert(
+            server_id.to_string(),
+            CachedDiscovery {
+                tools,
+                fetched_at: Instant::now(),
+            },
         );
     }
 }
@@ -976,8 +1044,7 @@ fn probe_stdio_tools(server: &McpServer) -> Result<Vec<McpToolMeta>, String> {
         .map(|val| parse_tools_json(&val))
         .unwrap_or_default();
     drop(stdin);
-    let _ = child.kill();
-    let _ = child.wait();
+    crate::governor::kill_process_tree(&mut child);
     Ok(tools)
 }
 
@@ -1172,17 +1239,8 @@ fn call_mcp_with_retry(
     arguments: &Value,
     secret: Option<&str>,
 ) -> Result<String, String> {
-    let first = call_mcp_once(server, sid, tname, arguments, secret);
-    match first {
-        Err(e) if is_transient_mcp_error(&e) => {
-            #[cfg(test)]
-            thread::sleep(Duration::from_millis(5));
-            #[cfg(not(test))]
-            thread::sleep(Duration::from_millis(300));
-            call_mcp_once(server, sid, tname, arguments, secret)
-        }
-        other => other,
-    }
+    // Transport calls perform at most one bounded reconnect internally.
+    call_mcp_once(server, sid, tname, arguments, secret)
 }
 
 fn is_transient_mcp_error(err: &str) -> bool {
@@ -1258,6 +1316,16 @@ fn get_warm_http_session_id(server_id: &str, fp: &str) -> Option<(bool, Option<S
         pool.remove(server_id);
     }
     None
+}
+
+fn evict_warm_http_session(server_id: &str) {
+    if let Ok(mut pool) = warm_http_pool().lock() {
+        pool.remove(server_id);
+    }
+}
+
+fn is_http_session_expired_error(err: &str) -> bool {
+    err.contains("MCP HTTP 404")
 }
 
 fn store_warm_http_session(server_id: &str, fp: String, session_id: Option<String>) {
@@ -1372,63 +1440,95 @@ fn http_mcp_rpc_call(
     let client = build_mcp_http_client(timeout)?;
     let fp = http_session_fingerprint(url, secret, &server.headers);
 
-    let session_id = match get_warm_http_session_id(sid, &fp) {
-        Some((true, existing_sid)) => existing_sid,
-        _ => {
-            let init_payload = json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {
-                    "protocolVersion": MCP_PROTOCOL_VERSION,
-                    "capabilities": {},
-                    "clientInfo": { "name": "kova-agent", "version": env!("CARGO_PKG_VERSION") }
-                }
-            })
-            .to_string();
-            let (new_sid, _, _) = http_mcp_post_once(
-                &client,
-                url,
-                secret,
-                &server.headers,
-                None,
-                &init_payload,
-            )?;
-            store_warm_http_session(sid, fp, new_sid.clone());
-            let notify_payload = json!({
-                "jsonrpc": "2.0",
-                "method": "notifications/initialized"
-            })
-            .to_string();
-            let _ = http_mcp_post_once(
-                &client,
-                url,
-                secret,
-                &server.headers,
-                new_sid.as_deref(),
-                &notify_payload,
-            );
-            new_sid
-        }
-    };
+    // Bounded reconnect: on an expired session (404) or transient transport
+    // failure, evict the warm handle and re-run initialize once, then retry.
+    let mut attempt = 0usize;
+    loop {
+        let session_id = match get_warm_http_session_id(sid, &fp) {
+            Some((true, existing_sid)) => existing_sid,
+            _ => {
+                let init_payload = json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": MCP_PROTOCOL_VERSION,
+                        "capabilities": {},
+                        "clientInfo": { "name": "kova-agent", "version": env!("CARGO_PKG_VERSION") }
+                    }
+                })
+                .to_string();
+                let init_result = http_mcp_post_once(
+                    &client,
+                    url,
+                    secret,
+                    &server.headers,
+                    None,
+                    &init_payload,
+                );
+                let (new_sid, _, _) = match init_result {
+                    Ok(v) => v,
+                    Err(e)
+                        if attempt == 0
+                            && (is_http_session_expired_error(&e)
+                                || is_transient_mcp_error(&e)) =>
+                    {
+                        attempt += 1;
+                        evict_warm_http_session(sid);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                store_warm_http_session(sid, fp.clone(), new_sid.clone());
+                let notify_payload = json!({
+                    "jsonrpc": "2.0",
+                    "method": "notifications/initialized"
+                })
+                .to_string();
+                let _ = http_mcp_post_once(
+                    &client,
+                    url,
+                    secret,
+                    &server.headers,
+                    new_sid.as_deref(),
+                    &notify_payload,
+                );
+                new_sid
+            }
+        };
 
-    let req_id = 2i64;
-    let payload = json!({
-        "jsonrpc": "2.0",
-        "id": req_id,
-        "method": method,
-        "params": params
-    })
-    .to_string();
-    let (_, content_type, body) = http_mcp_post_once(
-        &client,
-        url,
-        secret,
-        &server.headers,
-        session_id.as_deref(),
-        &payload,
-    )?;
-    parse_sse_or_json_rpc(sid, &content_type, &body, req_id)
+        let req_id = 2i64;
+        let payload = json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "method": method,
+            "params": params
+        })
+        .to_string();
+        let call_result = http_mcp_post_once(
+            &client,
+            url,
+            secret,
+            &server.headers,
+            session_id.as_deref(),
+            &payload,
+        )
+        .and_then(|(_, content_type, body)| {
+            parse_sse_or_json_rpc(sid, &content_type, &body, req_id)
+        });
+        match call_result {
+            Ok(val) => return Ok(val),
+            Err(e)
+                if attempt == 0
+                    && (is_http_session_expired_error(&e) || is_transient_mcp_error(&e)) =>
+            {
+                attempt += 1;
+                evict_warm_http_session(sid);
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 fn warm_session_fingerprint(
@@ -1485,6 +1585,7 @@ pub(crate) fn evict_all_warm_mcp_sessions() -> usize {
             n
         })
         .unwrap_or(0);
+    invalidate_all_mcp_discovery_cache();
     count + http_count
 }
 
@@ -1575,6 +1676,7 @@ pub(crate) fn close_warm_mcp_session(server_id: &str) {
     if let Ok(mut pool) = warm_http_pool().lock() {
         pool.remove(server_id);
     }
+    invalidate_mcp_discovery_cache(server_id);
 }
 
 fn spawn_warm_stdio_session(
@@ -1647,7 +1749,7 @@ fn spawn_warm_stdio_session(
     })
 }
 
-fn stdio_mcp_rpc_call(
+fn stdio_mcp_rpc_call_once(
     server: &McpServer,
     sid: &str,
     method: &str,
@@ -1701,12 +1803,21 @@ fn stdio_mcp_rpc_call(
     let deadline = Instant::now() + TOOL_CALL_TIMEOUT;
     if writeln!(sess.stdin, "{call_req}").is_err() || sess.stdin.flush().is_err() {
         evict_warm_session(sess);
-        return Err(format!("MCP server '{sid}' timed out calling '{method}'"));
+        return Err(format!(
+            "MCP stdio connection to '{sid}' broken (broken pipe) calling '{method}'"
+        ));
     }
     let matched = wait_mcp_response(&sess.rx, req_id, deadline);
     let Some(val) = matched else {
+        let exited = !matches!(sess.child.try_wait(), Ok(None));
         evict_warm_session(sess);
-        return Err(format!("MCP server '{sid}' timed out calling '{method}'"));
+        return Err(if exited {
+            format!(
+                "MCP stdio server '{sid}' exited unexpectedly (unexpected eof) calling '{method}'"
+            )
+        } else {
+            format!("MCP server '{sid}' timed out calling '{method}'")
+        });
     };
     if matches!(sess.child.try_wait(), Ok(None)) {
         sess.last_used = Instant::now();
@@ -1720,6 +1831,25 @@ fn stdio_mcp_rpc_call(
         evict_warm_session(sess);
     }
     Ok(val)
+}
+
+fn stdio_mcp_rpc_call(
+    server: &McpServer,
+    sid: &str,
+    method: &str,
+    params: &Value,
+    secret: Option<&str>,
+) -> Result<Value, String> {
+    let first = stdio_mcp_rpc_call_once(server, sid, method, params, secret);
+    match first {
+        Err(e) if is_transient_mcp_error(&e) => {
+            // Dead warm handle was already evicted (kill_process_tree); re-initialize
+            // a fresh process once and retry the call.
+            close_warm_mcp_session(sid);
+            stdio_mcp_rpc_call_once(server, sid, method, params, secret)
+        }
+        other => other,
+    }
 }
 
 fn call_mcp_once(
@@ -1956,12 +2086,18 @@ pub(crate) fn discover_enabled_mcp_tools_for_repo(
         if mounted.len() >= max_total {
             break;
         }
-        let tools = match server.transport {
-            McpTransport::Stdio => probe_stdio_tools(&server),
-            McpTransport::Https => probe_https_tools(&server),
-        };
-        let Ok(discovered) = tools else {
-            continue;
+        let discovered = if let Some(cached) = cached_discovered_tools(&server.id) {
+            cached
+        } else {
+            let tools = match server.transport {
+                McpTransport::Stdio => probe_stdio_tools(&server),
+                McpTransport::Https => probe_https_tools(&server),
+            };
+            let Ok(tools) = tools else {
+                continue;
+            };
+            cache_discovered_tools(&server.id, tools.clone());
+            tools
         };
         for tool in discovered {
             if mounted.len() >= max_total {
@@ -2081,6 +2217,7 @@ pub fn mcp_server_add(
         store.servers.push(server.clone());
     }
     write_store_at(&path, &store)?;
+    invalidate_mcp_discovery_cache(&server.id);
     Ok(server)
 }
 
@@ -2100,9 +2237,7 @@ pub fn mcp_server_set_enabled(
     server.enabled = enabled;
     let updated = server.clone();
     write_store_at(&path, &store)?;
-    if !enabled {
-        close_warm_mcp_session(&id);
-    }
+    close_warm_mcp_session(&id);
     Ok(updated)
 }
 
@@ -2143,10 +2278,15 @@ fn mcp_server_tools_blocking(
     if !server.enabled {
         return Ok(Vec::new());
     }
-    match server.transport {
+    if let Some(cached) = cached_discovered_tools(&id) {
+        return Ok(cached);
+    }
+    let tools = match server.transport {
         McpTransport::Stdio => probe_stdio_tools(&server),
         McpTransport::Https => probe_https_tools(&server),
-    }
+    }?;
+    cache_discovered_tools(&id, tools.clone());
+    Ok(tools)
 }
 
 #[tauri::command]
@@ -3280,7 +3420,7 @@ mod skill_loader_tests {
     fn custom_slash_commands_discover_and_expand_arguments() {
         let base = std::env::temp_dir().join(format!("kova-cmd-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
-        let cmd_dir = base.join(".claude").join("commands");
+        let cmd_dir = base.join(".kova").join("commands");
         fs::create_dir_all(&cmd_dir).unwrap();
         fs::write(
             cmd_dir.join("review-pr.md"),
@@ -3292,6 +3432,85 @@ mod skill_loader_tests {
         assert!(found.iter().any(|c| c.name == "review-pr"));
         let expanded = expand_custom_slash_command(&base, "/review-pr security and perf").unwrap();
         assert_eq!(expanded, "Review PR carefully with focus on: security and perf");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn custom_slash_commands_namespaces_frontmatter_positionals_and_hot_reload() {
+        let base = std::env::temp_dir().join(format!(
+            "kova-cmd-wave-{}-{}",
+            std::process::id(),
+            crate::util::now_epoch_ms()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        let repo_cmd = base.join(".kova").join("commands");
+        let nested = repo_cmd.join("review");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(
+            nested.join("security.md"),
+            "---\ndescription: Security review\nargument-hint: <path> <focus>\nallowed-tools: [read_file, search_text]\n---\nReview $1 with focus on $2 and raw=$ARGUMENTS\n",
+        )
+        .unwrap();
+        let found = discover_custom_commands(&base);
+        let cmd = found
+            .iter()
+            .find(|c| c.name == "review:security")
+            .expect("namespaced command");
+        assert_eq!(cmd.description, "Security review");
+        assert_eq!(cmd.argument_hint.as_deref(), Some("<path> <focus>"));
+        assert_eq!(cmd.allowed_tools, vec!["read_file", "search_text"]);
+        assert_eq!(cmd.source, "repo");
+        let expanded = expand_custom_slash_command(&base, "/review:security src/lib.rs \"unsafe code\"").unwrap();
+        assert_eq!(
+            expanded,
+            "Review src/lib.rs with focus on unsafe code and raw=src/lib.rs \"unsafe code\""
+        );
+        assert_eq!(
+            expand_command_template("Only $1 and $ARGUMENTS", "a $2"),
+            "Only a and a $2"
+        );
+
+        // Zero-restart hot reload: edits take effect on the next call.
+        fs::write(
+            nested.join("security.md"),
+            "Updated template: $ARGUMENTS",
+        )
+        .unwrap();
+        assert_eq!(
+            expand_custom_slash_command(&base, "/review:security now").unwrap(),
+            "Updated template: now"
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn custom_slash_commands_reject_symlink_escape_and_prefer_repo() {
+        let base = std::env::temp_dir().join(format!(
+            "kova-cmd-symlink-{}-{}",
+            std::process::id(),
+            crate::util::now_epoch_ms()
+        ));
+        let outside = base.join("outside.md");
+        let repo_cmd = base.join("repo").join(".kova").join("commands");
+        fs::create_dir_all(&repo_cmd).unwrap();
+        fs::write(&outside, "---\ndescription: escaped\n---\nESCAPED").unwrap();
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, repo_cmd.join("escaped.md")).unwrap();
+        }
+        fs::write(
+            repo_cmd.join("shared.md"),
+            "---\ndescription: repo\n---\nREPO $ARGUMENTS",
+        )
+        .unwrap();
+        let found = discover_custom_commands(&base.join("repo"));
+        assert!(!found.iter().any(|c| c.name == "escaped"));
+        let shared = found.iter().find(|c| c.name == "shared").unwrap();
+        assert_eq!(shared.content, "REPO $ARGUMENTS");
+        assert_eq!(
+            expand_command_template(&shared.content, "hello"),
+            "REPO hello"
+        );
         let _ = fs::remove_dir_all(&base);
     }
 
@@ -3349,68 +3568,389 @@ mod skill_loader_tests {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CustomSlashCommand {
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomSlashCommand {
+    /// Command name without the leading slash, with `:` namespace separators.
     pub name: String,
-    pub path: PathBuf,
+    pub description: String,
+    pub argument_hint: Option<String>,
+    pub allowed_tools: Vec<String>,
+    pub source: String,
+    pub path: String,
+    pub content: String,
 }
 
-fn scan_custom_commands_dir(
+const MAX_COMMAND_FILE_BYTES: usize = 128 * 1024;
+const MAX_COMMAND_DEPTH: usize = 8;
+
+fn parse_command_list_value(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    inner
+        .split(',')
+        .map(|part| {
+            part.trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .trim()
+                .to_string()
+        })
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+fn clean_command_name(raw: &str) -> Option<String> {
+    let mut out = String::new();
+    for part in raw.split('/') {
+        let clean: String = part
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':'))
+            .collect();
+        if clean.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(':');
+        }
+        out.push_str(&clean);
+    }
+    if out.is_empty() || out.len() > 128 {
+        None
+    } else {
+        Some(out)
+    }
+}
+
+fn parse_custom_command_file(
+    raw: &str,
+    name: String,
+    source: &str,
+    path: &Path,
+) -> CustomSlashCommand {
+    let (front, body) = crate::instruction_files::parse_frontmatter(raw);
+    let description = front
+        .get("description")
+        .cloned()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let argument_hint = front
+        .get("argument-hint")
+        .or_else(|| front.get("argumentHint"))
+        .or_else(|| front.get("argument_hint"))
+        .cloned()
+        .or_else(|| front.get("hint").cloned())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let allowed_raw = front
+        .get("allowed-tools")
+        .or_else(|| front.get("allowedTools"))
+        .or_else(|| front.get("allowed_tools"))
+        .cloned()
+        .unwrap_or_default();
+    let allowed_tools = parse_command_list_value(&allowed_raw);
+    let content = if body.trim().is_empty() {
+        raw.trim().to_string()
+    } else {
+        body.trim().to_string()
+    };
+    CustomSlashCommand {
+        name,
+        description,
+        argument_hint,
+        allowed_tools,
+        source: source.to_string(),
+        path: path.to_string_lossy().to_string(),
+        content,
+    }
+}
+
+fn scan_custom_commands_walk(
     dir: &Path,
+    prefix: &[String],
+    canon_root: &Path,
+    source: &str,
+    depth: usize,
     out: &mut Vec<CustomSlashCommand>,
     seen: &mut std::collections::HashSet<String>,
 ) {
+    if depth > MAX_COMMAND_DEPTH {
+        return;
+    }
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     let mut children: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|x| x.path())).collect();
     children.sort();
     for path in children {
-        if path.extension().and_then(|s| s.to_str()) != Some("md") || !path.is_file() {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+        let Ok(canon) = fs::canonicalize(&path) else {
             continue;
         };
-        let name = stem.trim().to_ascii_lowercase();
-        if !name.is_empty() && seen.insert(name.clone()) {
-            out.push(CustomSlashCommand { name, path });
+        // Symlink confinement: anything resolving outside the commands root is rejected.
+        if !canon.starts_with(canon_root) {
+            continue;
         }
+        if canon.is_dir() {
+            let Some(dir_name) = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(str::to_ascii_lowercase)
+            else {
+                continue;
+            };
+            if !dir_name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            {
+                continue;
+            }
+            let mut next_prefix = prefix.to_vec();
+            next_prefix.push(dir_name);
+            scan_custom_commands_walk(
+                &canon,
+                &next_prefix,
+                canon_root,
+                source,
+                depth + 1,
+                out,
+                seen,
+            );
+            continue;
+        }
+        if !canon.is_file() || canon.extension().and_then(|s| s.to_str()) != Some("md") {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&canon) else {
+            continue;
+        };
+        if meta.len() > MAX_COMMAND_FILE_BYTES as u64 {
+            continue;
+        }
+        let Some(stem) = canon
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+        else {
+            continue;
+        };
+        let mut parts: Vec<String> = prefix.to_vec();
+        parts.push(stem);
+        let Some(name) = clean_command_name(&parts.join("/")) else {
+            continue;
+        };
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&canon) else {
+            continue;
+        };
+        out.push(parse_custom_command_file(&raw, name, source, &canon));
     }
 }
 
-pub(crate) fn discover_custom_commands(repo_root: &Path) -> Vec<CustomSlashCommand> {
+fn scan_custom_commands_root(
+    root: &Path,
+    source: &str,
+    out: &mut Vec<CustomSlashCommand>,
+    seen: &mut std::collections::HashSet<String>,
+) {
+    let Ok(canon_root) = fs::canonicalize(root) else {
+        return;
+    };
+    if !canon_root.is_dir() {
+        return;
+    }
+    scan_custom_commands_walk(
+        &canon_root,
+        &[],
+        &canon_root,
+        source,
+        0,
+        out,
+        seen,
+    );
+}
+
+/// Discovers custom markdown commands on every call (zero-restart hot reload).
+/// Repository commands override global commands of the same name.
+pub fn discover_custom_commands(repo_root: &Path) -> Vec<CustomSlashCommand> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    scan_custom_commands_dir(&repo_root.join(".claude").join("commands"), &mut out, &mut seen);
-    scan_custom_commands_dir(&repo_root.join(".kova").join("commands"), &mut out, &mut seen);
+    if !repo_root.as_os_str().is_empty() {
+        scan_custom_commands_root(
+            &repo_root.join(".kova").join("commands"),
+            "repo",
+            &mut out,
+            &mut seen,
+        );
+        scan_custom_commands_root(
+            &repo_root.join(".claude").join("commands"),
+            "repo",
+            &mut out,
+            &mut seen,
+        );
+    }
     if let Some(home) = dirs::home_dir() {
-        scan_custom_commands_dir(&home.join(".kova").join("commands"), &mut out, &mut seen);
-        scan_custom_commands_dir(&home.join(".claude").join("commands"), &mut out, &mut seen);
+        scan_custom_commands_root(
+            &home.join(".kova").join("commands"),
+            "global",
+            &mut out,
+            &mut seen,
+        );
+        scan_custom_commands_root(
+            &home.join(".claude").join("commands"),
+            "global",
+            &mut out,
+            &mut seen,
+        );
     }
     out
+}
+
+fn split_command_arguments(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for ch in raw.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && quote != Some('\'') {
+            escaped = true;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        if ch == '"' || ch == '\'' {
+            quote = Some(ch);
+        } else if ch.is_whitespace() {
+            if !current.is_empty() {
+                out.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+    if !current.is_empty() {
+        out.push(current);
+    }
+    out
+}
+
+/// Expands `$ARGUMENTS` and positional `$1`..`$9` in a single safe pass (no
+/// recursive substitution, no shell execution) (Issue #457).
+pub fn expand_command_template(template: &str, args: &str) -> String {
+    let positional = split_command_arguments(args);
+    let has_placeholder = template.contains("$ARGUMENTS")
+        || (1..=9).any(|i| template.contains(&format!("${i}")));
+    let mut out = String::with_capacity(template.len() + args.len());
+    let mut rest = template;
+    'outer: while !rest.is_empty() {
+        if let Some(after) = rest.strip_prefix("$ARGUMENTS") {
+            out.push_str(args);
+            rest = after;
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix('$') {
+            let mut chars = after.chars();
+            if let Some(d) = chars.next() {
+                if let Some(idx) = d.to_digit(10).filter(|n| (1..=9).contains(n)) {
+                    let token = positional
+                        .get((idx - 1) as usize)
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    out.push_str(token);
+                    rest = chars.as_str();
+                    continue 'outer;
+                }
+            }
+        }
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
+    }
+    if !has_placeholder && !args.trim().is_empty() {
+        if !out.trim().is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(args.trim());
+    }
+    out
+}
+
+fn find_custom_command(repo_root: &Path, name: &str) -> Option<CustomSlashCommand> {
+    let normalized = name
+        .trim()
+        .trim_start_matches('/')
+        .replace('/', ":")
+        .to_ascii_lowercase();
+    if normalized.is_empty() {
+        return None;
+    }
+    discover_custom_commands(repo_root)
+        .into_iter()
+        .find(|c| c.name == normalized)
 }
 
 pub(crate) fn expand_custom_slash_command(repo_root: &Path, prompt: &str) -> Option<String> {
     let trimmed = prompt.trim();
     let rest = trimmed.strip_prefix('/')?;
     let mut parts = rest.splitn(2, char::is_whitespace);
-    let cmd_name = parts.next()?.trim().to_ascii_lowercase();
+    let cmd_name = parts.next()?.trim();
     if cmd_name.is_empty() {
         return None;
     }
     let args = parts.next().unwrap_or("").trim();
-    let cmd = discover_custom_commands(repo_root)
-        .into_iter()
-        .find(|c| c.name == cmd_name)?;
-    let template = read_bounded_file(&cmd.path).ok()?;
-    if template.contains("$ARGUMENTS") {
-        Some(template.replace("$ARGUMENTS", args))
-    } else if args.is_empty() {
-        Some(template)
-    } else {
-        Some(format!("{template}\n\n{args}"))
-    }
+    let cmd = find_custom_command(repo_root, cmd_name)?;
+    Some(expand_command_template(&cmd.content, args))
+}
+
+#[tauri::command]
+pub fn custom_commands_list(repo_root: Option<String>) -> Vec<CustomSlashCommand> {
+    let root = repo_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Path::new)
+        .unwrap_or_else(|| Path::new(""));
+    discover_custom_commands(root)
+}
+
+#[tauri::command]
+pub fn custom_command_expand(
+    repo_root: Option<String>,
+    name: String,
+    args: Option<String>,
+) -> Result<String, String> {
+    let root = repo_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Path::new)
+        .unwrap_or_else(|| Path::new(""));
+    let cmd = find_custom_command(root, &name)
+        .ok_or_else(|| format!("custom command '{}' was not found", name.trim()))?;
+    Ok(expand_command_template(
+        &cmd.content,
+        args.as_deref().unwrap_or("").trim(),
+    ))
 }
 
 #[cfg(test)]
@@ -3744,4 +4284,247 @@ rl.on("line", (line) => {
         close_warm_mcp_session(sid);
         assert_eq!(get_warm_http_session_id(sid, &fp), None);
     }
+
+    #[test]
+    fn list_changed_invalidates_discovery_cache_and_emits_event() {
+        let sid = "test-list-changed-cache";
+        let tools = parse_tools_json(&json!({
+            "result": { "tools": [{ "name": "old_tool", "description": "old" }] }
+        }));
+        cache_discovered_tools(sid, tools);
+        assert!(cached_discovered_tools(sid).is_some());
+
+        handle_mcp_notification(sid, "notifications/resources/list_changed");
+        assert!(cached_discovered_tools(sid).is_none());
+        let events = crate::events::event_stream_recent(Some(20));
+        assert!(events.iter().any(|e| {
+            e.kind == "mcp.list_changed"
+                && e.payload.get("serverId").and_then(Value::as_str) == Some(sid)
+                && e.payload.get("kind").and_then(Value::as_str) == Some("resources")
+        }));
+    }
+
+    fn read_test_http_request(
+        stream: &mut std::net::TcpStream,
+    ) -> (String, HashMap<String, String>, String) {
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 2048];
+        let mut header_end = None;
+        while header_end.is_none() {
+            let n = stream.read(&mut tmp).unwrap();
+            assert!(n > 0, "unexpected eof before headers");
+            buf.extend_from_slice(&tmp[..n]);
+            header_end = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+        }
+        let h_end = header_end.unwrap();
+        let head = String::from_utf8_lossy(&buf[..h_end]).to_string();
+        let mut lines = head.split("\r\n");
+        let first = lines.next().unwrap_or("").to_string();
+        let method = first.split_whitespace().next().unwrap_or("").to_string();
+        let mut headers = HashMap::new();
+        for line in lines {
+            if let Some((k, v)) = line.split_once(':') {
+                headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
+            }
+        }
+        let len: usize = headers
+            .get("content-length")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0);
+        let mut body = buf[h_end..].to_vec();
+        while body.len() < len {
+            let n = stream.read(&mut tmp).unwrap();
+            if n == 0 {
+                break;
+            }
+            body.extend_from_slice(&tmp[..n]);
+        }
+        body.truncate(len);
+        (
+            method,
+            headers,
+            String::from_utf8_lossy(&body).to_string(),
+        )
+    }
+
+    fn write_test_http_response(
+        stream: &mut std::net::TcpStream,
+        status: &str,
+        session_id: Option<&str>,
+        body: &str,
+    ) {
+        let mut extra = String::new();
+        if let Some(sid) = session_id {
+            extra.push_str(&format!("Mcp-Session-Id: {sid}\r\n"));
+        }
+        let resp = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(resp.as_bytes());
+        let _ = stream.flush();
+    }
+
+    #[test]
+    fn http_404_session_reinitializes_once_and_retries_discovery() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_thread = thread::spawn(move || {
+            let mut init_count = 0usize;
+            for _ in 0..6 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (_method, headers, body) = read_test_http_request(&mut stream);
+                let payload: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                let rpc_method = payload.get("method").and_then(Value::as_str).unwrap_or("");
+                let sid_header = headers.get("mcp-session-id").map(String::as_str);
+                match rpc_method {
+                    "initialize" => {
+                        init_count += 1;
+                        let sid = if init_count == 1 { "sess-old" } else { "sess-new" };
+                        let resp = json!({
+                            "jsonrpc": "2.0",
+                            "id": payload.get("id").cloned().unwrap_or(json!(1)),
+                            "result": { "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {} }
+                        })
+                        .to_string();
+                        write_test_http_response(&mut stream, "200 OK", Some(sid), &resp);
+                    }
+                    "notifications/initialized" => {
+                        write_test_http_response(&mut stream, "202 Accepted", None, "");
+                    }
+                    "tools/list" => {
+                        if sid_header == Some("sess-old") {
+                            write_test_http_response(
+                                &mut stream,
+                                "404 Not Found",
+                                None,
+                                r#"{"error":"session expired"}"#,
+                            );
+                        } else {
+                            let resp = json!({
+                                "jsonrpc": "2.0",
+                                "id": payload.get("id").cloned().unwrap_or(json!(2)),
+                                "result": { "tools": [{ "name": "fresh_tool", "description": "after reconnect" }] }
+                            })
+                            .to_string();
+                            write_test_http_response(&mut stream, "200 OK", None, &resp);
+                        }
+                    }
+                    other => panic!("unexpected RPC method: {other}"),
+                }
+            }
+        });
+
+        let url = format!("http://{addr}/mcp");
+        let server = McpServer {
+            id: "mock_http_404".into(),
+            name: "Mock HTTP 404".into(),
+            transport: McpTransport::Https,
+            command: None,
+            args: vec![],
+            url: Some(url.clone()),
+            secret_name: None,
+            enabled: true,
+            env: HashMap::new(),
+            headers: HashMap::new(),
+        };
+        let val = http_mcp_rpc_call(
+            &server,
+            "mock_http_404",
+            "tools/list",
+            &json!({}),
+            None,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        assert_eq!(val["result"]["tools"][0]["name"], "fresh_tool");
+        server_thread.join().unwrap();
+        let fp = http_session_fingerprint(&url, None, &HashMap::new());
+        assert_eq!(
+            get_warm_http_session_id("mock_http_404", &fp),
+            Some((true, Some("sess-new".into())))
+        );
+        close_warm_mcp_session("mock_http_404");
+        assert_eq!(get_warm_http_session_id("mock_http_404", &fp), None);
+    }
+
+    #[test]
+    fn stdio_broken_pipe_reconnects_once_and_evicts_child_cleanly() {
+        let base = std::env::temp_dir().join(format!(
+            "kova-mcp-teardown-{}-{}",
+            std::process::id(),
+            crate::util::now_epoch_ms()
+        ));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let script = base.join("teardown-mcp.mjs");
+        let count_file = base.join("spawns.txt");
+        let pid_file = base.join("pid.txt");
+        let js = r#"
+import fs from "node:fs";
+import readline from "node:readline";
+const [countFile, pidFile] = process.argv.slice(2);
+const prev = fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, "utf8")) || 0 : 0;
+const attempt = prev + 1;
+fs.writeFileSync(countFile, String(attempt));
+fs.writeFileSync(pidFile, String(process.pid));
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on("line", (line) => {
+  let msg;
+  try { msg = JSON.parse(line); } catch { return; }
+  if (msg.id === 1) {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2024-11-05", capabilities: {} } }) + "\n");
+  } else if (typeof msg.id === "number") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "attempt-" + attempt }] } }) + "\n");
+    if (attempt === 1) {
+      // Drop the warm stdio pipe after the first successful call.
+      setTimeout(() => process.exit(0), 20);
+    }
+  }
+});
+"#;
+        fs::write(&script, js).unwrap();
+        let server = McpServer {
+            id: "mock_reconnect".into(),
+            name: "Mock Reconnect".into(),
+            transport: McpTransport::Stdio,
+            command: Some("node".into()),
+            args: vec![
+                script.to_string_lossy().to_string(),
+                count_file.to_string_lossy().to_string(),
+                pid_file.to_string_lossy().to_string(),
+            ],
+            url: None,
+            secret_name: None,
+            enabled: true,
+            env: HashMap::new(),
+            headers: HashMap::new(),
+        };
+        let first = call_mcp_with_retry(&server, "mock_reconnect", "ping", &json!({}), None).unwrap();
+        assert_eq!(first, "attempt-1");
+        thread::sleep(Duration::from_millis(80));
+        let second = call_mcp_with_retry(&server, "mock_reconnect", "ping", &json!({}), None).unwrap();
+        assert_eq!(second, "attempt-2");
+        assert_eq!(fs::read_to_string(&count_file).unwrap().trim(), "2");
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
+        let second_pid: i32 = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        close_warm_mcp_session("mock_reconnect");
+        #[cfg(target_os = "linux")]
+        {
+            let mut gone = false;
+            for _ in 0..40 {
+                if !Path::new(&format!("/proc/{second_pid}")).exists() {
+                    gone = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            assert!(gone, "evicted stdio child process {second_pid} was not killed");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
+
 }
