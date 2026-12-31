@@ -4509,6 +4509,7 @@ rl.on("line", (line) => {
         let second = call_mcp_with_retry(&server, "mock_reconnect", "ping", &json!({}), None).unwrap();
         assert_eq!(second, "attempt-2");
         assert_eq!(fs::read_to_string(&count_file).unwrap().trim(), "2");
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
         let second_pid: i32 = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
         close_warm_mcp_session("mock_reconnect");
         #[cfg(target_os = "linux")]
