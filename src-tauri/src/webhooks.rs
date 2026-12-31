@@ -102,21 +102,40 @@ impl Drop for RunningGuard {
     }
 }
 
-fn send_http(stream: &mut TcpStream, status: &str, body: &str) {
+fn send_http_with_type(stream: &mut TcpStream, status: &str, content_type: &str, body: &str) {
     // Bound response writes so a stalled client cannot block the webhook server (#112).
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     let _ = stream.write_all(resp.as_bytes());
     let _ = stream.flush();
 }
 
+fn send_http(stream: &mut TcpStream, status: &str, body: &str) {
+    send_http_with_type(stream, status, "application/json", body);
+}
+
 enum ParseOutcome {
-    Ok(String, String, HashMap<String, String>, String),
+    Ok(String, String, HashMap<String, String>, String, String),
     TooLarge,
     BadRequest(&'static str),
+}
+
+/// Extracts the platform segment from `/v1/gateway/<platform>` (Issue #454).
+pub(crate) fn parse_gateway_platform(path: &str) -> Option<String> {
+    let rest = path.strip_prefix("/v1/gateway/")?;
+    if rest.is_empty() || rest.contains('/') || rest.len() > 32 {
+        return None;
+    }
+    if !rest
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return None;
+    }
+    Some(rest.to_ascii_lowercase())
 }
 
 fn parse_http_request(stream: &mut TcpStream) -> ParseOutcome {
@@ -180,7 +199,9 @@ fn parse_http_request(stream: &mut TcpStream) -> ParseOutcome {
         return ParseOutcome::BadRequest("malformed request line");
     }
     let method = method.to_ascii_uppercase();
-    let path = raw_path.split('?').next().unwrap_or("/").to_string();
+    let (path_part, query_part) = raw_path.split_once('?').unwrap_or((raw_path, ""));
+    let path = path_part.to_string();
+    let query = query_part.to_string();
 
     let mut headers: HashMap<String, String> = HashMap::new();
     for line in lines {
@@ -253,6 +274,7 @@ fn parse_http_request(stream: &mut TcpStream) -> ParseOutcome {
         path,
         headers,
         String::from_utf8_lossy(&body).to_string(),
+        query,
     )
 }
 
@@ -488,7 +510,7 @@ pub fn webhook_server_start(
                                 let body = json!({ "ok": false, "error": msg }).to_string();
                                 send_http(&mut stream, "400 Bad Request", &body);
                             }
-                            ParseOutcome::Ok(method, path, headers, body) => {
+                            ParseOutcome::Ok(method, path, headers, body, query) => {
                                 if !host_allowed(headers.get("host").map(|s| s.as_str()), bind_port)
                                 {
                                     send_http(
@@ -502,6 +524,79 @@ pub fn webhook_server_start(
                                         "200 OK",
                                         r#"{"ok":true,"backend":"rust"}"#,
                                     );
+                                } else if method == "GET" && path == "/v1/gateway/whatsapp" {
+                                    match crate::messaging_gateway::whatsapp_verify_challenge(&query) {
+                                        Ok(challenge) => send_http_with_type(
+                                            &mut stream,
+                                            "200 OK",
+                                            "text/plain; charset=utf-8",
+                                            &challenge,
+                                        ),
+                                        Err(_) => send_http(
+                                            &mut stream,
+                                            "403 Forbidden",
+                                            r#"{"ok":false,"error":"challenge verification failed"}"#,
+                                        ),
+                                    }
+                                } else if method == "POST" && path.starts_with("/v1/gateway/") {
+                                    let Some(platform) = parse_gateway_platform(&path) else {
+                                        send_http(
+                                            &mut stream,
+                                            "404 Not Found",
+                                            r#"{"ok":false,"error":"unknown gateway platform"}"#,
+                                        );
+                                        return;
+                                    };
+                                    let states = (
+                                        tauri::Manager::try_state::<crate::job_queue::JobQueueState>(&app_w),
+                                        tauri::Manager::try_state::<crate::agent_engine::AgentEngineState>(&app_w),
+                                        tauri::Manager::try_state::<crate::agent_store::AgentStoreState>(&app_w),
+                                    );
+                                    match states {
+                                        (Some(jq), Some(eng), Some(store)) => {
+                                            match crate::messaging_gateway::gateway_http_ingest(
+                                                &platform,
+                                                jq.inner().clone(),
+                                                eng.inner().clone(),
+                                                store.inner().clone(),
+                                                &headers,
+                                                &body,
+                                            ) {
+                                                Ok(reply) => send_http_with_type(
+                                                    &mut stream,
+                                                    "200 OK",
+                                                    reply.content_type,
+                                                    &reply.body,
+                                                ),
+                                                Err(e) => {
+                                                    let status = if e.contains("unsupported")
+                                                        || e.contains("not configured")
+                                                    {
+                                                        "404 Not Found"
+                                                    } else if e.contains("signature")
+                                                        || e.contains("allowlist")
+                                                        || e.contains("mismatch")
+                                                        || e.contains("secret")
+                                                    {
+                                                        "403 Forbidden"
+                                                    } else {
+                                                        "400 Bad Request"
+                                                    };
+                                                    let err_body = json!({
+                                                        "ok": false,
+                                                        "error": e,
+                                                    })
+                                                    .to_string();
+                                                    send_http(&mut stream, status, &err_body);
+                                                }
+                                            }
+                                        }
+                                        _ => send_http(
+                                            &mut stream,
+                                            "503 Service Unavailable",
+                                            r#"{"ok":false,"error":"gateway state unavailable"}"#,
+                                        ),
+                                    }
                                 } else if method == "POST" && path.starts_with("/hooks/") {
                                     let allowed = limiter_w
                                         .lock()
@@ -833,9 +928,10 @@ mod tests {
             b"POST /hook/abc?source=test HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
         );
         match parsed {
-            ParseOutcome::Ok(method, path, headers, body) => {
+            ParseOutcome::Ok(method, path, headers, body, query) => {
                 assert_eq!(method, "POST");
                 assert_eq!(path, "/hook/abc");
+                assert_eq!(query, "source=test");
                 assert_eq!(headers.get("host").map(String::as_str), Some("127.0.0.1"));
                 assert_eq!(body, "");
             }
@@ -847,12 +943,28 @@ mod tests {
             b"hello",
         );
         match parsed {
-            ParseOutcome::Ok(method, path, _headers, body) => {
+            ParseOutcome::Ok(method, path, _headers, body, _query) => {
                 assert_eq!(method, "POST");
                 assert_eq!(path, "/hook/abc");
                 assert_eq!(body, "hello");
             }
             _ => panic!("expected slow request to complete"),
         }
+    }
+
+    #[test]
+    fn gateway_http_route_dispatch_classifies_platforms() {
+        assert_eq!(
+            parse_gateway_platform("/v1/gateway/telegram").as_deref(),
+            Some("telegram")
+        );
+        assert_eq!(
+            parse_gateway_platform("/v1/gateway/WhatsApp").as_deref(),
+            Some("whatsapp")
+        );
+        assert!(parse_gateway_platform("/v1/gateway/").is_none());
+        assert!(parse_gateway_platform("/v1/gateway/slack/extra").is_none());
+        assert!(parse_gateway_platform("/v1/gateway/bad platform").is_none());
+        assert!(parse_gateway_platform("/hooks/abc").is_none());
     }
 }

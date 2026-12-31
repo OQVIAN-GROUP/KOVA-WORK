@@ -9,6 +9,7 @@ import { ModelRouterPanel } from './settings/SettingsModelsPanels';
 import { TrustedReposPanel, CliRuntimePanel, SchedulesPanel } from './settings/SettingsHarnessPanels';
 import { EngineSessionsMemoryPanel } from './settings/SettingsEnginePanel';
 import { LocalServersPanel, IntegrationsPanel, ExtensionsSettingsPanel } from './settings/SettingsServicesPanels';
+import { SettingsGatewayPanel } from './settings/SettingsGatewayPanel';
 import { SecretVaultPanel, ContextCachePanel } from './settings/SettingsStoragePanels';
 import { UpdateBanner, UpdatesPanel, useAppUpdater } from './settings/SettingsUpdatesPanel';
 import { previewWorkspaceInvoke } from '../previewWorkspaces';
@@ -1884,7 +1885,12 @@ export default function Settings({
               {activeSection === 'cli' && <CliRuntimePanel onNavigate={onNavigate} />}
               {activeSection === 'schedules' && <SchedulesPanel onNavigate={onNavigate} />}
               {activeSection === 'services' && <LocalServersPanel onNavigate={onNavigate} />}
-              {activeSection === 'integrations' && <IntegrationsPanel onNavigate={onNavigate} />}
+              {activeSection === 'integrations' && (
+                <>
+                  <IntegrationsPanel onNavigate={onNavigate} />
+                  <SettingsGatewayPanel />
+                </>
+              )}
               {activeSection === 'extensions' && <ExtensionsSettingsPanel onNavigate={onNavigate} />}
               {activeSection === 'vault' && <SecretVaultPanel onNavigate={onNavigate} />}
               {activeSection === 'cache' && <ContextCachePanel onNavigate={onNavigate} />}
