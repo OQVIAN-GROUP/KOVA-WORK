@@ -1,0 +1,54 @@
+﻿{
+    "restoreOK":  true,
+    "restoreDetail":  {
+                          "local-webview":  {
+                                                "beforeCount":  937,
+                                                "afterCount":  937,
+                                                "diffs":  [
+
+                                                          ]
+                                            },
+                          "local-data":  {
+                                             "beforeCount":  78,
+                                             "afterCount":  78,
+                                             "diffs":  [
+
+                                                       ]
+                                         },
+                          "roaming-data":  {
+                                               "beforeCount":  7,
+                                               "afterCount":  7,
+                                               "diffs":  [
+
+                                                         ]
+                                           },
+                          "user-kova-agent":  {
+                                                  "beforeCount":  7,
+                                                  "afterCount":  7,
+                                                  "diffs":  [
+
+                                                            ]
+                                              },
+                          "home-kova":  {
+                                            "beforeCount":  2,
+                                            "afterCount":  2,
+                                            "diffs":  [
+
+                                                      ]
+                                        }
+                      },
+    "close":  [
+                  {
+                      "pid":  25716,
+                      "closeSent":  true,
+                      "exited":  true,
+                      "exitCode":  null,
+                      "elapsedMs":  172
+                  }
+              ],
+    "leftoverKovaAgentProcs":  0,
+    "installedVersion":  "0.10.2",
+    "dbSnapshot":  "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue431\\features\\db-snapshot",
+    "mockReady":  true,
+    "cdpReady":  true
+}

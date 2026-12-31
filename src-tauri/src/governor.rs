@@ -909,9 +909,57 @@ pub(crate) fn run_command_captured_with_stream(
     active_child: Option<&Arc<Mutex<Option<Child>>>>,
     on_chunk: Option<OutputChunkCallback>,
 ) -> Result<CapturedProcessOutput, String> {
+    run_command_captured_inner(
+        cmd,
+        None,
+        timeout,
+        retain_bytes,
+        kill_bytes,
+        cancelled,
+        active_child,
+        on_chunk,
+    )
+}
+
+/// Same as `run_command_captured_with_stream`, but feeds `stdin_data` to the
+/// child's stdin (and closes it) — used by lifecycle hooks that read their JSON
+/// payload from stdin (Issue #437).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_command_captured_with_stdin(
+    cmd: &mut Command,
+    stdin_data: &[u8],
+    timeout: Duration,
+    retain_bytes: usize,
+    kill_bytes: usize,
+    cancelled: Option<&AtomicBool>,
+    active_child: Option<&Arc<Mutex<Option<Child>>>>,
+) -> Result<CapturedProcessOutput, String> {
+    run_command_captured_inner(
+        cmd,
+        Some(stdin_data),
+        timeout,
+        retain_bytes,
+        kill_bytes,
+        cancelled,
+        active_child,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_command_captured_inner(
+    cmd: &mut Command,
+    stdin_data: Option<&[u8]>,
+    timeout: Duration,
+    retain_bytes: usize,
+    kill_bytes: usize,
+    cancelled: Option<&AtomicBool>,
+    active_child: Option<&Arc<Mutex<Option<Child>>>>,
+    on_chunk: Option<OutputChunkCallback>,
+) -> Result<CapturedProcessOutput, String> {
     configure_process_group(cmd);
     let mut child = cmd
-        .stdin(Stdio::null())
+        .stdin(if stdin_data.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -925,6 +973,16 @@ pub(crate) fn run_command_captured_with_stream(
         .stderr
         .take()
         .ok_or_else(|| "Failed capturing process stderr".to_string())?;
+    if let (Some(data), Some(mut stdin_pipe)) = (stdin_data, child.stdin.take()) {
+        let payload = data.to_vec();
+        // Write in the background so a large payload can never deadlock the wait
+        // loop; dropping `stdin_pipe` closes the child's stdin when done.
+        thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin_pipe.write_all(&payload);
+            let _ = stdin_pipe.flush();
+        });
+    }
 
     let local_slot;
     let slot_ref = match active_child {
@@ -1776,6 +1834,7 @@ pub(crate) fn build_bwrap_args_with_net(
 }
 
 #[cfg(target_os = "linux")]
+#[cfg(test)]
 pub(crate) fn build_bwrap_args(bin: &str, args: &[String], cwd: &Path) -> Vec<String> {
     build_bwrap_args_for_mode(bin, args, cwd, SandboxMode::WorkspaceWrite, true)
 }
@@ -3282,7 +3341,14 @@ mod spam_tests {
         let Some(abi) = landlock_abi_version() else {
             return;
         };
-        let base = std::env::temp_dir().join(format!("kova-ll-{}", std::process::id()));
+        // Place work & outside directories outside /tmp because confined modes allow /tmp writes.
+        let parent = dirs::home_dir()
+            .filter(|p| !p.starts_with("/tmp"))
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        if parent.starts_with("/tmp") {
+            return;
+        }
+        let base = parent.join(format!(".kova-ll-test-{}", std::process::id()));
         let work = base.join("work");
         let outside = base.join("outside");
         let _ = std::fs::remove_dir_all(&base);
