@@ -64,17 +64,35 @@ impl ProjectPermissionConfig {
     }
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectLspServerConfig {
+    pub command: String,
+    pub args: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ProjectLspConfig {
+    pub enabled: Option<bool>,
+    pub servers: BTreeMap<String, ProjectLspServerConfig>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ProjectConfig {
     pub providers: BTreeMap<String, ProjectProviderConfig>,
     pub agents: BTreeMap<String, ProjectAgentConfig>,
     pub permission: ProjectPermissionConfig,
+    pub lsp: ProjectLspConfig,
 }
 
 impl ProjectConfig {
     pub fn is_empty(&self) -> bool {
-        self.providers.is_empty() && self.agents.is_empty() && self.permission == ProjectPermissionConfig::default()
+        self.providers.is_empty()
+            && self.agents.is_empty()
+            && self.permission == ProjectPermissionConfig::default()
+            && self.lsp == ProjectLspConfig::default()
     }
 
     /// Layer `other` on top of `self`: user config first, workspace config last.
@@ -140,6 +158,15 @@ impl ProjectConfig {
                 slot.permission_mode = incoming.permission_mode.clone();
             }
         }
+        for (lang, incoming) in &other.lsp.servers {
+            if incoming.command.trim().is_empty() {
+                continue;
+            }
+            self.lsp.servers.insert(lang.clone(), incoming.clone());
+        }
+        if other.lsp.enabled.is_some() {
+            self.lsp.enabled = other.lsp.enabled;
+        }
         for (src, dst) in [
             (&other.permission.allow, &mut self.permission.allow),
             (&other.permission.ask, &mut self.permission.ask),
@@ -154,6 +181,32 @@ impl ProjectConfig {
                 }
             }
         }
+    }
+
+    /// True when a project config explicitly disables LSP integration.
+    pub fn lsp_disabled(&self) -> bool {
+        self.lsp.enabled == Some(false)
+    }
+
+    /// Returns a resolved `(command, args)` override for a language id
+    /// (`rust`, `typescript`, `python`, ...), if the project config provides one.
+    pub fn lsp_server_for_lang(&self, lang_id: &str) -> Option<(String, Vec<String>)> {
+        let lang = lang_id.trim().to_ascii_lowercase();
+        let server = self.lsp.servers.get(&lang)?;
+        if server.command.trim().is_empty() {
+            return None;
+        }
+        Some((server.command.clone(), server.args.clone()))
+    }
+
+    /// Loads the project config layers for `repo_root` and returns the
+    /// `(command, args)` LSP server override for `lang_id`, if any.
+    pub fn lsp_override_for_repo(
+        repo_root: Option<&Path>,
+        lang_id: &str,
+    ) -> Option<(String, Vec<String>)> {
+        let project = load_project_config_for_repo(repo_root, None, None);
+        project.lsp_server_for_lang(lang_id)
     }
 }
 
@@ -225,9 +278,20 @@ fn looks_like_raw_secret(value: &str) -> bool {
     if lower.starts_with("bearer ") || lower.contains("-----begin") {
         return true;
     }
-    ["ghp_", "gho_", "ghu_", "ghs_", "github_pat_", "sk-", "sk_live_", "xoxb-", "xoxp-", "glpat-"]
-        .iter()
-        .any(|prefix| lower.starts_with(prefix) || lower.contains(&format!(" {prefix}")))
+    [
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "github_pat_",
+        "sk-",
+        "sk_live_",
+        "xoxb-",
+        "xoxp-",
+        "glpat-",
+    ]
+    .iter()
+    .any(|prefix| lower.starts_with(prefix) || lower.contains(&format!(" {prefix}")))
 }
 
 fn valid_env_var_name(var: &str) -> bool {
@@ -314,7 +378,8 @@ fn normalize_env_ref(raw: &str) -> Option<String> {
         }
         return None;
     }
-    if looks_like_raw_secret(trimmed) || trimmed.len() > 512 || trimmed.contains(['\n', '\r', '\0']) {
+    if looks_like_raw_secret(trimmed) || trimmed.len() > 512 || trimmed.contains(['\n', '\r', '\0'])
+    {
         return None;
     }
     Some(trimmed.to_string())
@@ -381,7 +446,9 @@ fn parse_provider_entry(id: &str, entry: &Value) -> Option<ProjectProviderConfig
     let obj = entry.as_object()?;
     let base_url = string_field(
         obj,
-        &["baseUrl", "baseURL", "base_url", "url", "endpoint", "apiBase"],
+        &[
+            "baseUrl", "baseURL", "base_url", "url", "endpoint", "apiBase",
+        ],
     );
     let env_var = string_field(obj, &["envVar", "env_var", "apiKeyEnv", "api_key_env"])
         .map(|v| v.trim_start_matches("env:").to_string());
@@ -454,6 +521,50 @@ fn parse_providers(val: &Value, out: &mut BTreeMap<String, ProjectProviderConfig
     }
 }
 
+fn parse_lsp_server_entry(key: &str, entry: &Value) -> Option<ProjectLspServerConfig> {
+    let key = key.trim();
+    if key.is_empty() || key.len() > 128 {
+        return None;
+    }
+    let obj = entry.as_object()?;
+    let command = string_field(obj, &["command", "bin", "cmd", "executable"])?;
+    if command.trim().is_empty() {
+        return None;
+    }
+    let args = list_field(obj, &["args", "arguments", "flags"]);
+    Some(ProjectLspServerConfig { command, args })
+}
+
+fn parse_lsp(val: &Value, out: &mut ProjectLspConfig) {
+    let Some(map) = val.as_object() else {
+        return;
+    };
+    let mut servers_map: BTreeMap<String, Value> = BTreeMap::new();
+    if let Some(Value::Object(m)) =
+        get_any(map, &["servers", "languageServers", "language_servers"])
+    {
+        for (k, item) in m {
+            servers_map.insert(k.clone(), item.clone());
+        }
+    }
+    for (k, v) in map {
+        if !matches!(
+            k.as_str(),
+            "enabled" | "servers" | "languageServers" | "language_servers"
+        ) {
+            servers_map.insert(k.clone(), v.clone());
+        }
+    }
+    for (k, v) in servers_map {
+        if let Some(s) = parse_lsp_server_entry(&k, &v) {
+            out.servers.insert(k, s);
+        }
+    }
+    if let Some(v) = get_any(map, &["enabled"]) {
+        out.enabled = v.as_bool();
+    }
+}
+
 fn parse_agent_entry(name: &str, entry: &Value) -> Option<ProjectAgentConfig> {
     let name = valid_agent_name(name)?;
     let obj = entry.as_object()?;
@@ -476,7 +587,12 @@ fn parse_agent_entry(name: &str, entry: &Value) -> Option<ProjectAgentConfig> {
     let allowed_tools = list_field(obj, &["allowedTools", "allowed_tools", "tools"]);
     let disallowed_tools = list_field(
         obj,
-        &["disallowedTools", "disallowed_tools", "denyTools", "deniedTools"],
+        &[
+            "disallowedTools",
+            "disallowed_tools",
+            "denyTools",
+            "deniedTools",
+        ],
     );
     let permission_mode = string_field(obj, &["permissionMode", "permission_mode", "permission"])
         .map(|s| s.trim().to_ascii_lowercase().replace('-', "_"))
@@ -584,6 +700,9 @@ pub fn parse_project_config_value(value: &Value) -> ProjectConfig {
     if let Some(v) = get_any(obj, &["permission", "permissions"]) {
         parse_permission_rules(v, &mut cfg.permission);
     }
+    if let Some(v) = get_any(obj, &["lsp", "languageServers", "language_servers"]) {
+        parse_lsp(v, &mut cfg.lsp);
+    }
     cfg
 }
 
@@ -604,11 +723,7 @@ fn read_project_config_file(path: &Path, confined_root: Option<&Path>) -> Option
     Some(parse_project_config_value(&value))
 }
 
-fn merge_file_layer(
-    merged: &mut ProjectConfig,
-    path: &Path,
-    confined_root: Option<&Path>,
-) {
+fn merge_file_layer(merged: &mut ProjectConfig, path: &Path, confined_root: Option<&Path>) {
     if let Some(layer) = read_project_config_file(path, confined_root) {
         merged.merge_from(&layer);
     }
@@ -674,10 +789,7 @@ pub fn load_effective_project_config(repo_root: Option<&Path>) -> ProjectConfig 
 
 /// Merges parsed project config into typed KOVA settings without overwriting
 /// explicit KOVA values. Project config is ephemeral/in-memory only.
-pub fn merge_into_app_settings(
-    settings: &mut crate::config::AppSettings,
-    project: &ProjectConfig,
-) {
+pub fn merge_into_app_settings(settings: &mut crate::config::AppSettings, project: &ProjectConfig) {
     for p in project.providers.values() {
         let Some(base_url) = p
             .base_url
@@ -718,7 +830,10 @@ pub fn merge_into_app_settings(
                     .or_insert_with(|| target.clone());
             }
             for (k, v) in &p.headers {
-                existing.headers.entry(k.clone()).or_insert_with(|| v.clone());
+                existing
+                    .headers
+                    .entry(k.clone())
+                    .or_insert_with(|| v.clone());
             }
             for (k, v) in &p.env {
                 existing.env.entry(k.clone()).or_insert_with(|| v.clone());
@@ -795,10 +910,7 @@ fn find_provider<'a>(
         .map(|(_, cfg)| cfg)
 }
 
-pub fn project_provider(
-    repo_root: Option<&Path>,
-    provider: &str,
-) -> Option<ProjectProviderConfig> {
+pub fn project_provider(repo_root: Option<&Path>, provider: &str) -> Option<ProjectProviderConfig> {
     let project = load_effective_project_config(repo_root);
     find_provider(&project, provider).cloned()
 }
@@ -830,7 +942,10 @@ pub fn resolved_provider_headers(
         let lower = name.trim().to_ascii_lowercase();
         if lower.is_empty()
             || lower.contains(['\r', '\n', ':'])
-            || matches!(lower.as_str(), "host" | "content-length" | "transfer-encoding")
+            || matches!(
+                lower.as_str(),
+                "host" | "content-length" | "transfer-encoding"
+            )
         {
             continue;
         }
@@ -957,7 +1072,10 @@ mod tests {
             Some("Bearer ${ACME_TOKEN}")
         );
         assert_eq!(p.headers.get("X-Team").map(String::as_str), Some("core"));
-        assert_eq!(p.env.get("ACME_REGION").map(String::as_str), Some("$ACME_REGION"));
+        assert_eq!(
+            p.env.get("ACME_REGION").map(String::as_str),
+            Some("$ACME_REGION")
+        );
         let a = cfg.agents.get("reviewer").expect("agent");
         assert_eq!(a.prompt, "Review carefully.");
         assert_eq!(a.model.as_deref(), Some("smart"));
@@ -988,7 +1106,10 @@ mod tests {
         let cfg = parse_project_config_value(&value);
         let p = cfg.providers.get("local").unwrap();
         assert_eq!(p.models.get("llama3").map(String::as_str), Some("llama3"));
-        assert_eq!(p.models.get("coder").map(String::as_str), Some("qwen-coder"));
+        assert_eq!(
+            p.models.get("coder").map(String::as_str),
+            Some("qwen-coder")
+        );
         assert!(!p.headers.contains_key("Authorization"));
         let a = cfg.agents.get("planner").unwrap();
         assert_eq!(a.allowed_tools, vec!["read_file", "glob_files"]);
@@ -1012,7 +1133,11 @@ mod tests {
                 "shared": { "prompt": "user prompt", "model": "fast" }
             }
         });
-        fs::write(&global, serde_json::to_string_pretty(&original_global).unwrap()).unwrap();
+        fs::write(
+            &global,
+            serde_json::to_string_pretty(&original_global).unwrap(),
+        )
+        .unwrap();
         fs::create_dir_all(root.join(".kova")).unwrap();
         fs::write(
             root.join(".kova/project.json"),
@@ -1048,14 +1173,29 @@ mod tests {
 
         let merged = load_project_config_for_repo(Some(&root), Some(&global), Some(&home));
         let acme = merged.providers.get("acme").unwrap();
-        assert_eq!(acme.base_url.as_deref(), Some("https://workspace.acme.test/v1"));
-        assert_eq!(acme.models.get("fast").map(String::as_str), Some("small-user"));
-        assert_eq!(acme.models.get("smart").map(String::as_str), Some("large-workspace"));
+        assert_eq!(
+            acme.base_url.as_deref(),
+            Some("https://workspace.acme.test/v1")
+        );
+        assert_eq!(
+            acme.models.get("fast").map(String::as_str),
+            Some("small-user")
+        );
+        assert_eq!(
+            acme.models.get("smart").map(String::as_str),
+            Some("large-workspace")
+        );
         assert_eq!(acme.vault_key_ref.as_deref(), Some("acme_workspace"));
         assert!(merged.providers.contains_key("ollama"));
         assert_eq!(merged.agents.get("shared").unwrap().prompt, "user prompt");
-        assert_eq!(merged.agents.get("reviewer").unwrap().prompt, "Workspace reviewer");
-        assert_eq!(merged.permission.deny, vec!["Read(.env*)", "Read(.env.local)"]);
+        assert_eq!(
+            merged.agents.get("reviewer").unwrap().prompt,
+            "Workspace reviewer"
+        );
+        assert_eq!(
+            merged.permission.deny,
+            vec!["Read(.env*)", "Read(.env.local)"]
+        );
 
         let mut settings = crate::config::AppSettings::default();
         merge_into_app_settings(&mut settings, &merged);
@@ -1067,7 +1207,10 @@ mod tests {
             .find(|p| p.id == "acme")
             .unwrap();
         assert_eq!(acme_setting.base_url, "https://workspace.acme.test/v1");
-        assert_eq!(acme_setting.model_map.get("smart").map(String::as_str), Some("large-workspace"));
+        assert_eq!(
+            acme_setting.model_map.get("smart").map(String::as_str),
+            Some("large-workspace")
+        );
 
         // Existing ~/.kova/config.json was only read, never rewritten.
         let after: Value = serde_json::from_str(&fs::read_to_string(&global).unwrap()).unwrap();
@@ -1125,5 +1268,4 @@ mod tests {
         );
         std::env::remove_var("KOVA_TEST_TEMPLATE_TOKEN");
     }
-
 }
