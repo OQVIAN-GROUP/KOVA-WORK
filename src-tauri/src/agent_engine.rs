@@ -22630,6 +22630,80 @@ mod tests {
     }
 
     #[test]
+    fn spawn_subagent_background_wait_and_cancel_over_loopback() {
+        let dir = temp_repo("subagent_bg_wait_cancel");
+        fs::write(dir.join("notes.txt"), "hello from notes\n").unwrap();
+        let (base_url, _bodies, server) = spawn_loopback_sse_mock(vec![
+            sse_tool_calls(&[("c_read", "read_file", json!({ "path": "notes.txt" }))]),
+            sse_text("Notes say: hello from notes."),
+        ]);
+        let ctx = crate::subagent_exec::SubagentExecCtx::new(
+            ApiProtocol::OpenAiCompat,
+            base_url,
+            "mock-coder".into(),
+            None,
+            "k".into(),
+            "qa-mock".into(),
+            None,
+        );
+        let cancelled = AtomicBool::new(false);
+        let active_child = Arc::new(Mutex::new(None));
+        let task = "Read notes.txt and summarize";
+        let out = execute_tool_with_runtime_for_session(
+            &dir,
+            "bg-ws",
+            Some("bg-session"),
+            None,
+            &[],
+            &ToolCall {
+                id: "sa-bg".into(),
+                name: "spawn_subagent".into(),
+                args: json!({ "task": task, "taskId": "bg-1", "execute": true, "background": true }),
+            },
+            &cancelled,
+            &active_child,
+            None,
+            Some(&ctx),
+        );
+        assert!(
+            out.ok,
+            "background spawn should return immediately: {}",
+            out.output
+        );
+        let packet: Value = serde_json::from_str(&out.output).unwrap();
+        assert_eq!(packet["background"], true);
+        let job_id = packet["jobId"].as_str().unwrap().to_string();
+        assert!(!job_id.is_empty());
+        assert_eq!(packet["status"], "running");
+
+        // subagent_status wait flow -> completed with a result.
+        let status = crate::subagent_exec::bg_subagent_status("bg-ws", Some(&job_id), 8000);
+        assert_eq!(status["found"], true);
+        assert_eq!(status["status"], "completed");
+        assert!(status.get("result").is_some(), "status: {:?}", status);
+        server.join().unwrap();
+
+        // cancel flow: register a running job and cancel it deterministically.
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let job2 = format!("bg-cancel-{}", crate::util::now_epoch_ms());
+        crate::subagent_exec::bg_subagent_register(
+            "bg-ws",
+            &job2,
+            "long running",
+            Arc::clone(&cancel_flag),
+        )
+        .unwrap();
+        assert!(crate::subagent_exec::bg_subagent_cancel("bg-ws", &job2));
+        assert_eq!(
+            crate::subagent_exec::bg_subagent_status("bg-ws", Some(&job2), 0)["status"],
+            "cancelled"
+        );
+        assert!(cancel_flag.load(Ordering::Relaxed));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn read_only_tool_tier_schemas_and_prompt_exclude_mutating_tools() {
         let all = tool_definitions_openai_with_mcp(&[]);
         let ro = filter_tools_for_tier(all.clone(), ToolTier::ReadOnly);
