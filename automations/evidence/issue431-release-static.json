@@ -1,0 +1,89 @@
+{
+  "tag": "v0.10.0",
+  "publishedAt": "2026-12-29T23:39:09Z",
+  "files": {
+    "KOVA.AGENT_0.10.0_amd64.AppImage": {
+      "bytes": 87996920,
+      "apiSize": 87996920,
+      "sha256": "b7e6c38ebc2a66a97e3fa4cf0d68f210fc1c67d02d70e3af445d22148c9cd707",
+      "apiDigest": "sha256:b7e6c38ebc2a66a97e3fa4cf0d68f210fc1c67d02d70e3af445d22148c9cd707",
+      "sizeMatches": true,
+      "digestMatches": true
+    },
+    "KOVA.AGENT_0.10.0_amd64.AppImage.sig": {
+      "bytes": 444,
+      "apiSize": 444,
+      "sha256": "9439dd8c9f0c05a2ba452810be537e67266cc3b2d669e444373ce0d80a665ee9",
+      "apiDigest": "sha256:9439dd8c9f0c05a2ba452810be537e67266cc3b2d669e444373ce0d80a665ee9",
+      "sizeMatches": true,
+      "digestMatches": true
+    },
+    "KOVA.AGENT_0.10.0_x64-setup.exe": {
+      "bytes": 7068895,
+      "apiSize": 7068895,
+      "sha256": "d9ead76d6429000e21f0ea3bedeea9e7fe165662f123dd30d70b1231ca54c518",
+      "apiDigest": "sha256:d9ead76d6429000e21f0ea3bedeea9e7fe165662f123dd30d70b1231ca54c518",
+      "sizeMatches": true,
+      "digestMatches": true
+    },
+    "KOVA.AGENT_0.10.0_x64-setup.exe.sig": {
+      "bytes": 444,
+      "apiSize": 444,
+      "sha256": "65f18a356849fecc8eba5ffb39a25cce32460a0e23d63f4fbd95158c45c888c8",
+      "apiDigest": "sha256:65f18a356849fecc8eba5ffb39a25cce32460a0e23d63f4fbd95158c45c888c8",
+      "sizeMatches": true,
+      "digestMatches": true
+    },
+    "latest.json": {
+      "bytes": 1347,
+      "apiSize": 1347,
+      "sha256": "fc05131f7fca2be44c9d5a345fc1d1fc0c7d83c5d8b053e625368964f71aa75b",
+      "apiDigest": "sha256:fc05131f7fca2be44c9d5a345fc1d1fc0c7d83c5d8b053e625368964f71aa75b",
+      "sizeMatches": true,
+      "digestMatches": true
+    }
+  },
+  "pubkey": {
+    "tag0.10.0": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZBNzQyNDFCNDQyRjE0RjIKUldUeUZDOUVHeVIwK3VIWTA5V3FjQjQ1Zkt5dFNka1IyNGlqWE96akxaVFFWblVOSmlLVWZRMTEK",
+    "currentMain": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEZBNzQyNDFCNDQyRjE0RjIKUldUeUZDOUVHeVIwK3VIWTA5V3FjQjQ1Zkt5dFNka1IyNGlqWE96akxaVFFWblVOSmlLVWZRMTEK",
+    "sameAsCurrent": true,
+    "decoded": "untrusted comment: minisign public key: FA74241B442F14F2\nRWTyFC9EGyR0+uHY09WqcB45fKytSdkR24ijXOzjLZTQVnUNJiKUfQ11\n",
+    "keyIdHex": "F2142F441B2474FA"
+  },
+  "latestJson": {
+    "version": "0.10.0",
+    "notes": "KOVA AGENT v0.10.0",
+    "pubDate": "2026-12-29T23:39:08.744Z",
+    "platforms": [
+      "linux-x86_64",
+      "windows-x86_64"
+    ],
+    "appimageSignatureMatchesSigFile": true,
+    "exeSignatureMatchesSigFile": true,
+    "appimageUrl": "https://github.com/OQVIAN-GROUP/KOVA-WORK/releases/download/v0.10.0/KOVA.AGENT_0.10.0_amd64.AppImage",
+    "exeUrl": "https://github.com/OQVIAN-GROUP/KOVA-WORK/releases/download/v0.10.0/KOVA.AGENT_0.10.0_x64-setup.exe"
+  },
+  "minisign": {
+    "appimage": {
+      "ok": true,
+      "bytes": 87996920,
+      "exit": 0
+    },
+    "exe": {
+      "ok": true,
+      "bytes": 7068895,
+      "exit": 0
+    },
+    "tamperedExeRejected": true
+  },
+  "appimageStatic": {
+    "magicELFFirst4": "7f454c46",
+    "isELF64": true,
+    "appImageMagicAt8": "414902",
+    "appImageType": 65,
+    "squashfsSearch": {
+      "magic": "hsqs",
+      "offset": 194183
+    }
+  }
+}

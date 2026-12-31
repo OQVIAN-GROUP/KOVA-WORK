@@ -666,3 +666,39 @@ Base `origin/main` `d900885` (v0.9.8) + the two backend fixes found by this smok
 | F9 | Info | Parser is natural-language only (cron rejected); `every 1m` floors at 60 s; quantity 1..=365; all times UTC, no timezone setting. |
 
 **Result:** Windows `#395` smoke **PASS** after the two fixes — `desktop_control_status` validation + real DeskDive MCP discovery (6 tools) + Computer tab; headless `web_fetch` curl vs `renderJs:true` (JS quotes, example.com, 404) and 13/13 SSRF/scheme/port edges; built-in browser pane/tools with fixture-confirmed fill/click/scroll and password-fill skip; scheduler parser matrix, UTC math, due/advance/overdue, pause/resume, 64 cap, Governor UI, restart persistence and corrupt-file refusal. **Linux BLOCKED** (no host). **DeskDive live actions NOT RUN** here (covered by #67). **Cloud model turn BLOCKED** (loopback mock only).
+
+## v0.10.0 release verification — signed auto-updater, Exa `web_search`, MCP auto-discovery & compaction (`#431`, 2026-12-31, @hsaif2208-a11y)
+
+Full matrix, command log and findings: [`docs/QA-V0.10.0-VERIFICATION.md`](QA-V0.10.0-VERIFICATION.md). Consolidated evidence: `automations/evidence/issue431-v0100-verification.json` (37/37 checks PASS) + raw `issue431-*` artifacts in `automations/evidence/` (including `issue431-updater-after-restart.png`).
+
+Release under test: **v0.10.0** assets from GitHub release `v0.10.0` (`KOVA.AGENT_0.10.0_amd64.AppImage`, `KOVA.AGENT_0.10.0_x64-setup.exe`, `.sig`, `latest.json`). Latest at test time: **v0.10.2** — the installed v0.10.0 exe was updated live to v0.10.2 through the real `/releases/latest/download/latest.json`; the feature checks ran on the installed v0.10.2 exe. Windows 11 Home 10.0.26300 x64; WebView2 CDP; loopback mock model `qa431-mock` for model turns; real Exa MCP network call for `web_search`. Real app-data dirs backed up and restored byte-for-byte (`restoreOK=true`, 0 diffs for both live runs); installed app left at v0.10.2 with the same `kova-agent.exe` sha256 as before the test. **Linux: no host/WSL/Docker → live AppImage/updater rows BLOCKED; AppImage verified statically only.**
+
+| Area | Check | Windows | Linux | Notes |
+| --- | --- | --- | --- | --- |
+| v0.10.0 artifacts | Size + SHA-256 vs GitHub digest (5 files) | **PASS** | **PASS (static)** | AppImage 87,996,920 B `b7e6c38e…`; setup.exe 7,068,895 B `d9ead76d…`; both `.sig` 444 B; `latest.json` 1,347 B — all match the GitHub API digests. |
+| `latest.json` | Structure + signature parity | **PASS** | **PASS (static)** | `version 0.10.0`; `linux-x86_64` + `windows-x86_64`; both `signature` values equal the `.sig` files; URLs point at the v0.10.0 assets. |
+| Minisign | Verify both artifacts with embedded updater pubkey | **PASS** | **PASS (static)** | Key id `F2142F441B2474FA` (from tag `v0.10.0` `tauri.conf.json`, identical to current `main`); `minisign-verify 0.3.2` ok for AppImage + setup.exe; tampered exe rejected. v0.10.2 `latest.json` signature verifies against the 10,516,039 B v0.10.2 setup.exe (`641a4363…`). |
+| AppImage live smoke | Launch / self-update | **N/A** | **BLOCKED** | No Linux host. Static: ELF64, AppImage magic `AI\x02` (type 2), squashfs at offset 194183. |
+| Windows installer | `KOVA.AGENT_0.10.0_x64-setup.exe /S` install | **PASS** | — | exit 0; `%LOCALAPPDATA%\KOVA AGENT\kova-agent.exe` FileVersion 0.10.0 (24,853,504 B); registry `DisplayVersion 0.10.0`. |
+| Update check | Installed 0.10.0 → GitHub latest | **PASS** | **BLOCKED** | `app_check_update` → `{configured:true, updateAvailable:true, currentVersion:"0.10.0", latestVersion:"0.10.2", notes:"KOVA AGENT v0.10.2"}`; Settings → Updates panel + banner show **Update available: v0.10.2** + **Install & restart**. |
+| `updater:progress` | Live download progress | **PASS** | **BLOCKED** | Clicking **Install & restart** streamed 629 events, last `{downloaded: 10,516,039, total: 10,516,039}`; UI button `Installing…` 1…100%. |
+| `app.restart()` | Live Install & restart | **PASS** | **BLOCKED** | Process closed 23.1 s after click; new CDP target 38.1 s after click; `app_info` 0.10.2; `app_check_update` `{updateAvailable:false, currentVersion:"0.10.2"}`; panel "You're up to date v0.10.2 is the latest available version."; installed exe 0.10.2 sha256 `ECC594BC…` = pre-test 0.10.2 install. |
+| `web_search` | Zero-key Exa MCP | **PASS** | **BLOCKED** | No search keys configured; `web_search` `{query:"Kubernetes official documentation", limit:3}` → `ok:true`, `(source: Exa)`, live Kubernetes docs title/URL/highlights (zero-key MCP text shape), untrusted-wrapped and returned to the model. |
+| `.mcp.json` | Repo-local discovery + execution | **PASS** | **BLOCKED** | Trusted scratch repo `.mcp.json` → `mcpServers.qa431` (node stdio echo server); 43 tools offered incl. `mcp__qa431__echo`; call `{text:"hello-mcp-431"}` → `QA431-MCP-ECHO: hello-mcp-431`. |
+| `start_preview` → `bg_stop` | Serve, probe, stop | **PASS** | **BLOCKED** | `start_preview {path:"site", port:4317}` → `id=preview-4317`; GET → **200** `qa431 preview ok`; `bg_stop {id:"preview-4317"}` → `Stopped preview server preview-4317`; GET → **ECONNREFUSED**. |
+| `session_search` | Find earlier session excerpt | **PASS** | **BLOCKED** | Codeword session `esess-1798659946717-7` found from a new session; hits include its `run_completed`/`assistant_message` excerpts. |
+| `create_skill` | Write `~/.kova/skills/<slug>/SKILL.md` | **PASS** | **BLOCKED** | `Created skill 'qa431-echo-skill' at C:\Users\User\.kova\skills\qa431-echo-skill\SKILL.md (active immediately with zero restart)`; file verified on disk (restored afterwards). |
+| `/compact <focus>` | Focus summary + event | **PASS** | **BLOCKED** | `engine_session_compact` (UI args: `focus`) → `compacted:true`, `summarizedEvents:6`, summary starts `## Focus\ndeployment checklist rollback canary`; `session_compacted` event appended (totalEvents 16→17). |
+| 85% auto-compaction | Threshold trigger + control | **PASS** | **BLOCKED** | Default `autoCompactThresholdPct: 85`; mock turn 1 `prompt_tokens=115000 + 200` → 115,200 ≥ 108,800 (85% × 128k) → `session_compacted` event (seq 6, `summarizedEvents:2`) before turn 2, run completed in 2 turns. Control at 50,100 tokens: no `session_compacted` event. |
+| Data safety | Backup/restore + install state | **PASS** | — | Updater run: 937/78/7/7/2 files restored, 0 diffs; features run: 937/78/7/7/2 files restored, 0 diffs; no leftover processes; installed app ends at v0.10.2 (same exe sha256). |
+
+**Findings (`#431`)**
+
+| ID | Severity | Finding |
+| --- | --- | --- |
+| F1 | Info | No Linux host → AppImage/AppImage-update rows BLOCKED (static checks pass). Run live on a Linux host/CI. |
+| F2 | Low | Settings → Updates only auto-checks on first visibility; if opened before the check resolves it briefly shows "Not checked yet … Current version Unknown" until **Check for updates** is clicked. |
+| F3 | Info | Update checks always hit `releases/latest/download/latest.json`: an installed v0.10.0 is offered v0.10.2 (the v0.10.0 `latest.json` asset is still correct — statically verified). |
+| F4 | Info | `/compact <focus>` + 85% auto-compaction verified at engine IPC + SQLite `agent_events` level (not by typing in the composer); cloud model turns not run (loopback mock only). |
+
+**Result:** Windows `#431` verification **PASS** — v0.10.0 artifacts/digests/signatures verified offline; live installer + signed in-app updater v0.10.0 → v0.10.2 with progress events and `app.restart()`; zero-key Exa `web_search`, `.mcp.json` discovery/execution, `start_preview`→`bg_stop`, `session_search`, `create_skill`, `/compact <focus>` and 85% auto-compaction all verified on the installed v0.10.2 build. **Linux live rows BLOCKED** (no host). **Cloud model turn BLOCKED** (loopback mock only).
