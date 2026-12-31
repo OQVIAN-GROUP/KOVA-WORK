@@ -1,5 +1,6 @@
+import { BackgroundSummary } from './SubagentSummary';
 import { useEffect, useRef, useState } from 'react';
-import { isTauri } from '@tauri-apps/api/core';
+import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listBgProcs, stopAllBgProcs, type BgProcSummary } from '../engineRuntimeIpc';
 import {
   bgProcStatusTone,
@@ -11,6 +12,7 @@ import { useVisibilityPoll } from '../hooks/useVisibilityPoll';
 import './bg-processes.css';
 
 type Props = {
+  workspaceId?: string | null;
   variant: 'sidebar' | 'rail';
   active?: boolean;
 };
@@ -24,9 +26,10 @@ function errorText(reason: unknown, fallback: string): string {
 }
 
 /** Compact footer indicator + flat matte popover for running background dev servers. */
-export default function BgProcessIndicator({ variant, active = true }: Props) {
+export default function BgProcessIndicator({ variant, active = true, workspaceId }: Props) {
   const available = isTauri();
   const enabled = available && active;
+  const [jobs, setJobs] = useState<{jobId: string; task: string; status: string; elapsedMs: number}[]>([]);
   const [procs, setProcs] = useState<BgProcSummary[]>([]);
   const [open, setOpen] = useState(false);
   const [stopping, setStopping] = useState(false);
@@ -48,7 +51,11 @@ export default function BgProcessIndicator({ variant, active = true }: Props) {
       return true;
     }
     try {
-      const list = await listBgProcs();
+      const [list, agents] = await Promise.all([
+        listBgProcs(),
+        workspaceId ? invoke<{jobs: typeof jobs}>('background_subagents', { workspaceId }).catch(() => null) : null,
+      ]);
+      setJobs(agents?.jobs ?? []);
       setProcs(normalizeBgProcs(list));
       setError('');
       return true;
@@ -90,19 +97,32 @@ export default function BgProcessIndicator({ variant, active = true }: Props) {
     setStopping(true);
     setError('');
     try {
-      await stopAllBgProcs();
-      setProcs([]);
+      const runningJobs = workspaceId ? jobs.filter(job => job.status === 'running') : [];
+      const results = await Promise.allSettled([
+        ...runningJobs.map(job =>
+          invoke<boolean>('background_subagent_cancel', { workspaceId, jobId: job.jobId }),
+        ),
+        stopAllBgProcs(),
+      ]);
+      const failures = results.filter(
+        (result): result is PromiseRejectedResult => result.status === 'rejected',
+      );
+      await refresh();
+      if (failures.length) {
+        setError(errorText(failures[0].reason, 'Failed to stop background work'));
+        return;
+      }
       setOpen(false);
     } catch (reason) {
       await refresh();
-      setError(errorText(reason, 'Failed to stop background processes'));
+      setError(errorText(reason, 'Failed to stop background work'));
     } finally {
       setStopping(false);
     }
   }
 
-  const running = countRunningBgProcs(procs);
-  if (!enabled || running < 1) return null;
+  const running = countRunningBgProcs(procs) + jobs.filter(job => job.status === 'running').length;
+  if (!enabled || (!running && !jobs.length)) return null;
 
   const label = `${running} background process${running === 1 ? '' : 'es'} running`;
 
@@ -118,9 +138,9 @@ export default function BgProcessIndicator({ variant, active = true }: Props) {
         title={`${label}. Click to view.`}
         onClick={() => setOpen(value => !value)}
       >
-        <span className="bg-proc-dot" aria-hidden="true" />
+        {!!running && <span className="bg-proc-dot" aria-hidden="true" />}
         <span className="bg-proc-count">
-          {variant === 'rail' ? running : `${running} bg`}
+          {running ? `${running} bg` : `${jobs.length} recent`}
         </span>
       </button>
       {open && (
@@ -130,6 +150,14 @@ export default function BgProcessIndicator({ variant, active = true }: Props) {
             <span className="bg-proc-meta">{running} running</span>
           </div>
           <ul className="bg-proc-list">
+            {workspaceId && jobs.map(job => <li key={job.jobId} className="bg-proc-item" data-status={job.status}>
+              <div className="bg-proc-item-head">
+                <span className="bg-proc-id">Subagent</span>
+                <span className="bg-proc-status">{job.status}</span>
+                <span className="bg-proc-uptime">{formatBgUptime(Math.floor(job.elapsedMs / 1000))}</span>
+              </div>
+              <BackgroundSummary key={job.status} workspaceId={workspaceId} jobId={job.jobId} task={job.task} status={job.status} />
+            </li>)}
             {procs.map(proc => (
               <li
                 key={proc.id}
@@ -152,10 +180,10 @@ export default function BgProcessIndicator({ variant, active = true }: Props) {
             <button
               type="button"
               className="bg-proc-stop"
-              disabled={stopping || procs.length === 0}
+              disabled={stopping || (procs.length === 0 && !jobs.some(job => job.status === 'running'))}
               onClick={() => void handleStopAll()}
             >
-              {stopping ? 'Stopping…' : 'Stop all'}
+              {stopping ? 'Stopping…' : 'Stop all background work'}
             </button>
           </div>
         </div>

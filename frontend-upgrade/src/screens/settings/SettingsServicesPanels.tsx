@@ -1,3 +1,4 @@
+import { parseMcpServers, parsePluginBundles, type McpServer, type PluginBundle } from '../../extensions';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { LoadingSkeleton } from '../../UiStates';
@@ -1169,42 +1170,43 @@ export function IntegrationsPanel(_props: SettingsPanelProps) {
 }
 
 export function ExtensionsSettingsPanel({ onNavigate }: SettingsPanelProps) {
-  return (
-    <section className="sp-sheet" aria-labelledby="sp-heading-extensions">
-      <div className="sp-sheet-head">
-        <div>
-          <h2 id="sp-heading-extensions">Extensions</h2>
-          <p>Unified registry for external MCP servers and local plugin or skill bundles</p>
-        </div>
-        <button type="button" className="sp-btn" onClick={() => onNavigate('Extensions')}>
-          Open Extensions
-        </button>
-      </div>
-      <ul className="sp-rows">
-        <li className="sp-row">
-          <div className="sp-row-label">
-            <span className="sp-row-title">MCP servers</span>
-            <p className="sp-row-desc">Register stdio binaries or HTTPS endpoints, reference Vault keys by name, and inspect discovered tools</p>
-          </div>
-          <div className="sp-row-control">
-            <span className="sp-provenance">stdio · https</span>
-          </div>
-        </li>
-        <li className="sp-row">
-          <div className="sp-row-label">
-            <span className="sp-row-title">Plugins &amp; skills</span>
-            <p className="sp-row-desc">Inspect plugin.json or SKILL.md manifests, enable or disable bundles, and remove them without executing install scripts</p>
-          </div>
-          <div className="sp-row-control">
-            <span className="sp-provenance">Manifest preview</span>
-          </div>
-        </li>
-      </ul>
-      <div className="sp-inline-pad">
-        <div className="sp-banner" role="status">
-          <span>MCP tools and enabled skills bind to new Kova Work sessions. Raw secrets stay in Vault and are never sent to this screen.</span>
-        </div>
-      </div>
-    </section>
-  );
+  const [servers, setServers] = useState<McpServer[]>([]);
+  const [bundles, setBundles] = useState<PluginBundle[]>([]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    try {
+      const [mcp, plugins] = await Promise.all([invoke('mcp_server_list'), invoke('plugin_bundle_list')]);
+      setServers(parseMcpServers(mcp));
+      setBundles(parsePluginBundles(plugins));
+    } catch (e) { setError(String(e)); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  async function toggle(id: string, enabled: boolean, plugin: boolean) {
+    setBusy(true);
+    setError('');
+    try {
+      await invoke(plugin ? 'plugin_bundle_set_enabled' : 'mcp_server_set_enabled', { id, enabled });
+      await load();
+    } catch (e) { setError(String(e)); }
+    finally { setBusy(false); }
+  }
+  return <section className="sp-sheet" aria-labelledby="sp-heading-extensions">
+    <div className="sp-sheet-head"><div><h2 id="sp-heading-extensions">Extensions</h2>
+      <p>Enable connected MCP servers and installed skills for new sessions.</p></div>
+      <button type="button" className="sp-btn" onClick={() => onNavigate('Extensions')}>Open Extensions</button>
+    </div>
+    <ul className="sp-rows">
+      {[...servers.map(s => ({ id: s.id, name: s.name, enabled: s.enabled, plugin: false })),
+        ...bundles.map(s => ({ id: s.id, name: s.name, enabled: s.enabled, plugin: true }))].map(item =>
+        <li className="sp-row" key={String(item.plugin) + item.id}>
+          <div className="sp-row-label"><span className="sp-row-title">{item.name}</span>
+            <p className="sp-row-desc">{item.plugin ? 'Plugin or skill' : 'MCP server'}</p></div>
+          <button type="button" className="sp-btn" disabled={busy} aria-pressed={item.enabled}
+            onClick={() => void toggle(item.id, !item.enabled, item.plugin)}>{item.enabled ? 'Enabled' : 'Disabled'}</button>
+        </li>)}
+      {!servers.length && !bundles.length && <li className="sp-row"><p className="sp-row-desc">No extensions installed.</p></li>}
+    </ul>
+    {error && <p role="alert">{error}</p>}
+  </section>;
 }

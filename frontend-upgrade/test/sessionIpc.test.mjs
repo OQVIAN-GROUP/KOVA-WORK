@@ -134,5 +134,6 @@ test('sidebar and /export are wired to the typed SQLite session IPCs', () => {
   assert.match(main, /deleteSession\(/);
   assert.match(main, /window\.confirm/);
   assert.match(main, /sessionSearchReqRef/);
-  assert.match(run, /exportSessionMd\(/);
+  assert.match(run, /buildStandaloneSessionHtml\(/);
+  assert.match(run, /downloadStandaloneHtml\(/);
 });

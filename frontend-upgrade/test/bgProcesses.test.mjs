@@ -64,11 +64,14 @@ test('BgProcessIndicator is wired to typed IPC and mounted in shell header utili
   const indicator = readFileSync(join(root, 'src/components/BgProcessIndicator.tsx'), 'utf8');
   assert.match(indicator, /listBgProcs/);
   assert.match(indicator, /stopAllBgProcs/);
+  assert.match(indicator, /background_subagent_cancel/);
+  assert.match(indicator, /Promise\.allSettled/);
+  assert.match(indicator, /jobs\.some\(job => job\.status === 'running'\)/);
   assert.match(indicator, /Stop all/);
   assert.match(indicator, /catch\s*\(/, 'invoke failures must be caught');
   assert.doesNotMatch(indicator, /gradient|glow/i);
 
   const main = readFileSync(join(root, 'src/main.tsx'), 'utf8');
   assert.match(main, /import BgProcessIndicator/);
-  assert.match(main, /className="astra-header-actions"[\s\S]*?<BgProcessIndicator variant="sidebar" \/>[\s\S]*?<\/header>/);
+  assert.match(main, /className="astra-header-actions"[\s\S]*?<BgProcessIndicator variant="sidebar" [^>]*workspaceId=\{workspaceId\} \/>[\s\S]*?<\/header>/);
 });

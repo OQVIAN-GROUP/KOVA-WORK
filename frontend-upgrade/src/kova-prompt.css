@@ -2003,7 +2003,8 @@
 
 .kova-prompt-queue > li {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   min-height: 32px;
@@ -2011,7 +2012,7 @@
 
 .kova-prompt-queue > li + li { border-top: 1px solid var(--line); }
 .kova-prompt-queue-label { color: var(--muted); }
-.kova-prompt-queue-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kova-prompt-queue-text { flex: 1 1 100px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kova-context-meter .kova-run-link { margin-inline-start: 8px; }
 .kova-approval-copy { min-width: 0; overflow-wrap: anywhere; }
 
@@ -2038,3 +2039,35 @@
   font-size: 11.5px;
   color: var(--muted);
 }
+
+.kova-background-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-start: auto;
+  border-radius: 50%;
+  background: var(--accent, #688dff);
+  flex: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .kova-background-dot { animation: kova-background-pulse 1.5s ease-in-out infinite; }
+}
+@keyframes kova-background-pulse { 50% { opacity: .4; } }
+
+.kova-starter-prompts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+  gap: 8px;
+  margin: 12px 0;
+}
+.kova-starter-prompts button {
+  text-align: start;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text);
+  background: var(--surface);
+  font: inherit;
+  cursor: pointer;
+}
+.kova-starter-prompts button:hover { border-color: var(--accent, #688dff); }

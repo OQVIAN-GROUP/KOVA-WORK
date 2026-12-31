@@ -1,3 +1,5 @@
+import { SubagentSummary } from './components/SubagentSummary';
+import { buildStandaloneSessionHtml, downloadStandaloneHtml } from './sessionHtmlExport';
 import PromptRail from './PromptRail';
 import type { FileChange, FileHistoryItem } from './FileChangePane';
 import CheckpointRestoreDialog from './CheckpointRestoreDialog';
@@ -15,7 +17,6 @@ import { PREVIEW_PROVIDERS } from './providersCatalog';
 import { TRUSTED_REPOS_CHANGED_EVENT, emitTrustedReposChanged, loadLastFolder, pickAndTrustFolder, pickFolderOnly } from './pickFolder';
 import { classifyKitKind, extractKitsFromOutput, kitKindLabel, type KitItem } from './kits';
 import { emitToast } from './toastLogic';
-import { exportSessionMd } from './engineRuntimeIpc';
 import { errorText, pickExportSessionId } from './sessionIpc';
 import { MarkdownOutput } from './components/MarkdownOutput';
 import { KovaThinking } from './components/KovaThinking';
@@ -25,7 +26,8 @@ import { estimateContextBreakdown, formatCompactTokens } from './contextGauge';
 import { resolveModelEffort, withEffortGuidance } from './lastModel';
 import { stripContextHints } from './promptTokens';
 import { loadCapabilities } from './capabilities';
-import { compactTurns, loadSessionTurns, saveSessionTurns } from './sessionTurns';
+import { compactTurns, loadSessionTurns, saveSessionTurns, type SavedTurn } from './sessionTurns';
+import { approvePlan } from './planApproval';
 import kovaLogo from './assets/kova-logo.png';
 import { Icon } from './screens/work-icons';
 import { approvalShortcut, compactRunDuration, completedAt, detectToolLanguage, isPlainRunShortcut, runClock, summarizeTurnToolSegments, toolActivityLabel } from './runTranscript';
@@ -54,10 +56,8 @@ type PendingApproval = {
 };
 type EngineToolOutcome = { call_id: string; name: string; ok: boolean; output: string; summary?: string; running?: boolean; duration_ms?: number; change?: { path: string; added: number; removed: number; diff: string }; todos?: TodoItem[] };
 type TodoItem = { id: string; content: string; status: 'pending' | 'in_progress' | 'completed' };
-type FollowUp = { prompt: string; effort?: string; images?: Array<{ mediaType: string; dataBase64: string }> };
+type FollowUp = { prompt: string; permissionMode?: PermissionMode; effort?: string; images?: Array<{ mediaType: string; dataBase64: string }> };
 type EngineUsage = { inputTokens: number; outputTokens: number; totalTokens: number; contextTokens?: number; cacheReadTokens?: number; cacheCreationTokens?: number };
-type DistillationEntry = { kind: 'skill' | 'memory' | 'user' | string; action: string; title: string; path: string };
-type DistillationNotice = { entries: DistillationEntry[]; ts: number; sessionId?: string };
 type EngineHandle = { runId: string; sessionId: string };
 type EnginePoll = {
   runId: string;
@@ -101,10 +101,12 @@ type ActiveRun = { runId: string; turnId: string; mode: 'cli' | 'engine' };
 
 // Keep active runs alive when switching chats or navigating away, like Claude Code & Codex.
 const BACKGROUND_RUNS = new Map<string, ActiveRun>();
+export const isBackgroundChatRunning = (scope: string, id: string) => BACKGROUND_RUNS.has(`${scope}:${id}`);
+const notifyBackgroundRuns = () => window.dispatchEvent(new Event('kova-background-runs'));
 
 function removeBackgroundRun(runId: string) {
   for (const [key, entry] of BACKGROUND_RUNS) {
-    if (entry.runId === runId) BACKGROUND_RUNS.delete(key);
+    if (entry.runId === runId) { BACKGROUND_RUNS.delete(key); notifyBackgroundRuns(); }
   }
 }
 
@@ -377,9 +379,11 @@ function KovaWorkRun({
   onUsageChange,
   exportSignal,
   undoSignal,
+  rewindSignal,
   engineProviderId: controlledProviderId,
   engineModel: controlledModel,
   engineEffort,
+  agentPersona,
   pendingPrompt,
   pendingImages,
   pendingIntent,
@@ -415,9 +419,11 @@ function KovaWorkRun({
   onUsageChange?: (used: number | null, max: number, compacting: boolean, modelKey?: string, breakdown?: number[]) => void;
   exportSignal?: number;
   undoSignal?: number;
+  rewindSignal?: number;
   engineProviderId?: string;
   engineModel?: string;
   engineEffort?: string;
+  agentPersona?: string;
   onEngineModelChange?: (model: string) => void;
   pendingPrompt: string;
   pendingImages?: Array<{ mediaType: string; dataBase64: string }>;
@@ -426,7 +432,7 @@ function KovaWorkRun({
   onClearPending: () => void;
   onOpenSettings: (section?: 'models' | 'vault' | 'repos') => void;
   onOpenConnectors?: () => void;
-  onForkPrompt: (prompt: string) => void;
+  onForkPrompt: (prompt: string, prior: SavedTurn[], sessionId: string | null, atSeq: number | null) => void;
   onRevertPrompt: (prompt: string) => void;
   onBusyChange?: (busy: boolean) => void;
   onCompactingChange?: (busy: boolean) => void;
@@ -459,12 +465,16 @@ function KovaWorkRun({
   const [internalModel] = useState('anthropic/claude-sonnet-4');
   const engineProviderId = controlledProviderId ?? internalProviderId;
   const engineModel = controlledModel ?? internalModel;
+  const [rewindTurnId, setRewindTurnId] = useState<string | null>(null);
   const [undoTurnId, setUndoTurnId] = useState<string | null>(null);
   const [undoBusy, setUndoBusy] = useState(false);
   const [undoPreview, setUndoPreview] = useState<{ id: string; repoCwd: string } | null>(null);
   const [queuedBySession, setQueuedBySession] = useState<Record<string, FollowUp[]>>({});
   const queueKey = JSON.stringify([workspaceId, chatSessionId]);
   const queuedPrompts = queuedBySession[queueKey];
+  const [queueEdit, setQueueEdit] = useState<{ index: number; text: string } | null>(null);
+  const [imagePreview, setImagePreview] = useState<{ mediaType: string; dataBase64: string } | null>(null);
+  const [imageError, setImageError] = useState('');
   const [activeRun, setActiveRun] = useState<ActiveRun | null>(null);
   const activeRunRef = useRef<ActiveRun | null>(null);
   activeRunRef.current = activeRun;
@@ -491,7 +501,6 @@ function KovaWorkRun({
     onFileChangesChange(fileHistory);
   }, [fileHistory, onFileChangesChange]);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [distillationNotice, setDistillationNotice] = useState<DistillationNotice | null>(null);
   const offsetRef = useRef(0);
   const saveTimerRef = useRef<number | null>(null);
   const dirtyPersistRef = useRef(false);
@@ -627,6 +636,7 @@ function KovaWorkRun({
     const current = activeRunRef.current;
     if (current && prevKey) {
       BACKGROUND_RUNS.set(prevKey, current);
+      notifyBackgroundRuns();
     }
     activeRunRef.current = null;
     startingTurnIdRef.current = null;
@@ -704,6 +714,8 @@ function KovaWorkRun({
     hydratedSessionRef.current = targetKey;
     const resumedBg = BACKGROUND_RUNS.get(targetKey);
     if (resumedBg) {
+      BACKGROUND_RUNS.delete(targetKey);
+      notifyBackgroundRuns();
       activeRunRef.current = resumedBg;
       setActiveRun(resumedBg);
     }
@@ -797,6 +809,7 @@ function KovaWorkRun({
     const current = activeRunRef.current;
     if (current && hydratedSessionRef.current) {
       BACKGROUND_RUNS.set(hydratedSessionRef.current, current);
+      notifyBackgroundRuns();
     }
     activeRunRef.current = null;
     startingTurnIdRef.current = null;
@@ -1068,7 +1081,7 @@ function KovaWorkRun({
     }
   }
 
-  function startPromptWithRepo(prompt: string, targetRepo: string, { images, effort = engineEffort }: Omit<FollowUp, 'prompt'> = {}) {
+  function startPromptWithRepo(prompt: string, targetRepo: string, { images, effort = engineEffort, permissionMode: runPermissionMode = permissionMode }: Omit<FollowUp, 'prompt'> = {}) {
     const seq = ++startSeqRef.current;
     const prevRun = activeRunRef.current;
     const prevTurnId = prevRun?.turnId ?? startingTurnIdRef.current;
@@ -1111,10 +1124,11 @@ function KovaWorkRun({
         prompt,
         sessionId: sessionIdRef.current,
         secretName: selectedEngineProvider?.secretName ?? null,
-        permissionMode,
+        permissionMode: runPermissionMode,
         images: images?.length ? images : null,
         systemPrompt,
         effortGuidance: guidance || null,
+        agentName: agentPersona || null,
         toolAccess: caps.toolAccess,
         capabilities: {
           autoMemory: caps.autoMemory,
@@ -1616,8 +1630,7 @@ function KovaWorkRun({
   }
 
   function approvePlanAndRun(nextMode: 'accept_edits' | 'bypass') {
-    onPermissionModeChange?.(nextMode);
-    sendInteractivePrompt('Execute the approved plan above step by step and verify the result.');
+    approvePlan(nextMode, mode => onPermissionModeChange?.(mode), sendInteractivePrompt);
   }
 
   function sendInteractivePrompt(prompt: string, options?: Omit<FollowUp, 'prompt'>) {
@@ -1750,49 +1763,47 @@ function KovaWorkRun({
 
   useEffect(() => {
     if (!exportSignal) return;
-    let cancelled = false;
-    const copyLocalTurns = () => {
-      if (turns.length === 0) return;
-      const md = formatConversationMarkdown(chatSessionTitle || 'KOVA Session', turns);
-      void navigator.clipboard?.writeText(md).catch(() => {});
-      emitToast({
-        category: 'question_permission',
-        title: 'Copied conversation',
-        body: `${turns.length} turn(s) copied as Markdown`,
-      });
-    };
-    const sqliteSessionId = pickExportSessionId(sessionIdRef.current, turns);
-    if (!available || !sqliteSessionId) {
-      copyLocalTurns();
-      return;
-    }
-    void exportSessionMd(sqliteSessionId).then(
-      md => {
-        if (cancelled) return;
-        if (typeof md === 'string' && md.trim()) {
-          void navigator.clipboard?.writeText(md).catch(() => {});
-          emitToast({
-            category: 'question_permission',
-            title: 'Copied conversation',
-            body: 'Saved session copied as Markdown',
-          });
-        } else {
-          copyLocalTurns();
-        }
-      },
-      reason => {
-        if (cancelled) return;
-        if (turns.length > 0) copyLocalTurns();
-        else emitToast({
-          category: 'question_permission',
-          title: 'Export failed',
-          body: errorText(reason, 'Could not export this session as Markdown.'),
-        });
-      },
-    );
-    return () => { cancelled = true; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!turns.length) return;
+    const html = buildStandaloneSessionHtml(chatSessionTitle || 'KOVA Session', turns.map(turn => {
+      const parsed = parsedTurn(turn);
+      return {
+        prompt: turn.prompt, text: parsed.body, thinking: turn.thinking || parsed.thinking,
+        toolCalls: turn.toolCalls?.map(call => ({
+          name: call.name, summary: call.summary, ok: call.ok, output: call.output, change: call.change,
+        })),
+        usage: turn.usage,
+      };
+    }));
+    downloadStandaloneHtml(chatSessionTitle || 'kova-session', html);
+    emitToast({ category: 'question_permission', title: 'HTML transcript exported' });
   }, [exportSignal]);
+
+  useEffect(() => {
+    if (rewindSignal && turns.length && !running) setRewindTurnId(turns[turns.length - 1].id);
+  // A slash command selects the latest turn once.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rewindSignal]);
+
+  async function rewindTurn(index: number) {
+    const turn = turns[index];
+    const sessionId = turn?.sessionId ?? sessionIdRef.current;
+    if (!turn || !sessionId || running || undoBusy) return;
+    setUndoBusy(true);
+    try {
+      const events = await invoke<Array<{seq: number; eventType: string}>>('engine_session_events', { sessionId });
+      const previous = index === 0 ? 0 : turns[index - 1].endSeq ?? 0;
+      const checkpoint = events.find(e => e.eventType === 'turn_checkpoint' && e.seq > previous && e.seq <= (turn.endSeq ?? Infinity));
+      if (!checkpoint) throw new Error('No file checkpoint exists for this turn.');
+      await invoke('engine_session_rewind_files', { sessionId, targetSeq: checkpoint.seq, repoCwd, rollbackFiles: true, rewindChat: true });
+      setTurns(prev => prev.slice(0, index));
+      setRewindTurnId(null);
+      if (index === 0) setEngineSession(null);
+      onRevertPrompt(stripContextHints(turn.prompt));
+      emitToast({ category: 'question_permission', title: 'Conversation and tracked files rewound' });
+    } catch (reason) {
+      emitToast({ category: 'question_permission', title: 'Rewind failed', body: String(reason) });
+    } finally { setUndoBusy(false); }
+  }
 
   useEffect(() => {
     if (!undoSignal) return;
@@ -1917,6 +1928,29 @@ function KovaWorkRun({
     };
   }, [virtualizingThread, measureVirtualLayout]);
 
+  const [fallbackDetails, setFallbackDetails] = useState<Record<string, string>>({});
+  const fallbackTurn = [...turns].reverse().find(t => t.fallbackFrom && t.sessionId);
+  const fallbackSession = fallbackTurn?.sessionId;
+  const fallbackSource = fallbackTurn?.fallbackFrom;
+  useEffect(() => {
+    if (!fallbackSession || !fallbackSource || !available) return;
+    let alive = true;
+    void invoke<Array<{ eventType: string; payloadJson: string }>>('engine_session_events', { sessionId: fallbackSession })
+      .then(events => {
+        for (const event of [...events].reverse()) {
+          if (event.eventType !== 'provider_fallback') continue;
+          try {
+            const data = JSON.parse(event.payloadJson) as { midRun?: boolean; toProvider?: string; toModel?: string; resumedAfterTurn?: number };
+            if (alive && data.midRun && data.toProvider && data.toModel && Number.isSafeInteger(data.resumedAfterTurn)) {
+              setFallbackDetails(prev => ({ ...prev, [fallbackSession]: `Switched to ${data.toProvider}/${data.toModel} after turn ${data.resumedAfterTurn} · context preserved` }));
+              break;
+            }
+          } catch { /* Ignore malformed historical events. */ }
+        }
+      }).catch(() => {});
+    return () => { alive = false; };
+  }, [fallbackSession, fallbackSource, available]);
+
   if (!hasContent) return null;
 
   const approvalTarget = document.getElementById('kova-prompt-approval');
@@ -1931,10 +1965,28 @@ function KovaWorkRun({
       {queuedPrompts.map(({ prompt }, index) => (
         <li key={index}>
           <span className="kova-prompt-queue-label">Queued {index + 1}</span>
-          <span className="kova-prompt-queue-text" title={prompt}>{prompt}</span>
-          <button type="button" className="kova-run-link" aria-label={`Remove queued message ${index + 1}`} onClick={() =>
-            setQueuedBySession(previous => ({ ...previous, [queueKey]: previous[queueKey].filter((_, i) => i !== index) }))
-          }>Remove</button>
+          {queueEdit?.index === index ? <>
+            <input aria-label="Edit queued message" value={queueEdit.text} onChange={e => setQueueEdit({ index, text: e.target.value })} />
+            <button type="button" className="kova-run-link" disabled={!queueEdit.text.trim()} onClick={() => {
+              setQueuedBySession(prev => ({ ...prev, [queueKey]: prev[queueKey].map((item, i) => i === index ? { ...item, prompt: queueEdit.text.trim() } : item) }));
+              setQueueEdit(null);
+            }}>Save</button>
+            <button type="button" className="kova-run-link" onClick={() => setQueueEdit(null)}>Cancel</button>
+          </> : <>
+            <span className="kova-prompt-queue-text" title={prompt}>{prompt}</span>
+            <button type="button" className="kova-run-link" onClick={() => setQueueEdit({ index, text: prompt })}>Edit</button>
+            <button type="button" className="kova-run-link" disabled={!activeRun || activeRun.mode !== 'engine' || !!queuedPrompts[index].images?.length}
+              onClick={() => {
+                if (!activeRun) return;
+                void invoke('engine_run_steer', { runId: activeRun.runId, message: prompt }).then(() =>
+                  setQueuedBySession(prev => ({ ...prev, [queueKey]: (prev[queueKey] ?? []).filter((_, i) => i !== index) }))
+                ).catch(reason => emitToast({ category: 'question_permission', title: 'Could not send message', body: String(reason) }));
+              }}>Send now</button>
+          </>}
+          <button type="button" className="kova-run-link" aria-label={`Remove queued message ${index + 1}`} onClick={() => {
+            setQueueEdit(null);
+            setQueuedBySession(previous => ({ ...previous, [queueKey]: previous[queueKey].filter((_, i) => i !== index) }));
+          }}>Remove</button>
         </li>
       ))}
     </ol>
@@ -2019,59 +2071,12 @@ function KovaWorkRun({
         </div>
   ) : null;
 
-  useEffect(() => {
-    if (!available) return;
-    let alive = true;
-    let unlisten: (() => void) | null = null;
-    void listen<DistillationNotice>('post-task-distillation', ev => {
-      if (!alive) return;
-      const payload = ev.payload;
-      if (!payload || !Array.isArray(payload.entries) || payload.entries.length === 0) return;
-      setDistillationNotice(payload);
-      const labels = payload.entries.map(entry => entry.title).slice(0, 3).join(' · ');
-      emitToast({
-        category: 'research_complete',
-        title: payload.entries.some(entry => entry.kind === 'skill') ? 'Post-task skill/memory saved' : 'Post-task memory updated',
-        body: labels,
-        actionLabel: onOpenMemory ? 'Open memory' : undefined,
-        onAction: onOpenMemory,
-      });
-    }).then(fn => {
-      if (alive) unlisten = fn;
-      else fn();
-    }).catch(() => {});
-    return () => {
-      alive = false;
-      if (unlisten) unlisten();
-    };
-  }, [available, onOpenMemory]);
-
   const todoList = findLatestTodoList(turns);
   const todoDoneCount = todoList ? todoList.filter(item => item.status === 'completed').length : 0;
 
   return (
     <div className="kova-transcript">
     <section ref={runScrollRef} onScroll={handleRunScroll} className="kova-run" aria-label="Live agent output">
-      {distillationNotice && (
-        <div className="kova-distill-pill" role="status" aria-live="polite">
-          <Icon name="sparkle" size={13} />
-          <span>
-            Post-task review:{' '}
-            {distillationNotice.entries.map(entry => {
-              const kindLabel = entry.kind === 'skill' ? 'skill' : entry.kind === 'user' ? 'USER.md' : 'MEMORY.md';
-              return `${entry.action} ${kindLabel}`;
-            }).join(' · ')}
-          </span>
-          {onOpenMemory && (
-            <button type="button" className="kova-distill-action" onClick={() => onOpenMemory()}>
-              Open memory
-            </button>
-          )}
-          <button type="button" className="kova-distill-dismiss" aria-label="Dismiss post-task review notice" onClick={() => setDistillationNotice(null)}>
-            ×
-          </button>
-        </div>
-      )}
       {interruptedRun && turns.length === 0 && !running && !trustPrompt && (
         <div className="kova-trust-card" role="status" aria-label="Interrupted run">
           <strong className="kova-trust-title">Interrupted run detected</strong>
@@ -2126,6 +2131,22 @@ function KovaWorkRun({
           </div>
         </div>
       )}
+      {imagePreview && <div className="kova-lightbox" role="dialog" aria-modal="true" aria-label="Sent image preview" onClick={() => setImagePreview(null)}
+        onKeyDown={e => { if (e.key === 'Escape') setImagePreview(null); }}>
+        <div onClick={e => e.stopPropagation()}>
+          <img className="kova-lightbox-img" src={`data:${imagePreview.mediaType};base64,${imagePreview.dataBase64}`} alt="Sent attachment" />
+          <div>
+            <a className="kova-ui-btn" download={`attachment.${imagePreview.mediaType.split('/')[1] || 'png'}`} href={`data:${imagePreview.mediaType};base64,${imagePreview.dataBase64}`}>Download</a>
+            <button type="button" className="kova-ui-btn" onClick={() => {
+              const bytes = Uint8Array.from(atob(imagePreview.dataBase64), c => c.charCodeAt(0));
+              void navigator.clipboard.write([new ClipboardItem({ [imagePreview.mediaType]: new Blob([bytes], { type: imagePreview.mediaType }) })])
+                .catch(() => setImageError('Could not copy this image to the clipboard.'));
+            }}>Copy image</button>
+            <button autoFocus type="button" className="kova-ui-btn" onClick={() => setImagePreview(null)}>Close</button>
+          </div>
+          {imageError && <p role="alert">{imageError}</p>}
+        </div>
+      </div>}
       {queue && (approvalTarget ? createPortal(queue, approvalTarget) : queue)}
       {approvalCard && (approvalTarget ? createPortal(approvalCard, approvalTarget) : approvalCard)}
       {questionCard && (approvalTarget ? createPortal(questionCard, approvalTarget) : questionCard)}
@@ -2190,12 +2211,9 @@ function KovaWorkRun({
                       <div className="kova-msg-bubble">
                         {turn.images && turn.images.length > 0 ? (
                           turn.images.map((img, i) => (
-                            <img
-                              key={`img-${i}`}
-                              className="kova-msg-thumb"
-                              src={`data:${img.mediaType};base64,${img.dataBase64}`}
-                              alt={`image ${i + 1}`}
-                            />
+                            <button type="button" key={`img-${i}`} className="kova-msg-thumb-btn" onClick={() => { setImageError(''); setImagePreview(img); }}>
+                              <img className="kova-msg-thumb" src={`data:${img.mediaType};base64,${img.dataBase64}`} alt={`Preview image ${i + 1}`} />
+                            </button>
                           ))
                         ) : null}
                         <p className="kova-msg-text">{stripContextHints(turn.prompt)}</p>
@@ -2205,7 +2223,7 @@ function KovaWorkRun({
                         copiedKey={copiedKey}
                         onCopy={() => copyText(`${turn.id}-u`, stripContextHints(turn.prompt))}
                         onEdit={() => { setEditingIdx(idx); setEditDraft(stripContextHints(turn.prompt)); }}
-                        onFork={() => onForkPrompt(stripContextHints(turn.prompt))}
+                        onFork={() => onForkPrompt(stripContextHints(turn.prompt), turns.slice(0, idx), turn.sessionId ?? null, idx > 0 ? turns[idx - 1].endSeq ?? null : null)}
                         onRevert={() => revertTo(idx)}
                       />
                     </>
@@ -2213,9 +2231,9 @@ function KovaWorkRun({
                 </div>
                 )}
 
-                {!parsed.body && turn.fallbackFrom && (
-                  <p className="kova-run-tps">switched from {turn.fallbackFrom}</p>
-                )}
+                {turn.fallbackFrom && <p className="kova-run-metric" role="status">
+                  {turn.sessionId && fallbackDetails[turn.sessionId] || `Switched from ${turn.fallbackFrom}`}
+                </p>}
 
                 {turn.error && (() => {
                   const targetSection = settingsSectionForError(turn.error);
@@ -2389,6 +2407,7 @@ function KovaWorkRun({
                                               <ActionGlyph kind="copy" />
                                             </button>
                                           </div>
+                                          {(tc.name === 'spawn_subagent' || tc.name === 'subagent_status') && <SubagentSummary output={tc.output} />}
                                           <ToolOutput output={tc.output} running={tc.running} />
                                         </div>
                                       ) : <p className="kova-activity-note">{tc.running ? 'Running…' : 'No output recorded.'}</p>}
@@ -2513,6 +2532,11 @@ function KovaWorkRun({
                               else onOpenChanges?.();
                             }}><Icon name="folder" size={15} /> Edited {changedFileCount} {changedFileCount === 1 ? 'file' : 'files'}</button>
                             <div className="kova-file-actions">
+                              {available && !running && turn.mode === 'engine' && (rewindTurnId === turn.id ? <>
+                                <span>Overwrite and stage tracked files and remove this and later chat turns? Untracked files may remain. Save local edits first.</span>
+                                <button type="button" className="kova-run-link" disabled={undoBusy} onClick={() => void rewindTurn(turns.findIndex(t => t.id === turn.id))}>Confirm rewind</button>
+                                <button type="button" className="kova-run-link" disabled={undoBusy} onClick={() => setRewindTurnId(null)}>Cancel</button>
+                              </> : <button type="button" className="kova-run-link" onClick={() => setRewindTurnId(turn.id)}>Rewind turn</button>)}
                               {available && !running && (
                                 undoTurnId === turn.id ? (
                                   <>
@@ -2546,7 +2570,7 @@ function KovaWorkRun({
                               copiedKey={copiedKey}
                               onCopy={() => copyText(`${turn.id}-a`, parsed.body)}
                               onRegen={() => rerunFromIndex(idx, turn.prompt)}
-                              onFork={() => onForkPrompt(stripContextHints(turn.prompt))}
+                              onFork={() => onForkPrompt(stripContextHints(turn.prompt), turns.slice(0, idx), turn.sessionId ?? null, idx > 0 ? turns[idx - 1].endSeq ?? null : null)}
                               onRevert={() => revertTo(idx)}
                               meta={<RunFooterBadge metrics={metrics} />}
                             />

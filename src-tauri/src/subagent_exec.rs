@@ -1169,7 +1169,7 @@ mod tests {
         assert!(!bg_subagent_cancel("beta", &job2));
         assert!(!cancel2.load(Ordering::Relaxed));
         assert_eq!(bg_subagent_status("beta", Some(&job_id), 0)["found"], false);
-        assert_eq!(background_subagents("beta".into()).unwrap()["jobs"], json!([]));
+        assert_eq!(background_subagents("beta".into(), None).unwrap()["jobs"], json!([]));
         assert!(background_subagent_cancel("alpha".into(), job2.clone()).unwrap());
         assert!(cancel2.load(Ordering::Relaxed));
         bg_subagent_register("alpha", &job2, "replacement", Arc::new(AtomicBool::new(false))).unwrap();
@@ -1337,11 +1337,11 @@ pub(crate) fn bg_subagent_status(workspace_id: &str, job_id: Option<&str>, wait_
 }
 
 #[tauri::command]
-pub fn background_subagents(workspace_id: String) -> Result<Value, String> {
+pub fn background_subagents(workspace_id: String, job_id: Option<String>) -> Result<Value, String> {
     if !crate::job_queue::is_valid_workspace_id(&workspace_id) {
         return Err("Invalid workspace ID.".into());
     }
-    Ok(bg_subagent_status(&workspace_id, None, 0))
+    Ok(bg_subagent_status(&workspace_id, job_id.as_deref(), 0))
 }
 
 #[tauri::command]

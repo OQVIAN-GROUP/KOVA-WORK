@@ -14,6 +14,7 @@ export type SavedTurn = {
   error: string;
   bin: string;
   modelKey?: string;
+  images?: { mediaType: string; dataBase64: string }[];
   sessionId?: string;
   endSeq?: number;
   fallbackFrom?: string;
@@ -133,6 +134,15 @@ function sanitizeTokensPerSec(raw: unknown): number | undefined {
   return raw;
 }
 
+function sanitizeImages(raw: unknown): SavedTurn['images'] {
+  if (!Array.isArray(raw)) return undefined;
+  return raw.slice(0, 4).filter((img): img is { mediaType: string; dataBase64: string } =>
+    !!img && typeof img.mediaType === 'string' && /^image\/(png|jpeg|webp|gif)$/.test(img.mediaType) &&
+    typeof img.dataBase64 === 'string' && img.dataBase64.length <= 1_400_000 &&
+    /^[A-Za-z0-9+/]*={0,2}$/.test(img.dataBase64)
+  );
+}
+
 function sanitizeTurn(raw: unknown): SavedTurn | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const r = raw as Record<string, unknown>;
@@ -148,6 +158,7 @@ function sanitizeTurn(raw: unknown): SavedTurn | null {
   return {
     id: r.id.slice(0, 120),
     mode,
+    images: sanitizeImages(r.images),
     prompt: r.prompt.slice(0, 262_144),
     output: typeof r.output === 'string' ? r.output.slice(0, MAX_SAVED_TURN_OUTPUT) : '',
     error: errorText.slice(0, 2000),
@@ -228,6 +239,7 @@ export function saveSessionTurns(
       : t.error;
     return {
       ...t,
+      images: sanitizeImages(t.images),
       id: t.id.slice(0, 120),
       prompt: t.prompt.slice(0, 262_144),
       output: t.output.slice(0, MAX_SAVED_TURN_OUTPUT),

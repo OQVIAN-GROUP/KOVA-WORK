@@ -83,7 +83,7 @@ type SlashAction =
   | { kind: 'workbench'; tab: WorkbenchTab; description: string }
   | { kind: 'mode'; mode: PermissionOptionId; description: string }
   | { kind: 'prompt'; prefix: string; description: string }
-  | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'compact' | 'export' | 'pin' | 'undo' | 'help' | 'search' | 'connect' | 'memory'; description: string };
+  | { kind: 'action'; id: 'hidebot' | 'new' | 'clear' | 'compact' | 'export' | 'pin' | 'undo' | 'rewind' | 'help' | 'search' | 'connect' | 'memory'; description: string };
 
 const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; category: SlashCommandCategory; target: SlashAction }> = [
   // Claude Code — workbench tools, session controls & coding prompts
@@ -101,7 +101,7 @@ const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; category: SlashCommandCategor
   { cmd: '/new', category: 'Claude Code', target: { kind: 'action', id: 'new', description: 'Start a new session' } },
   { cmd: '/clear', category: 'Claude Code', target: { kind: 'action', id: 'clear', description: 'Clear the current draft & turns' } },
   { cmd: '/compact', category: 'Claude Code', target: { kind: 'action', id: 'compact', description: 'Summarize older turns to keep thread snappy' } },
-  { cmd: '/export', category: 'Claude Code', target: { kind: 'action', id: 'export', description: 'Copy this conversation as Markdown' } },
+  { cmd: '/export', category: 'Claude Code', target: { kind: 'action', id: 'export', description: 'Download this conversation as HTML' } },
   { cmd: '/pin', category: 'Claude Code', target: { kind: 'action', id: 'pin', description: 'Pin or unpin the current chat thread' } },
   { cmd: '/undo', category: 'Claude Code', target: { kind: 'action', id: 'undo', description: 'Revert the latest git checkpoint edits' } },
   { cmd: '/help', category: 'Claude Code', target: { kind: 'action', id: 'help', description: 'Show keyboard shortcuts' } },
@@ -113,7 +113,7 @@ const SLASH_COMMANDS: ReadonlyArray<{ cmd: string; category: SlashCommandCategor
   { cmd: '/approvals', category: 'Claude Code', target: { kind: 'nav', page: 'Governor', description: 'Configure approval & sandbox policies' } },
   { cmd: '/status', category: 'Claude Code', target: { kind: 'nav', page: 'Live dashboard', description: 'View active runs & workspace status' } },
   { cmd: '/resume', category: 'Claude Code', target: { kind: 'nav', page: 'Recent', description: 'Resume a recent conversation' } },
-  { cmd: '/rewind', category: 'Claude Code', target: { kind: 'action', id: 'undo', description: 'Rewind to the latest git checkpoint' } },
+  { cmd: '/rewind', category: 'Claude Code', target: { kind: 'action', id: 'rewind', description: 'Rewind conversation and tracked files to a turn' } },
   { cmd: '/agents', category: 'Claude Code', target: { kind: 'nav', page: 'AI Team', description: 'Open AI Team & subagents' } },
   { cmd: '/config', category: 'Claude Code', target: { kind: 'nav', page: 'Workspace settings', description: 'Open workspace configuration' } },
   { cmd: '/memory', category: 'Claude Code', target: { kind: 'action', id: 'memory', description: 'Open workspace memory & learnings' } },
@@ -263,6 +263,9 @@ export default function HomeComposer({
   savedModel,
   onPersistModel,
   onEffortChange,
+  defaultEffort,
+  agentPersona,
+  onAgentPersonaChange,
   permissionMode = 'bypass',
   onPermissionModeChange,
   sessionUsage,
@@ -279,6 +282,7 @@ export default function HomeComposer({
   onExportSession,
   onPinSession,
   onUndoSession,
+  onRewindSession,
   onOpenShortcuts,
   onOpenPalette,
   onOpenConnect,
@@ -299,6 +303,9 @@ export default function HomeComposer({
   savedModel?: LastModelSelection;
   onPersistModel?: (selection: LastModelSelection) => void;
   onEffortChange?: (effort: string) => void;
+  defaultEffort?: string;
+  agentPersona?: string;
+  onAgentPersonaChange?: (name: string) => void;
   permissionMode?: PermissionOptionId;
   onPermissionModeChange?: (mode: PermissionOptionId) => void;
   sessionUsage?: SessionContextUsage;
@@ -315,6 +322,7 @@ export default function HomeComposer({
   onExportSession?: () => void;
   onPinSession?: () => void;
   onUndoSession?: () => void;
+  onRewindSession?: () => void;
   onOpenShortcuts?: () => void;
   onOpenPalette?: () => void;
   onOpenConnect?: (initialQuery?: string) => void;
@@ -503,9 +511,20 @@ export default function HomeComposer({
     return [...out, ...directModels].map(m => ({ ...m, efforts: modelEfforts(m.key) }));
   }, [enabledRoutes, liveModels, savedModel]);
   const selectedModelKey = defaultModelKey ?? savedModel?.modelKey ?? '';
+  const [personas, setPersonas] = useState<Array<{name: string; description: string}>>([]);
+  useEffect(() => {
+    let live = true;
+    if (isTauri()) {
+      let repo: string | null = null;
+      try { repo = localStorage.getItem('kova-repo-cwd') || null; } catch {}
+      void invoke<Array<{name: string; description: string}>>('subagent_personas_list', { repoRoot: repo })
+        .then(list => { if (live && Array.isArray(list)) setPersonas(list); }).catch(() => {});
+    }
+    return () => { live = false; };
+  }, [workspaceId]);
   const [effortByModel, setEffortByModel] = useState<Record<string, string>>({});
   const effortChoices = KOVA_EFFORT_LEVELS;
-  const selectedEffort = effortByModel[selectedModelKey] ?? 'Medium';
+  const selectedEffort = effortByModel[selectedModelKey] ?? KOVA_EFFORT_LEVELS.find(e => e.toLowerCase() === defaultEffort?.toLowerCase()) ?? 'Medium';
   const selectedDirectRoute = available
     ? enabledRoutes.find(route => route.id === selectedModelKey)
     : undefined;
@@ -660,6 +679,7 @@ export default function HomeComposer({
             name: `/${raw.name.replace(/^\/+/, '')}`,
             description,
             category: 'Custom commands',
+            preview: typeof raw.content === 'string' ? raw.content.slice(0, 1500) : undefined,
           });
         }
         setCustomCommandRows(rows);
@@ -1008,6 +1028,8 @@ export default function HomeComposer({
       onExportSession?.();
     } else if (target.id === 'pin') {
       onPinSession?.();
+    } else if (target.id === 'rewind') {
+      onRewindSession?.();
     } else if (target.id === 'undo') {
       onUndoSession?.();
     } else if (target.id === 'help') {
@@ -1039,6 +1061,17 @@ export default function HomeComposer({
     if (['claude-sub', 'codex-sub', 'gemini-sub', 'opencode-sub'].includes(model.key)) {
       onProviderChange?.(model.key);
     }
+  }
+
+  function sendWithCustom(text: string, attachments: string[], model?: PromptBarModel, effort?: string, intent?: 'queue' | 'steer') {
+    const parsed = splitSlashCommand(text);
+    const command = parsed && customCommandRows.find(row => row.name.toLowerCase() === parsed.cmd.toLowerCase());
+    if (!command || !available) return send(text, attachments, model, effort, intent);
+    void invoke<string>('custom_command_expand', { repoRoot: activeFolder || null, name: command.name, args: parsed?.rest || '' })
+      .then(expanded => { if (!send(expanded, attachments, model, effort, intent)) setDraft(text); })
+      .catch(reason => { setNotice(`Could not expand command: ${String(reason)}`); setDraft(text); });
+    setDraft('');
+    return true;
   }
 
   function send(text: string, attachments: string[], model?: PromptBarModel, effort?: string, intent?: 'queue' | 'steer') {
@@ -1230,14 +1263,30 @@ export default function HomeComposer({
     <input ref={file} type="file" accept="image/*,text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
       onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
     {!externalBusy && !starting && !running && !run && welcome}
+    {!externalBusy && !starting && !running && !run && welcome && !draft.trim() && (
+      <div className="kova-starter-prompts" aria-label="Starter prompts">
+        {[
+          ['Explore a codebase', 'Explore this codebase and explain its architecture.'],
+          ['Fix a bug', 'Help me investigate and fix a bug in this project.'],
+          ['Build a feature', 'Help me plan and implement a new feature.'],
+          ['Review changes', 'Review the current changes for bugs and risks.'],
+        ].map(([label, prompt]) => <button key={label} type="button" onClick={() => setDraft(prompt)}>{label}</button>)}
+      </div>
+    )}
     {folderAbove && folderControl}
     {compactContext && composerStatus}
+    {personas.length > 0 && <label className="kova-persona-picker">Agent persona
+      <select value={agentPersona || ''} onChange={e => onAgentPersonaChange?.(e.target.value)}>
+        <option value="">Default agent</option>
+        {personas.map(p => <option key={p.name} value={p.name} title={p.description}>{p.name}</option>)}
+      </select>
+    </label>}
     <PromptBar effortInFooter value={draft} onChange={setDraft} placeholder={placeholder}
       sources={sources} commands={visibleCommands} models={promptModels} catalogStatuses={catalogStatuses} modelStatus={[modelsStatus, available && routeLoadError ? `Direct completion routes unavailable (${routeLoadError}).` : ''].filter(Boolean).join(' ')} defaultModel={selectedModelKey}
       busy={running || cancelling || externalBusy}
-      onSend={(text, detail) => send(text, detail.attachments, detail.model, selectedEffort)}
-      onQueue={externalBusy ? (text, detail) => send(text, detail.attachments, detail.model, selectedEffort, 'queue') : undefined}
-      onSteer={externalBusy ? (text, detail) => send(text, detail.attachments, detail.model, selectedEffort, 'steer') : undefined}
+      onSend={(text, detail) => sendWithCustom(text, detail.attachments, detail.model, selectedEffort)}
+      onQueue={externalBusy ? (text, detail) => sendWithCustom(text, detail.attachments, detail.model, selectedEffort, 'queue') : undefined}
+      onSteer={externalBusy ? (text, detail) => sendWithCustom(text, detail.attachments, detail.model, selectedEffort, 'steer') : undefined}
       onRecallLastPrompt={() => {
         if (!draft.trim() && lastSentPromptRef.current) setDraft(lastSentPromptRef.current);
       }}

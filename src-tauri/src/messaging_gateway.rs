@@ -1202,13 +1202,30 @@ pub fn gateway_credential_set(
     lock: State<'_, SecretVaultLock>,
     platform: String,
     value: String,
+    signing: Option<bool>,
 ) -> Result<SecretMeta, String> {
     let normalized = platform.trim().to_ascii_lowercase();
     if !GATEWAY_PLATFORMS.contains(&normalized.as_str()) {
         return Err(format!("unsupported gateway platform '{platform}'"));
     }
     let _guard = lock.0.lock().map_err(|_| "vault lock poisoned")?;
-    write_secret_internal(&default_credential_secret(&normalized), value.trim())
+    let name = if signing.unwrap_or(false) {
+        format!("gateway_{normalized}_signing")
+    } else {
+        default_credential_secret(&normalized)
+    };
+    write_secret_internal(&name, value.trim())
+}
+
+fn preview_route(config: &GatewayConfig, sender: &str) -> Result<GatewayIngestSummary, String> {
+    validate_config(config)?;
+    let allowed = is_sender_allowed(config, sender);
+    Ok(GatewayIngestSummary {
+        platform: config.platform.clone(),
+        accepted: usize::from(allowed),
+        rejected: usize::from(!allowed),
+        jobs: Vec::new(),
+    })
 }
 
 #[tauri::command]
@@ -1219,9 +1236,14 @@ pub fn gateway_ingest_webhook(
     platform: String,
     headers: HashMap<String, String>,
     body: String,
+    dry_run: Option<bool>,
 ) -> Result<GatewayIngestSummary, String> {
     let config = load_config_from_vault(&platform)?
         .ok_or_else(|| format!("gateway '{platform}' is not configured"))?;
+    // A simulated sender never touches credentials, the job queue or any adapter.
+    if dry_run.unwrap_or(false) {
+        return preview_route(&config, &body);
+    }
     let adapter = adapter_for(&config.platform)?;
     let credential = load_credential(&config)?;
     ingest_payload(
@@ -1655,6 +1677,17 @@ mod tests {
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
         (base.join("jobs.db"), base.join("agent_engine.sqlite"))
+    }
+
+    #[test]
+    fn preview_checks_sender_and_never_creates_jobs() {
+        let mut cfg = test_config();
+        let ok = preview_route(&cfg, "1001").unwrap();
+        assert_eq!(ok.accepted, 1);
+        assert!(ok.jobs.is_empty());
+        assert_eq!(preview_route(&cfg, "unknown").unwrap().rejected, 1);
+        cfg.enabled = false;
+        assert_eq!(preview_route(&cfg, "1001").unwrap().rejected, 1);
     }
 
     fn test_config() -> GatewayConfig {

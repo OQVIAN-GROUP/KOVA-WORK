@@ -416,6 +416,7 @@ pub fn run() {
             relay::relay_e2e_encrypt,
             relay::relay_e2e_decrypt,
             post_task::post_task_distillations_recent,
+            post_task::open_distillation,
             messaging_gateway::gateway_configs_list,
             messaging_gateway::gateway_config_get,
             messaging_gateway::gateway_config_set,

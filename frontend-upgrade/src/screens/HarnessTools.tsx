@@ -629,7 +629,25 @@ function HiveViewerPanel() {
   );
 }
 
-function HooksEditorPanel({ repo }: { repo: string }) {
+export function SettingsHooksEditor() {
+  const [repos, setRepos] = useState<string[]>([]);
+  const [repo, setRepo] = useState('');
+  useEffect(() => {
+    let active = true;
+    void invoke<unknown>('harness_trusted_repos_list').then(raw => {
+      if (active && Array.isArray(raw)) setRepos(raw.filter((p): p is string => typeof p === 'string'));
+    }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  return <section className="sp-sheet"><label className="sp-field">Project for hooks
+    <select className="sp-select" value={repo} onChange={e => setRepo(e.target.value)}>
+      <option value="">Select a trusted repository</option>
+      {repos.map(path => <option key={path} value={path}>{path}</option>)}
+    </select>
+  </label><HooksEditorPanel key={repo} repo={repo} /></section>;
+}
+
+export function HooksEditorPanel({ repo }: { repo: string }) {
   const [scope, setScope] = useState<'global' | 'project'>('global');
   const [rawJson, setRawJson] = useState('{\n  "hooks": []\n}');
   const [hooks, setHooks] = useState<HookEntry[]>([]);
@@ -658,6 +676,8 @@ function HooksEditorPanel({ repo }: { repo: string }) {
       setBusy(false);
     }
   }
+
+  useEffect(() => { void load(scope); }, [scope, repo]);
 
   async function save() {
     const parsed = validateHooksJson(rawJson);

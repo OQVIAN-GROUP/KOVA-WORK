@@ -15,6 +15,7 @@ export type HtmlExportTurn = {
     inputTokens?: number;
     outputTokens?: number;
     cacheReadTokens?: number;
+    costUsd?: number;
   };
 };
 
@@ -33,7 +34,19 @@ export function scrubHtmlExportSecrets(raw: string): string {
     .replace(/\b(gh[pousr]_[A-Za-z0-9]{12,})\b/g, '[REDACTED]')
     .replace(/\b(AIza[0-9A-Za-z_-]{16,})\b/g, '[REDACTED]')
     .replace(/\b(AKIA[0-9A-Z]{16})\b/g, '[REDACTED]')
-    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, '$1[REDACTED]');
+    .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}/gi, '$1[REDACTED]')
+    .replace(/((?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*["']?)[^\s"'<>;,]{8,}/gi, '$1[REDACTED]');
+}
+
+function highlightCode(code: string): string {
+  const safe = scrubHtmlExportSecrets(code);
+  return safe.split(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:const|let|function|return|import|from|export|if|else|class|async|await|def|fn|pub|struct|use)\b|\b\d+(?:\.\d+)?\b)/g)
+    .map((part, i) => i % 2 ? `<span class="syntax-${/^["']/.test(part) ? 'string' : /^\d/.test(part) ? 'number' : 'keyword'}">${escapeHtml(part)}</span>` : escapeHtml(part)).join('');
+}
+
+function renderText(text: string): string {
+  return text.split(/```[^\n]*\n([\s\S]*?)```/g)
+    .map((part, i) => i % 2 ? `<pre><code>${highlightCode(part)}</code></pre>` : `<div class="prose">${escapeHtml(scrubHtmlExportSecrets(part))}</div>`).join('');
 }
 
 function renderDiffHtml(diff: string): string {
@@ -59,12 +72,14 @@ export function buildStandaloneSessionHtml(title: string, turns: HtmlExportTurn[
   let totalIn = 0;
   let totalOut = 0;
   let totalCache = 0;
+  let totalCost = 0;
 
   const bodyHtml = turns
     .map((turn, idx) => {
       totalIn += turn.usage?.inputTokens ?? 0;
       totalOut += turn.usage?.outputTokens ?? 0;
       totalCache += turn.usage?.cacheReadTokens ?? 0;
+      totalCost += turn.usage?.costUsd ?? 0;
 
       const promptHtml = escapeHtml(scrubHtmlExportSecrets(turn.prompt || ''));
       const thinkingHtml = turn.thinking?.trim()
@@ -73,18 +88,18 @@ export function buildStandaloneSessionHtml(title: string, turns: HtmlExportTurn[
       const toolsHtml = (turn.toolCalls ?? [])
         .map(tc => {
           const badge = tc.ok === false ? 'fail' : 'ok';
-          const label = escapeHtml(tc.summary || tc.name);
+          const label = escapeHtml(scrubHtmlExportSecrets(tc.summary || tc.name));
           const outputBlock = tc.output
             ? `<pre>${escapeHtml(scrubHtmlExportSecrets(tc.output))}</pre>`
             : '';
           const diffBlock = tc.change?.diff
-            ? `<div class="diff-head">${escapeHtml(tc.change.path)} (+${tc.change.added} / −${tc.change.removed})</div><div class="diff-box">${renderDiffHtml(tc.change.diff)}</div>`
+            ? `<div class="diff-head">${escapeHtml(scrubHtmlExportSecrets(tc.change.path))} (+${tc.change.added} / −${tc.change.removed})</div><div class="diff-box">${renderDiffHtml(tc.change.diff)}</div>`
             : '';
-          return `<details class="drawer tool-${badge}"><summary>${escapeHtml(tc.name)}: ${label}</summary>${diffBlock}${outputBlock}</details>`;
+          return `<details class="drawer tool-${badge}"><summary>${escapeHtml(scrubHtmlExportSecrets(tc.name))}: ${label}</summary>${diffBlock}${outputBlock}</details>`;
         })
         .join('');
       const replyHtml = turn.text?.trim()
-        ? `<div class="reply"><pre>${escapeHtml(scrubHtmlExportSecrets(turn.text))}</pre></div>`
+        ? `<div class="reply">${renderText(turn.text)}</div>`
         : '';
 
       return `<section class="turn">
@@ -122,6 +137,10 @@ export function buildStandaloneSessionHtml(title: string, turns: HtmlExportTurn[
   .diff-line { padding: 1px 8px; white-space: pre-wrap; }
   .diff-add { background: color-mix(in srgb, #22c55e 18%, transparent); }
   .diff-del { background: color-mix(in srgb, #ef4444 18%, transparent); }
+  .prose { white-space: pre-wrap; }
+  .syntax-string { color: #16a078; }
+  .syntax-number { color: #c07b30; }
+  .syntax-keyword { color: #668bf0; }
   .diff-hunk { background: color-mix(in srgb, #3b82f6 16%, transparent); }
 </style>
 </head>
@@ -129,7 +148,7 @@ export function buildStandaloneSessionHtml(title: string, turns: HtmlExportTurn[
 <main>
   <header>
     <h1>${safeTitle}</h1>
-    <div class="stats">${turns.length} turn(s) · ${totalIn.toLocaleString()} input · ${totalOut.toLocaleString()} output · ${totalCache.toLocaleString()} cache read tokens</div>
+    <div class="stats">${turns.length} turn(s) · ${totalIn.toLocaleString()} input · ${totalOut.toLocaleString()} output · ${totalCache.toLocaleString()} cache read tokens${totalCost > 0 ? ` · $${totalCost.toFixed(4)}` : ''}</div>
   </header>
   ${bodyHtml}
 </main>

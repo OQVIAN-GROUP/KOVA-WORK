@@ -1,3 +1,4 @@
+import ProviderLogin from './screens/settings/ProviderLogin';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { EmptyState, LoadingSkeleton } from './UiStates';
@@ -70,6 +71,7 @@ function errorMessage(reason: unknown): string {
 }
 
 function ProviderHealthCheck({ onOpenSettings }: Pick<FirstRunWizardProps, 'onOpenSettings'>) {
+  const [revision, setRevision] = useState(0);
   const [providers, setProviders] = useState<ProviderStatus[]>([]);
   const [id, setId] = useState('');
   const [result, setResult] = useState('');
@@ -88,7 +90,7 @@ function ProviderHealthCheck({ onOpenSettings }: Pick<FirstRunWizardProps, 'onOp
       setId(candidates[0]?.id ?? '');
     }).catch(() => { if (mountedRef.current) setResult('Could not detect configured providers.'); });
     return () => { mountedRef.current = false; };
-  }, []);
+  }, [revision]);
   async function check() {
     setBusy(true);
     setResult('Checking live model catalog…');
@@ -114,6 +116,7 @@ function ProviderHealthCheck({ onOpenSettings }: Pick<FirstRunWizardProps, 'onOp
     finally { if (mountedRef.current) setBusy(false); }
   }
   return <div className="wizard-result-block">
+    <ProviderLogin refresh={() => setRevision(n => n + 1)} />
     <p>Configured providers</p>
     <select aria-label="Provider to check" value={id} disabled={busy || !providers.length} onChange={e => { setId(e.target.value); setResult(''); }}>
       {!providers.length && <option value="">No configured providers</option>}
