@@ -2,7 +2,7 @@
   "name": "kova-agent",
   "displayName": "KOVA Agent",
   "description": "Run KOVA's multi-model autonomous coding agent directly from VS Code.",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "publisher": "oqvian",
   "engines": {
     "vscode": "^1.85.0"

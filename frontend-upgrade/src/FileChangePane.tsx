@@ -19,8 +19,13 @@ export default function FileChangePane({ changes, selected, onSelect, onClose }:
   const listScroll = useRef(0);
   const lastSelected = useRef<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [filter, setFilter] = useState('');
   const change = changes.find(item => item.id === selected);
-  const groups = useMemo(() => groupFileHistory(changes), [changes]);
+  const groups = useMemo(() => {
+    const all = groupFileHistory(changes);
+    const q = filter.trim().toLowerCase();
+    return q ? all.filter(g => g.path.toLowerCase().includes(q)) : all;
+  }, [changes, filter]);
   const lines = change ? parseDiffLines(change.diff, Number.MAX_SAFE_INTEGER).lines : [];
   useLayoutEffect(() => {
     if (list.current) {
@@ -47,7 +52,21 @@ export default function FileChangePane({ changes, selected, onSelect, onClose }:
   }
   return (
     <aside id="kova-code-history" className="kova-file-pane" aria-label="Code history"
-      onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); } }}>
+      onKeyDown={event => {
+        if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); return; }
+        const target = event.target as HTMLElement | null;
+        if (change || target?.tagName === 'INPUT' || !list.current) return;
+        if (event.key === 'ArrowDown' || event.key === 'j' || event.key === 'ArrowUp' || event.key === 'k') {
+          const buttons = Array.from(list.current.querySelectorAll<HTMLButtonElement>('button[data-revision]'));
+          if (!buttons.length) return;
+          const idx = buttons.indexOf(document.activeElement as HTMLButtonElement);
+          const next = (event.key === 'ArrowDown' || event.key === 'j')
+            ? Math.min(buttons.length - 1, idx + 1)
+            : Math.max(0, idx <= 0 ? 0 : idx - 1);
+          event.preventDefault();
+          buttons[next]?.focus();
+        }
+      }}>
       <header data-full-path={change?.path}>
         {change && <button type="button" className="kova-file-action" title="All changes" aria-label="All changes" onClick={() => { setCopiedId(null); onSelect(null); }}><Icon name="arrow-left" size={17} /></button>}
         <h2 ref={heading} tabIndex={-1} title={change?.path} aria-label={change?.path}>{change ? change.path.split(/[\\/]/).pop() : 'Code history'}</h2>
@@ -64,6 +83,16 @@ export default function FileChangePane({ changes, selected, onSelect, onClose }:
           <div key={index} className={`kova-diff-line kova-diff-line--${line.kind}`}>{line.text || ' '}</div>
         ))}
       </pre> : <div className="kova-file-history-list" ref={list} onScroll={event => { listScroll.current = event.currentTarget.scrollTop; }}>
+        {changes.length > 0 && (
+          <input
+            type="search"
+            value={filter}
+            onChange={event => setFilter(event.target.value)}
+            placeholder="Filter files…"
+            aria-label="Filter changed files"
+            style={{ width: '100%', boxSizing: 'border-box', marginBottom: 8, padding: '6px 8px' }}
+          />
+        )}
         {groups.length ? groups.map(group => <section key={group.path}>
           <h3 title={group.path}>{group.path}</h3>
           {group.revisions.map(item => {

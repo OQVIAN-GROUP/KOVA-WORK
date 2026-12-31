@@ -1,7 +1,16 @@
-# KOVA AGENT v0.10.2
+# KOVA AGENT v0.10.3
 
-Current release: **`v0.10.2`**
+Current release: **`v0.10.3`**
 Repository: https://github.com/OQVIAN-GROUP/KOVA-WORK
+
+## What Improved in v0.10.3 (Linux, Windows & CLI)
+
+- **Multi-Model Engine & Protocol Parity:** Added protocol-native reasoning and thought-signature round-tripping (`TurnProviderState`), Gemini tool JSON Schema sanitization, native OpenAI `/v1/responses` API (encrypted reasoning items, flat tool schemas, `prompt_cache_retention: "24h"`), 5-tier strictly-unique fuzzy `edit_file`, multi-family profiles/context windows, and seamless mid-run cross-protocol failover.
+- **Autonomous Coding & Subagent Upgrades:** Added auxiliary-LLM semantic compaction with live mid-run compaction events (`compacting`/`auto_compacted`), concurrent and background git-worktree code-writing subagents (`background: true`, `subagent_status`, 16-default / 24-max turn cap, auto-cleanup on empty diffs), per-turn git checkpoints + file rewind backend (`engine_session_rewind_files`), and auxiliary-LLM post-task skill & memory distillation.
+- **Persistent LSP, Search & Memory:** Added persistent JSON-RPC 2.0 LSP client manager (`rust-analyzer`, `typescript-language-server`, `pyright-langserver`) with warm instant post-edit diagnostics and `lsp_query` agent tool, SQLite FTS5 BM25 indexing on `agent_events`, and chat-only global memory injection with untrusted-data approval guards.
+- **Platform, Editor & Distribution:** Added native `kova acp` stdio JSON-RPC 2.0 server, zero-dep VS Code extension (`extensions/vscode/`), official GitHub Action (`.github/actions/kova-action/`), `kova skill`, `kova mcp`, `kova bug-report`, `kova login` (OpenRouter PKCE & GitHub device flow), `kova stats` cache/cost analytics, 1-line POSIX/PowerShell installers, Homebrew formula template, and standalone CLI release builds with `SHA256SUMS.txt`.
+- **Frontend & Export:** Added secret-scrubbed standalone HTML session export (`sessionHtmlExport.ts`), IPC wrappers for git rewind / OAuth / analytics, and file-filter search + keyboard navigation (`ArrowUp`/`ArrowDown`/`j`/`k`) in `FileChangePane`.
+- **Verification:** `598` Rust lib tests, `cargo clippy --all-targets --no-deps -- -D warnings` (0 warnings), `520/520` frontend tests, `vite build`, and `npm run check:links` passing.
 
 ## What Improved in v0.10.2 (Linux & Windows)
 

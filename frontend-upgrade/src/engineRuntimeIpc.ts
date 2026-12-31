@@ -283,6 +283,46 @@ export function exportSessionMd(sessionId: string): Promise<string> {
   return invoke<string>('engine_session_export_md', { sessionId });
 }
 
+export function rewindSessionFiles(
+  sessionId: string,
+  targetSeq: number,
+  repoCwd: string | null,
+  rollbackFiles: boolean,
+): Promise<{ targetSeq: number; gitRef: string | null; filesRolledBack: boolean }> {
+  return invoke('engine_session_rewind_files', {
+    sessionId,
+    targetSeq,
+    repoCwd,
+    rollbackFiles,
+  });
+}
+
+export function oauthOpenrouterStart(): Promise<{
+  authUrl: string;
+  callbackUrl: string;
+  state: string;
+}> {
+  return invoke('oauth_openrouter_start');
+}
+
+export function oauthOpenrouterStatus(): Promise<{
+  state: string;
+  secretName: string | null;
+  error: string | null;
+}> {
+  return invoke('oauth_openrouter_status');
+}
+
+export function getUsageAnalytics(
+  workspaceId?: string | null,
+  days?: number,
+): Promise<Record<string, unknown>> {
+  return invoke('engine_usage_analytics', {
+    workspaceId: workspaceId ?? null,
+    days: days ?? 30,
+  });
+}
+
 export function getSessionStats(sessionId: string): Promise<SessionStatsSummary> {
   return invoke<SessionStatsSummary>('engine_session_stats', { sessionId });
 }
