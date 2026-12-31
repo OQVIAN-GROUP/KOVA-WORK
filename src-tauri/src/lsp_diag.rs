@@ -901,6 +901,55 @@ pub fn lsp_query_inner(
     }))
 }
 
+/// Fast-path post-edit diagnostics using an already-warm persistent LSP session.
+/// Returns `None` immediately when no LSP server is warm (never cold-spawns on edit).
+pub fn lsp_warm_post_edit_diagnostics(
+    repo_root: &Path,
+    file_path: &Path,
+) -> Option<Vec<LspDiagnostic>> {
+    let (bin, _args, lang_id) = lsp_server_for_path(file_path)?;
+    let key = (repo_root.to_path_buf(), bin.to_string());
+    let mut map = lsp_sessions().lock().ok()?;
+    let sess = map.get_mut(&key)?;
+    let uri = sess.sync_file(file_path, lang_id).ok()?;
+    let raw = sess.diagnostics.get(&uri)?;
+    let rel = file_path
+        .strip_prefix(repo_root)
+        .unwrap_or(file_path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let diags: Vec<LspDiagnostic> = raw
+        .iter()
+        .filter_map(|d| {
+            let sev = match d.get("severity").and_then(Value::as_u64) {
+                Some(1) => "error",
+                Some(2) => "warning",
+                _ => return None,
+            };
+            let pos = d.get("range").and_then(|r| r.get("start"));
+            let line = pos.and_then(|p| p.get("line")).and_then(Value::as_u64).unwrap_or(0) as usize + 1;
+            let column = pos.and_then(|p| p.get("character")).and_then(Value::as_u64).unwrap_or(0) as usize + 1;
+            let message = d
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .chars()
+                .take(240)
+                .collect();
+            Some(LspDiagnostic {
+                file: rel.clone(),
+                line,
+                column,
+                severity: sev.to_string(),
+                message,
+                source: bin.to_string(),
+            })
+        })
+        .take(MAX_DIAGNOSTICS)
+        .collect();
+    Some(diags)
+}
+
 #[tauri::command]
 pub fn harness_lsp_query(
     repo_cwd: String,

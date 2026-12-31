@@ -1,3 +1,4 @@
+#![allow(clippy::items_after_test_module)]
 //! Isolated child-loop execution for the `spawn_subagent` tool (`execute: true`, Issue #429).
 //!
 //! `spawn_subagent` used to ignore its `execute` flag and only returned a static
@@ -1146,5 +1147,168 @@ mod tests {
         assert!(wt_dirty.exists());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn bg_subagent_lifecycle_tracks_running_completed_and_cancel() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let job_id = format!("test-bg-{}", crate::util::now_epoch_ms());
+        bg_subagent_register(&job_id, "audit module", Arc::clone(&cancel)).unwrap();
+        let running = bg_subagent_status(Some(&job_id), 0);
+        assert_eq!(running["found"], true);
+        assert_eq!(running["status"], "running");
+
+        bg_subagent_finish(&job_id, Ok(json!({ "summary": "all clean" })));
+        let done = bg_subagent_status(Some(&job_id), 50);
+        assert_eq!(done["status"], "completed");
+        assert_eq!(done["result"]["summary"], "all clean");
+
+        let cancel2 = Arc::new(AtomicBool::new(false));
+        let job2 = format!("test-bg-cancel-{}", crate::util::now_epoch_ms());
+        bg_subagent_register(&job2, "long task", Arc::clone(&cancel2)).unwrap();
+        assert!(bg_subagent_cancel(&job2));
+        assert!(cancel2.load(Ordering::Relaxed));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bounded background subagent job registry (background: true / subagent_status)
+// ---------------------------------------------------------------------------
+
+const MAX_BG_SUBAGENTS: usize = 32;
+
+struct BgSubagentEntry {
+    job_id: String,
+    task: String,
+    status: String, // running | completed | failed | cancelled
+    started_at_ms: u64,
+    finished_at_ms: Option<u64>,
+    result: Option<Value>,
+    error: Option<String>,
+    cancel: Arc<AtomicBool>,
+}
+
+fn bg_subagents() -> &'static Mutex<std::collections::HashMap<String, BgSubagentEntry>> {
+    static MAP: std::sync::OnceLock<Mutex<std::collections::HashMap<String, BgSubagentEntry>>> =
+        std::sync::OnceLock::new();
+    MAP.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+pub(crate) fn bg_subagent_register(
+    job_id: &str,
+    task: &str,
+    cancel: Arc<AtomicBool>,
+) -> Result<(), String> {
+    let mut map = bg_subagents()
+        .lock()
+        .map_err(|_| "background subagent lock poisoned".to_string())?;
+    if map.len() >= MAX_BG_SUBAGENTS {
+        if let Some(evict_id) = map
+            .iter()
+            .filter(|(_, e)| e.status != "running")
+            .min_by_key(|(_, e)| e.started_at_ms)
+            .map(|(k, _)| k.clone())
+        {
+            map.remove(&evict_id);
+        }
+    }
+    let truncated_task: String = task.chars().take(160).collect();
+    map.insert(
+        job_id.to_string(),
+        BgSubagentEntry {
+            job_id: job_id.to_string(),
+            task: truncated_task,
+            status: "running".to_string(),
+            started_at_ms: crate::util::now_epoch_ms(),
+            finished_at_ms: None,
+            result: None,
+            error: None,
+            cancel,
+        },
+    );
+    Ok(())
+}
+
+pub(crate) fn bg_subagent_finish(job_id: &str, outcome: Result<Value, String>) {
+    if let Ok(mut map) = bg_subagents().lock() {
+        if let Some(entry) = map.get_mut(job_id) {
+            if entry.status == "cancelled" {
+                return;
+            }
+            entry.finished_at_ms = Some(crate::util::now_epoch_ms());
+            match outcome {
+                Ok(val) => {
+                    entry.status = "completed".to_string();
+                    entry.result = Some(val);
+                }
+                Err(err) => {
+                    entry.status = "failed".to_string();
+                    entry.error = Some(err);
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn bg_subagent_cancel(job_id: &str) -> bool {
+    if let Ok(mut map) = bg_subagents().lock() {
+        if let Some(entry) = map.get_mut(job_id) {
+            entry.cancel.store(true, Ordering::Relaxed);
+            if entry.status == "running" {
+                entry.status = "cancelled".to_string();
+                entry.finished_at_ms = Some(crate::util::now_epoch_ms());
+            }
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn bg_subagent_status(job_id: Option<&str>, wait_ms: u64) -> Value {
+    let Some(id) = job_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        let jobs: Vec<Value> = bg_subagents()
+            .lock()
+            .map(|map| {
+                map.values()
+                    .map(|e| {
+                        json!({
+                            "jobId": e.job_id,
+                            "task": e.task,
+                            "status": e.status,
+                            "elapsedMs": e.finished_at_ms.unwrap_or_else(crate::util::now_epoch_ms).saturating_sub(e.started_at_ms),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        return json!({ "jobs": jobs });
+    };
+    let deadline = Instant::now() + Duration::from_millis(wait_ms.min(30_000));
+    loop {
+        let snapshot = bg_subagents().lock().ok().and_then(|map| {
+            map.get(id).map(|e| {
+                (
+                    e.status.clone(),
+                    json!({
+                        "found": true,
+                        "jobId": e.job_id,
+                        "task": e.task,
+                        "status": e.status,
+                        "elapsedMs": e.finished_at_ms.unwrap_or_else(crate::util::now_epoch_ms).saturating_sub(e.started_at_ms),
+                        "result": e.result,
+                        "error": e.error,
+                    }),
+                )
+            })
+        });
+        match snapshot {
+            None => return json!({ "found": false, "jobId": id }),
+            Some((status, val)) => {
+                if status != "running" || Instant::now() >= deadline {
+                    return val;
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+        }
     }
 }

@@ -180,6 +180,7 @@ fn is_read_only_tool(name: &str) -> bool {
             | "git_status_diff"
             | "lsp_diagnostics"
             | "lsp_query"
+            | "subagent_status"
             | "memory_recall"
             | "memory_note_read"
             | "session_search"
@@ -1089,14 +1090,24 @@ pub(crate) fn tool_definitions_openai_with_mcp(dynamic_mcp: &[MountedMcpTool]) -
             }}
         }}),
         json!({ "type": "function", "function": {
+            "name": "subagent_status",
+            "description": "Check status, await completion, or cancel a background subagent started via spawn_subagent with background: true.",
+            "parameters": { "type": "object", "properties": {
+                "jobId": { "type": "string", "description": "Optional background subagent jobId; omit to list all jobs" },
+                "waitMs": { "type": "integer", "description": "Optional milliseconds to wait for completion (0-30000)" },
+                "cancel": { "type": "boolean", "description": "When true with jobId, cancel the running background subagent" }
+            }}
+        }}),
+        json!({ "type": "function", "function": {
             "name": "spawn_subagent",
-            "description": "Build a scoped subagent packet (optional isolated git worktree). With execute: true, runs a bounded isolated child agent loop (multiple execute: true calls in one turn run concurrently). Read-only by default (up to 8 turns); with worktree: true or isolation: 'worktree', allows full write/edit/test access inside an isolated git worktree (default 16, max 24 turns), auto-cleans empty worktrees, and returns final summary, tool metrics, and worktreeChanges.",
+            "description": "Build a scoped subagent packet (optional isolated git worktree). With execute: true, runs a bounded isolated child agent loop (multiple execute: true calls in one turn run concurrently). Read-only by default (up to 8 turns); with worktree: true or isolation: 'worktree', allows full write/edit/test access inside an isolated git worktree (default 16, max 24 turns), auto-cleans empty worktrees, and returns final summary, tool metrics, and worktreeChanges. Set background: true to return a jobId immediately and poll via subagent_status.",
             "parameters": { "type": "object", "required": ["task"], "properties": {
                 "task": { "type": "string", "description": "Focused subtask description" },
                 "taskId": { "type": "string", "description": "Optional short identifier for the worktree branch" },
                 "worktree": { "type": "boolean", "description": "Create an isolated git worktree for this subtask" },
                 "isolation": { "type": "string", "enum": ["read_only", "worktree"], "description": "Use 'worktree' with execute: true to let the subagent edit files inside an isolated git worktree" },
                 "execute": { "type": "boolean", "description": "Execute a child agent loop on this subtask and return its result" },
+                "background": { "type": "boolean", "description": "With execute: true, run asynchronously and return a jobId immediately" },
                 "agent": { "type": "string", "description": "Optional custom subagent persona name from .kova/agents, .claude/agents, or global agent folders" },
                 "files": { "type": "array", "items": { "type": "string" }, "description": "Optional repo paths to outline into the packet (up to 6)" }
             }}
@@ -5191,6 +5202,9 @@ fn format_post_edit_diagnostics(
 }
 
 fn post_edit_diagnostics_note(repo_root: &Path, rel: &str) -> Option<String> {
+    if let Some(warm) = crate::lsp_diag::lsp_warm_post_edit_diagnostics(repo_root, &repo_root.join(rel)) {
+        return format_post_edit_diagnostics(rel, &warm);
+    }
     let lang = diag_lang_for_path(rel)?;
     let repo_str = repo_root.to_string_lossy().to_string();
     let report = run_lsp_diagnostics_with_trusted(
@@ -7668,6 +7682,34 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 Err(formatted)
             }
         })(),
+        "subagent_status" => (|| -> Result<String, String> {
+            let job_id = call
+                .args
+                .get("jobId")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let cancel = call
+                .args
+                .get("cancel")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if cancel {
+                let id = job_id.ok_or_else(|| "subagent_status cancel: true requires jobId".to_string())?;
+                let ok = crate::subagent_exec::bg_subagent_cancel(id);
+                return serde_json::to_string_pretty(&json!({ "cancelled": ok, "jobId": id }))
+                    .map_err(|e| format!("Failed serializing subagent_status: {e}"));
+            }
+            let wait_ms = call
+                .args
+                .get("waitMs")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(30_000);
+            let status = crate::subagent_exec::bg_subagent_status(job_id, wait_ms);
+            serde_json::to_string_pretty(&status)
+                .map_err(|e| format!("Failed serializing subagent_status: {e}"))
+        })(),
         "lsp_query" => (|| -> Result<String, String> {
             let rel = call
                 .args
@@ -7890,6 +7932,98 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                 } else {
                     PermissionMode::Plan
                 };
+                let background = call
+                    .args
+                    .get("background")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if background {
+                    let job_id = format!("subjob-{raw_id}");
+                    let bg_cancel = Arc::new(AtomicBool::new(false));
+                    crate::subagent_exec::bg_subagent_register(&job_id, task, Arc::clone(&bg_cancel))?;
+                    let task_owned = task.to_string();
+                    let ws_owned = workspace_id.to_string();
+                    let raw_id_owned = raw_id.clone();
+                    let repo_owned = repo_root.to_path_buf();
+                    let child_repo_owned = child_repo.clone();
+                    let child_session_owned = child_session.clone();
+                    let child_sys_owned = child_system_prompt.clone();
+                    let allow_owned = allowlist.clone();
+                    let disallowed_owned = child_disallowed.clone();
+                    let job_id_t = job_id.clone();
+                    let child_active_bg = Arc::new(Mutex::new(None));
+                    std::thread::spawn(move || {
+                        let started = Instant::now();
+                        let res = crate::subagent_exec::run_subagent_child_loop_with_mode(
+                            protocol,
+                            &child_repo_owned,
+                            &ws_owned,
+                            &child_session_owned,
+                            &task_owned,
+                            &child_sys_owned,
+                            limits,
+                            &bg_cancel,
+                            Some(&child_ctx),
+                            allow_owned.as_deref(),
+                            child_perm,
+                            |sys, msgs, cancel| {
+                                dispatch_turn_http_with_reasoning(
+                                    protocol,
+                                    &base_url,
+                                    &model,
+                                    sys,
+                                    msgs,
+                                    &[],
+                                    child_tier,
+                                    allow_owned.as_deref().unwrap_or(&[]),
+                                    &disallowed_owned,
+                                    secret.as_deref(),
+                                    &key_label,
+                                    &provider_label,
+                                    &headers,
+                                    effort.as_deref(),
+                                    &child_session_owned,
+                                    cancel,
+                                    &child_active_bg,
+                                    |_| {},
+                                    |_| {},
+                                )
+                            },
+                        );
+                        let outcome = res.map(|snapshot| {
+                            let mut fields = crate::subagent_exec::execution_result_fields_for_mode(
+                                &snapshot,
+                                limits,
+                                started.elapsed(),
+                                !write_isolated,
+                            );
+                            if write_isolated {
+                                let mut changes =
+                                    crate::subagent_exec::collect_worktree_change_summary(
+                                        &child_repo_owned,
+                                    );
+                                let cleaned = crate::subagent_exec::cleanup_worktree_if_clean(
+                                    &repo_owned,
+                                    &child_repo_owned,
+                                    &raw_id_owned,
+                                    &changes,
+                                );
+                                if let Some(obj) = changes.as_object_mut() {
+                                    obj.insert("preserved".into(), json!(!cleaned));
+                                }
+                                fields["worktreeChanges"] = changes;
+                                fields["worktreeCleanedUp"] = json!(cleaned);
+                            }
+                            fields
+                        });
+                        crate::subagent_exec::bg_subagent_finish(&job_id_t, outcome);
+                    });
+                    packet["background"] = json!(true);
+                    packet["jobId"] = json!(job_id);
+                    packet["status"] = json!("running");
+                    return serde_json::to_string_pretty(&packet)
+                        .map_err(|e| format!("Failed serializing subagent packet: {e}"));
+                }
                 let child_started = Instant::now();
                 let child_result = crate::subagent_exec::run_subagent_child_loop_with_mode(
                     protocol,
@@ -19017,8 +19151,8 @@ mod tests {
         }];
         let base_tools = tool_definitions_openai();
         let with_mcp = tool_definitions_openai_with_mcp(&mounted);
-        assert_eq!(base_tools.as_array().unwrap().len(), 43);
-        assert_eq!(with_mcp.as_array().unwrap().len(), 44);
+        assert_eq!(base_tools.as_array().unwrap().len(), 44);
+        assert_eq!(with_mcp.as_array().unwrap().len(), 45);
         for required in [
             "edit_file",
             "create_dir",
@@ -20088,7 +20222,7 @@ mod tests {
         let full_tools = filter_tools_for_tier(tool_definitions_openai(), ToolTier::Full);
         assert_eq!(none_tools.as_array().unwrap().len(), 0);
         assert_eq!(lean_tools.as_array().unwrap().len(), 5);
-        assert_eq!(full_tools.as_array().unwrap().len(), 43);
+        assert_eq!(full_tools.as_array().unwrap().len(), 44);
         assert!(is_read_only_tool("load_skill") && is_untrusted_external_tool("load_skill"));
         let lean_est_tokens = lean_tools.to_string().len() / 4;
         assert!(

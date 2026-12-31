@@ -42,6 +42,7 @@ USAGE:
     kova mcp add <ID> (--command <CMD> [--arg <A>...] | --url <URL>) [--cwd <DIR>]
     kova bug-report [--cwd <DIR>] [--session <ID>] [--output <PATH>]
     kova login [openrouter|github] [--no-browser]
+    kova stats [--days <N>] [--workspace <WS>] [--json]
 
 RUN OPTIONS:
     --cwd <DIR>                 Working directory / repository root (default: current directory)
@@ -944,7 +945,88 @@ pub fn run_if_requested() -> Option<i32> {
         Some("mcp") => Some(run_mcp_command(&args[2..])),
         Some("bug-report") => Some(run_bug_report_command(&args[2..])),
         Some("login") => Some(run_login_command(&args[2..])),
+        Some("stats") => Some(run_stats_command(&args[2..])),
         _ => None,
+    }
+}
+
+pub fn run_stats_command(args: &[String]) -> i32 {
+    let mut days: u64 = 30;
+    let mut workspace: Option<String> = None;
+    let mut as_json = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--days" => {
+                i += 1;
+                if let Some(v) = args.get(i).and_then(|s| s.parse::<u64>().ok()) {
+                    days = v;
+                }
+            }
+            "--workspace" => {
+                i += 1;
+                workspace = args.get(i).cloned();
+            }
+            "--json" => as_json = true,
+            other => {
+                eprintln!("error: unknown stats option '{other}'");
+                return EXIT_USAGE;
+            }
+        }
+        i += 1;
+    }
+    let store = match AgentStoreState::init() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return EXIT_RUNTIME_ERROR;
+        }
+    };
+    let report = match store.0.lock() {
+        Ok(conn) => crate::agent_store::compute_usage_analytics(&conn, workspace.as_deref(), days),
+        Err(_) => Err("store lock poisoned".into()),
+    };
+    match report {
+        Ok(val) => {
+            if as_json {
+                println!("{}", serde_json::to_string_pretty(&val).unwrap_or_else(|_| "{}".into()));
+            } else {
+                let t = &val["totals"];
+                println!(
+                    "KOVA Usage Analytics (last {} days)\n  Runs: {}  Turns: {}\n  Input tokens: {}  Output tokens: {}\n  Cache read: {}  Hit rate: {}%\n  Avg speed: {} tok/s\n  Est. cost: ${:.4}  Est. cache savings: ${:.4}",
+                    val["windowDays"].as_u64().unwrap_or(days),
+                    t["runs"].as_u64().unwrap_or(0),
+                    t["turns"].as_u64().unwrap_or(0),
+                    t["inputTokens"].as_u64().unwrap_or(0),
+                    t["outputTokens"].as_u64().unwrap_or(0),
+                    t["cacheReadTokens"].as_u64().unwrap_or(0),
+                    t["cacheHitRatePct"].as_f64().unwrap_or(0.0),
+                    t["avgTokensPerSec"].as_f64().unwrap_or(0.0),
+                    t["estimatedCostUsd"].as_f64().unwrap_or(0.0),
+                    t["estimatedCacheSavingsUsd"].as_f64().unwrap_or(0.0),
+                );
+                if let Some(arr) = val["byModel"].as_array() {
+                    if !arr.is_empty() {
+                        println!("\nBy model:");
+                        for m in arr {
+                            println!(
+                                "  {}:{}  runs={}  cache={}%  cost=${:.4}",
+                                m["provider"].as_str().unwrap_or(""),
+                                m["model"].as_str().unwrap_or(""),
+                                m["runs"].as_u64().unwrap_or(0),
+                                m["cacheHitRatePct"].as_f64().unwrap_or(0.0),
+                                m["estimatedCostUsd"].as_f64().unwrap_or(0.0),
+                            );
+                        }
+                    }
+                }
+            }
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            EXIT_RUNTIME_ERROR
+        }
     }
 }
 
@@ -1477,6 +1559,7 @@ pub fn run_cli_binary() -> i32 {
         Some("mcp") => run_mcp_command(&args[2..]),
         Some("bug-report") => run_bug_report_command(&args[2..]),
         Some("login") => run_login_command(&args[2..]),
+        Some("stats") => run_stats_command(&args[2..]),
         Some("-h") | Some("--help") | Some("help") | None => {
             print!("{USAGE}");
             EXIT_OK

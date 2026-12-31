@@ -329,6 +329,7 @@ pub fn run() {
             agent_store::engine_memory_delete,
             agent_store::engine_memory_update,
             agent_store::engine_memory_clear,
+            agent_store::engine_usage_analytics,
             extensions::mcp_server_list,
             extensions::mcp_server_add,
             extensions::mcp_server_set_enabled,

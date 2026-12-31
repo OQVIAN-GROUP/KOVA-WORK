@@ -1653,4 +1653,195 @@ mod tests {
         let safe = search_session_excerpts(&conn, "company", "rust: (analyzer)!", 10).unwrap();
         assert!(!safe.is_empty());
     }
+
+    #[test]
+    fn compute_usage_analytics_aggregates_runs_cache_hit_rate_and_models() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let conn = store.0.lock().unwrap();
+        let s1 = create_session(&conn, "company", "Run A", "/repo", "anthropic-api", "claude-sonnet-4-6").unwrap();
+        append_event(
+            &conn,
+            &s1.id,
+            "run_completed",
+            r#"{"turns":4,"inputTokens":1000,"outputTokens":200,"cacheReadTokens":3000,"cacheCreationTokens":100,"tokensPerSec":55.0}"#,
+        )
+        .unwrap();
+        let out = compute_usage_analytics(&conn, Some("company"), 30).unwrap();
+        assert_eq!(out["totals"]["runs"], 1);
+        assert_eq!(out["totals"]["inputTokens"], 1000);
+        assert_eq!(out["totals"]["cacheReadTokens"], 3000);
+        assert_eq!(out["totals"]["cacheHitRatePct"], 75.0);
+        assert_eq!(out["byModel"].as_array().unwrap().len(), 1);
+    }
+}
+
+pub fn compute_usage_analytics(
+    conn: &Connection,
+    workspace_id: Option<&str>,
+    days: u64,
+) -> Result<serde_json::Value, String> {
+    let window_days = days.clamp(1, 365);
+    let cutoff_ms = now_epoch_ms().saturating_sub(window_days.saturating_mul(86_400_000)) as i64;
+    let ws_filter = workspace_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(validate_ws)
+        .transpose()?;
+
+    let sql = if ws_filter.is_some() {
+        "SELECT s.provider_id, s.model, e.payload_json
+         FROM agent_events e
+         JOIN agent_sessions s ON s.id = e.session_id
+         WHERE e.event_type = 'run_completed'
+           AND e.created_at_ms >= ?1
+           AND s.workspace_id = ?2"
+    } else {
+        "SELECT s.provider_id, s.model, e.payload_json
+         FROM agent_events e
+         JOIN agent_sessions s ON s.id = e.session_id
+         WHERE e.event_type = 'run_completed'
+           AND e.created_at_ms >= ?1"
+    };
+    let mut stmt = conn
+        .prepare(sql)
+        .map_err(|e| format!("Failed preparing analytics query: {e}"))?;
+
+    #[derive(Default)]
+    struct Bucket {
+        runs: u64,
+        turns: u64,
+        input_tokens: u64,
+        output_tokens: u64,
+        cache_read_tokens: u64,
+        cache_creation_tokens: u64,
+        tps_sum: f64,
+        tps_count: u64,
+        cost_usd: f64,
+        savings_usd: f64,
+    }
+
+    let mut total = Bucket::default();
+    let mut by_model: std::collections::BTreeMap<(String, String), Bucket> =
+        std::collections::BTreeMap::new();
+
+    let mut ingest = |provider: String, model: String, payload_json: String| {
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&payload_json) else {
+            return;
+        };
+        let turns = val.get("turns").and_then(|v| v.as_u64()).unwrap_or(0);
+        let in_tok = val.get("inputTokens").and_then(|v| v.as_u64()).unwrap_or(0);
+        let out_tok = val.get("outputTokens").and_then(|v| v.as_u64()).unwrap_or(0);
+        let cr_tok = val.get("cacheReadTokens").and_then(|v| v.as_u64()).unwrap_or(0);
+        let cc_tok = val.get("cacheCreationTokens").and_then(|v| v.as_u64()).unwrap_or(0);
+        let tps = val.get("tokensPerSec").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let cost = crate::providers::estimate_model_cost_usd(&provider, &model, in_tok, out_tok);
+        let full_cached_val = crate::providers::estimate_model_cost_usd(&provider, &model, cr_tok, 0);
+        let savings = full_cached_val * 0.9;
+
+        for b in [&mut total, by_model.entry((provider, model)).or_default()] {
+            b.runs += 1;
+            b.turns += turns;
+            b.input_tokens += in_tok;
+            b.output_tokens += out_tok;
+            b.cache_read_tokens += cr_tok;
+            b.cache_creation_tokens += cc_tok;
+            b.cost_usd += cost;
+            b.savings_usd += savings;
+            if tps > 0.0 {
+                b.tps_sum += tps;
+                b.tps_count += 1;
+            }
+        }
+    };
+
+    if let Some(ref ws) = ws_filter {
+        let rows = stmt
+            .query_map(params![cutoff_ms, ws], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| format!("Analytics query failed: {e}"))?;
+        for row in rows.flatten() {
+            ingest(row.0, row.1, row.2);
+        }
+    } else {
+        let rows = stmt
+            .query_map(params![cutoff_ms], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| format!("Analytics query failed: {e}"))?;
+        for row in rows.flatten() {
+            ingest(row.0, row.1, row.2);
+        }
+    }
+
+    let pct = |b: &Bucket| -> f64 {
+        let denom = b.input_tokens.saturating_add(b.cache_read_tokens);
+        if denom == 0 {
+            0.0
+        } else {
+            ((b.cache_read_tokens as f64 / denom as f64) * 1000.0).round() / 10.0
+        }
+    };
+    let avg_tps = |b: &Bucket| -> f64 {
+        if b.tps_count == 0 {
+            0.0
+        } else {
+            ((b.tps_sum / b.tps_count as f64) * 10.0).round() / 10.0
+        }
+    };
+    let models_json: Vec<serde_json::Value> = by_model
+        .into_iter()
+        .map(|((provider, model), b)| {
+            serde_json::json!({
+                "provider": provider,
+                "model": model,
+                "runs": b.runs,
+                "turns": b.turns,
+                "inputTokens": b.input_tokens,
+                "outputTokens": b.output_tokens,
+                "cacheReadTokens": b.cache_read_tokens,
+                "cacheCreationTokens": b.cache_creation_tokens,
+                "cacheHitRatePct": pct(&b),
+                "avgTokensPerSec": avg_tps(&b),
+                "estimatedCostUsd": (b.cost_usd * 10_000.0).round() / 10_000.0,
+                "estimatedCacheSavingsUsd": (b.savings_usd * 10_000.0).round() / 10_000.0,
+            })
+        })
+        .collect();
+
+    Ok(serde_json::json!({
+        "windowDays": window_days,
+        "workspaceId": ws_filter,
+        "totals": {
+            "runs": total.runs,
+            "turns": total.turns,
+            "inputTokens": total.input_tokens,
+            "outputTokens": total.output_tokens,
+            "cacheReadTokens": total.cache_read_tokens,
+            "cacheCreationTokens": total.cache_creation_tokens,
+            "cacheHitRatePct": pct(&total),
+            "avgTokensPerSec": avg_tps(&total),
+            "estimatedCostUsd": (total.cost_usd * 10_000.0).round() / 10_000.0,
+            "estimatedCacheSavingsUsd": (total.savings_usd * 10_000.0).round() / 10_000.0,
+        },
+        "byModel": models_json,
+    }))
+}
+
+#[tauri::command]
+pub fn engine_usage_analytics(
+    store: tauri::State<'_, AgentStoreState>,
+    workspace_id: Option<String>,
+    days: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
+    compute_usage_analytics(&conn, workspace_id.as_deref(), days.unwrap_or(30))
 }

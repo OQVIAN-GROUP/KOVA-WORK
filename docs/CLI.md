@@ -81,6 +81,7 @@ kova bug-report [--cwd <DIR>] [--session <ID>] [--output <PATH>]
 | `kova mcp add <ID> (--command <CMD> [--arg <A>...] \| --url <URL>) [--cwd <DIR>]` | Add or update an MCP server entry atomically in `.kova/mcp.json`. |
 | `kova bug-report [--cwd <DIR>] [--session <ID>] [--output <PATH>]` | Export a redacted JSON diagnostic bundle for troubleshooting. |
 | `kova login [openrouter\|github] [--no-browser]` | Connect OpenRouter (OAuth PKCE) or GitHub (device flow) and save credentials directly into the encrypted Secret Vault. |
+| `kova stats [--days <N>] [--workspace <WS>] [--json]` | Show run, token, prompt-cache hit rate, speed, estimated cost, and cache savings analytics. |
 
 If no positional prompt is supplied, piped stdin becomes the prompt. If a
 positional prompt is supplied and stdin is piped, stdin is appended as
