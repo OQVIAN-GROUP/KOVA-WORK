@@ -1,9 +1,11 @@
-# KOVA AGENT — Team Onboarding & Project Context
+# KOVA WORK — Team Onboarding & Project Context
 
 Read this once when you join and you'll have the full picture in 2 minutes.
 
-## What KOVA AGENT Is
-**KOVA AGENT** (by **OQVIAN**) is a native **Rust / Tauri v2** multi-agent orchestration harness and shared AI virtual office. It coordinates multiple coding CLIs (`claude`, `codex`, `gemini`, `opencode`, `cursor`) safely using isolated git worktrees, file-ownership leases, a token-saving MCP context runtime (`ox-ctx`), circuit breakers, checkpoints, and real-time workspace telemetry.
+**Current release:** `v0.10.4` (see [`RELEASE.md`](../RELEASE.md) and [`RELEASE-CHECKLIST.md`](../RELEASE-CHECKLIST.md)).
+
+## What KOVA WORK Is
+**KOVA WORK** (package name `kova-agent`, by **OQVIAN**) is a native **Rust / Tauri v2** multi-agent orchestration harness and shared AI virtual office. It coordinates multiple coding CLIs (`claude`, `codex`, `gemini`, `opencode`, `cursor`) safely using isolated git worktrees, file-ownership leases, a token-saving MCP context runtime (`ox-ctx`), circuit breakers, checkpoints, and real-time workspace telemetry.
 
 ---
 
@@ -26,14 +28,14 @@ Read this once when you join and you'll have the full picture in 2 minutes.
 | **`@rahat010122`** | Frontend UI | `frontend-upgrade/` (Relay Chat, Governor, Evals, Polish — Issue #18) |
 | **`@hsaif2208-a11y`** | Skills/Evals Lab & Automations | `skills/`, `evals/`, `automations/`, `docs/DESKTOP-CONTROL.md` (Issue #4) |
 
-See the pinned **[Team Charter (Issue #5)](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/5)** for active ownership details.
+See the pinned **[Team Charter (Issue #5)](https://github.com/OQVIAN-GROUP/KOVA-WORK/issues/5)** for active ownership details.
 
 ---
 
 ## Day-1 Setup
 ```bash
-git clone https://github.com/Ahnaf-Code55/KOVA-AGENT.git
-cd KOVA-AGENT
+git clone https://github.com/OQVIAN-GROUP/KOVA-WORK.git
+cd KOVA-WORK
 
 # 1. Verify Rust backend + build standalone ox-ctx MCP binary
 cargo test --manifest-path src-tauri/Cargo.toml
@@ -59,10 +61,11 @@ cd frontend-upgrade && npm ci && npm run dev
 ---
 
 ## Working Rules
-1. **Branch → PR → Squash-merge:** never push directly over someone else's active files.
-2. **Version bumps:** always **`+0.0.1`** per release (`v0.8.13` → `v0.8.14`).
+1. **Branch → PR → merge:** never push directly over someone else's active files.
+2. **Versioning & releases:** current release is **`v0.10.4`**. Bump the version in lockstep across `package.json`, `src-tauri/Cargo.toml`, and `src-tauri/tauri.conf.json`, update `RELEASE.md` and `docs/llms.txt`, then verify with `npm run check:links` (see `RELEASE-CHECKLIST.md`).
 3. **Never commit secrets:** API keys/SMTP creds stay in the OS keychain / `0o600` vault or local `.env`.
 4. **Check before merging:**
    - Rust edits: `cargo test`, `cargo clippy --all-targets --no-deps -- -D warnings`, `cargo build --bin ox-ctx`
    - Frontend edits: `cd frontend-upgrade && npm run build`
+   - Docs/release edits: `npm run check:links`
 5. **Key Docs:** [`docs/BACKEND-API.md`](BACKEND-API.md) · [`docs/DEPENDENCY-ADVISORIES.md`](DEPENDENCY-ADVISORIES.md) · [`SECURITY.md`](../SECURITY.md) · [`CONTRIBUTING.md`](../CONTRIBUTING.md)
