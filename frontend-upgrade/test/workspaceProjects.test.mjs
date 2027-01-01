@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { addWorkspaceProject, loadWorkspaceProject, loadWorkspaceProjects, selectWorkspaceProject } from '../src/workspaceProjects.ts';
+import { addWorkspaceProject, loadWorkspaceProject, loadWorkspaceProjects, migrateLegacyWorkspaceProject, selectWorkspaceProject } from '../src/workspaceProjects.ts';
 
 function storage() {
   const values = new Map();
@@ -31,4 +31,19 @@ test('unknown workspaces and malformed storage do not inherit projects', () => {
   assert.deepEqual(loadWorkspaceProjects('company', local), []);
   const malformed = { getItem: () => '{', setItem: () => {} };
   assert.deepEqual(loadWorkspaceProjects('company', malformed), []);
+});
+
+test('legacy selected folder migrates into a workspace once canonical trust is available', () => {
+  const values = new Map();
+  values.set('kova-last-folder', 'C:/Work/Repo');
+  const local = {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+  };
+
+  assert.deepEqual(migrateLegacyWorkspaceProject('company', ['\\\\?\\C:\\Work\\Repo'], local), ['\\\\?\\C:\\Work\\Repo']);
+  assert.deepEqual(loadWorkspaceProjects('company', local), ['\\\\?\\C:\\Work\\Repo']);
+  assert.equal(loadWorkspaceProject('company', local), '\\\\?\\C:\\Work\\Repo');
+  assert.deepEqual(migrateLegacyWorkspaceProject('personal', ['\\\\?\\C:\\Work\\Repo'], local), []);
+  assert.deepEqual(loadWorkspaceProjects('personal', local), []);
 });

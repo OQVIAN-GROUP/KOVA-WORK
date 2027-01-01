@@ -1,6 +1,6 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { findMatchingFolder } from './folderPaths';
-import { addWorkspaceProject, loadWorkspaceProject } from './workspaceProjects';
+import { addWorkspaceProject, loadWorkspaceProject, migrateLegacyWorkspaceProject } from './workspaceProjects';
 export { findMatchingFolder, normalizeFolderPath } from './folderPaths';
 
 export const TRUSTED_REPOS_CHANGED_EVENT = 'kova:trusted-repos-changed';
@@ -15,9 +15,11 @@ export function watchProject(workspaceId: string, update: (path: string) => void
   const refresh = () => {
     const current = ++request;
     const path = loadWorkspaceProject(workspaceId);
-    if (!path) return update('');
     void invoke<string[]>('harness_trusted_repos_list').then(list => {
-      if (current === request) update(findMatchingFolder(list, path) ?? '');
+      if (current !== request) return;
+      migrateLegacyWorkspaceProject(workspaceId, list);
+      const migratedPath = loadWorkspaceProject(workspaceId);
+      update(findMatchingFolder(list, migratedPath || path) ?? '');
     }).catch(() => { if (current === request) update(''); });
   };
   update('');

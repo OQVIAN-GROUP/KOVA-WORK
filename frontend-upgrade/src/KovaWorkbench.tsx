@@ -1,4 +1,4 @@
-import { loadWorkspaceProjects, loadWorkspaceProject, selectWorkspaceProject } from './workspaceProjects';
+import { loadWorkspaceProjects, loadWorkspaceProject, migrateLegacyWorkspaceProject, selectWorkspaceProject } from './workspaceProjects';
 import { findMatchingFolder, emitTrustedReposChanged } from './pickFolder';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { formatFileBytes } from './fsStatBatch';
@@ -228,6 +228,7 @@ export default function KovaWorkbench({
       invoke<string[]>('harness_trusted_repos_list').then(list => {
         if (!alive || current !== request) return;
         if (Array.isArray(list)) {
+          migrateLegacyWorkspaceProject(workspaceId, list);
           const paths = loadWorkspaceProjects(workspaceId);
           list = list.filter(path => findMatchingFolder(paths, path));
           setRepos(list);
