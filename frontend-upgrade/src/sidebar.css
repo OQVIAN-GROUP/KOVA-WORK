@@ -1,0 +1,209 @@
+.astra-app {
+  --kova-sidebar-width: 248px;
+}
+.astra-app[data-sidebar-collapsed] {
+  --kova-sidebar-width: 56px;
+}
+#kova-sidebar.kova-sidebar {
+  position: fixed;
+  top: var(--astra-header-height, 48px);
+  left: 0;
+  bottom: 0;
+  z-index: 6;
+  width: var(--kova-sidebar-width);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 12px 10px 10px;
+  background: var(--sidebar, #151515);
+  color: var(--shell-ink, var(--text));
+  border-right: 1px solid var(--shell-line, #292929);
+  font: 400 13px/1.35 var(--font-sans, system-ui, sans-serif);
+  box-shadow: none;
+}
+.kova-sidebar button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+.kova-sidebar button:disabled { cursor: default; opacity: .5; }
+.kova-sidebar button:focus-visible { outline: 2px solid var(--focus, #8aaaff); outline-offset: 1px; }
+.ks-brand, .ks-mode, .ks-profile { position: relative; }
+.ks-brand { display: flex; align-items: center; gap: 10px; padding: 0 2px 14px; }
+.ks-mark {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 3px;
+  flex: none;
+  border-radius: 7px;
+}
+.ks-mark .astra-mark { width: 25px; height: 25px; }
+.ks-mark:hover, .ks-row:hover, .ks-profile-trigger:hover,
+.ks-section-head button:hover, .ks-popover button:hover { background: var(--shell-active, rgba(128,128,128,.14)); }
+.ks-mode-trigger, .ks-profile-trigger {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border-radius: 8px;
+}
+.ks-mode-trigger {
+  padding: 6px 10px;
+  background: var(--shell-active, rgba(128,128,128,.14)) !important;
+  font-weight: 550 !important;
+}
+.ks-popover {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 5px);
+  left: 0;
+  min-width: 160px;
+  padding: 5px;
+  background: var(--surface, #252525);
+  border: 1px solid var(--shell-line, #393939);
+  border-radius: 10px;
+  box-shadow: 0 8px 24px #0004;
+}
+.ks-popover button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 9px;
+  padding: 8px;
+  text-align: left;
+  white-space: nowrap;
+  border-radius: 6px;
+}
+.ks-popover button svg:last-child:not(:first-child) { margin-left: auto; color: var(--accent, #7298ff); }
+.ks-scroll { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; }
+.ks-primary, .ks-section { display: flex; flex-direction: column; gap: 2px; }
+.ks-section {
+  border-top: 1px solid var(--shell-line, #303030);
+  margin-top: 13px;
+  padding-top: 12px;
+}
+.ks-section h2, .ks-section-head h2 {
+  margin: 0;
+  font: 500 12px/1.4 var(--font-sans, system-ui, sans-serif);
+  color: var(--shell-muted, var(--muted, #a1a1a1));
+}
+.ks-section > h2 { padding: 3px 6px 5px; }
+.ks-section-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 4px 6px; }
+.ks-section-head button { display: grid; place-items: center; width: 23px; height: 23px; border-radius: 5px; }
+.kova-sidebar .ks-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 34px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  text-align: left;
+}
+.ks-row svg { flex: none; }
+.ks-row span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ks-row[aria-current="page"] { background: var(--shell-active, rgba(128,128,128,.14)); }
+.ks-project-tree.branched-menu { padding-left: 10px; }
+.kova-sidebar .ks-project-tree .branched-menu__head {
+  color: var(--bm-muted);
+  padding: 8px 0;
+  font-size: 14px;
+  justify-content: flex-start;
+}
+.kova-sidebar .ks-project-tree .branched-menu__section[data-open] .branched-menu__head {
+  color: var(--bm-ink);
+}
+.ks-project-tree .branched-menu__head::before {
+  content: '';
+  width: 16px;
+  height: 16px;
+  flex: none;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h6l2 2h10v11H3z'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+.ks-project-tree .branched-menu__chevron { margin-left: auto; }
+.ks-project-tree .branched-menu__head-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kova-sidebar .ks-project-tree .branched-menu__head[data-active] { color: var(--bm-accent); }
+.kova-sidebar .ks-project-tree .branched-menu__item { color: var(--bm-muted); font-size: var(--bm-font); }
+.kova-sidebar .ks-project-tree .branched-menu__item[data-active] { color: var(--bm-accent); }
+.kova-sidebar .ks-project-tree .branched-menu__item:hover { color: var(--bm-ink); }
+.ks-empty-project { display: flex; align-items: center; gap: 7px; padding: 7px; }
+.ks-empty-project button { color: var(--shell-muted, var(--muted, #aaa)); }
+.ks-empty-project button:hover { color: var(--shell-ink, var(--text)); }
+.ks-project-entries { list-style: none; padding: 0 0 0 28px; margin: 0; }
+.ks-project-entries > li { position: relative; }
+.ks-project-entries > li::before, .ks-project-entries > li::after {
+  content: ''; position: absolute; left: -16px; pointer-events: none; box-sizing: border-box;
+  border-color: var(--shell-line, #444); border-style: solid; border-width: 0;
+}
+.ks-project-entries > li:not(:last-child)::before { top: 0; bottom: 0; border-left-width: 1px; }
+.ks-project-entries > li::after { top: 0; width: 14px; height: 18px; border-left-width: 1px; border-bottom-width: 1px; border-bottom-left-radius: 8px; }
+.kova-sidebar .ks-project-entry {
+  display: flex; align-items: center; gap: 7px; width: 100%; min-height: var(--bm-row);
+  padding: 3px 5px; border-radius: 6px; text-align: left; color: var(--bm-muted);
+}
+.ks-project-entry svg { flex: none; }
+.ks-project-entry span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kova-sidebar .ks-project-entry:hover, .kova-sidebar .ks-project-more:hover { background: var(--shell-active, rgba(128,128,128,.14)); color: var(--bm-ink); }
+.ks-project-status, .ks-project-more { margin: 3px 0 5px 10px; font-size: 12px; color: var(--shell-muted, var(--muted, #aaa)); }
+.ks-project-status button { text-decoration: underline; }
+@media (prefers-reduced-motion: reduce) {
+  .ks-project-tree .branched-menu__marker,
+  .ks-project-tree .branched-menu__body,
+  .ks-project-tree .branched-menu__lines,
+  .ks-project-tree .branched-menu__reach,
+  .ks-project-tree .branched-menu__chevron { transition: none !important; }
+}
+.ks-footer {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-top: 1px solid var(--shell-line, #303030);
+  padding-top: 9px;
+  margin-top: 10px;
+}
+.ks-footer .ks-profile { flex: 1; min-width: 0; }
+.ks-profile-trigger { padding: 3px; width: 100%; text-align: left; }
+.ks-avatar { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--shell-active, #333); flex: none; }
+.ks-profile .ks-popover { top: auto; bottom: calc(100% + 6px); }
+#sidebar-context { display: flex; align-items: center; flex: none; }
+.kova-sidebar[data-collapsed] { padding-inline: 8px; }
+.kova-sidebar[data-collapsed] .ks-footer { flex-direction: column; }
+.kova-sidebar[data-collapsed] #sidebar-context .composer-context-meter__trigger,
+.kova-sidebar[data-collapsed] #sidebar-context .composer-context-meter__dial { width: 36px; height: 36px; }
+.kova-sidebar[data-collapsed] .ks-brand { justify-content: center; padding-inline: 0; }
+.kova-sidebar[data-collapsed] .ks-row, .kova-sidebar[data-collapsed] .ks-profile-trigger { justify-content: center; padding-inline: 0; }
+.kova-sidebar[data-collapsed] .ks-row span { display: none; }
+.kova-sidebar[data-collapsed] .ks-popover { left: 35px; bottom: 0; }
+.kova-whiteboard {
+  width: min(680px, 90vw);
+  max-width: 90vw;
+  color: var(--shell-ink, var(--text));
+  background: var(--surface, #222);
+  border: 1px solid var(--shell-line, #444);
+  border-radius: 14px;
+  padding: 18px;
+}
+.kova-whiteboard::backdrop { background: #0008; }
+.kova-whiteboard header { display: flex; align-items: center; justify-content: space-between; }
+.kova-whiteboard h2 { margin: 0; font-size: 18px; }
+.kova-whiteboard textarea {
+  display: block;
+  width: 100%;
+  min-height: 300px;
+  box-sizing: border-box;
+  margin-top: 14px;
+  padding: 12px;
+  resize: vertical;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--shell-line, #444);
+  border-radius: 8px;
+  font: inherit;
+}

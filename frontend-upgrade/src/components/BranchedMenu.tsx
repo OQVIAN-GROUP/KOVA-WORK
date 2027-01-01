@@ -35,6 +35,7 @@ export interface BranchedMenuProps {
   revealGroup?: number | null;
   onSelect?: (value: string, item: BranchedMenuChild | BranchedMenuItem) => void;
   onToggle?: (index: number, open: boolean) => void;
+  renderGroup?: (index: number) => ReactNode;
   color?: string;
   accentColor?: string;
   lineColor?: string;
@@ -48,6 +49,7 @@ export interface BranchedMenuProps {
   drawDuration?: number;
   foldDuration?: number;
   className?: string;
+  label?: string;
 }
 
 const DEFAULT_ITEMS: BranchedMenuItem[] = [
@@ -85,6 +87,7 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
   revealGroup = null,
   onSelect,
   onToggle,
+  renderGroup,
   color = '#f5f5f5',
   accentColor = '#f5f5f5',
   lineColor = '#3f3f46',
@@ -97,7 +100,8 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
   fontSize = 14,
   drawDuration = 400,
   foldDuration = 300,
-  className = ''
+  className = '',
+  label = 'KOVA sections'
 }) => {
   const [open, setOpen] = useState<Set<number>>(() => toSet(defaultOpen));
   const [localActive, setActive] = useState(() => {
@@ -112,10 +116,8 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
   latest.current = { onSelect, onToggle };
 
   const active = activeValue ?? localActive;
-  const activeSection = items.findIndex(it => it.children
-    ? it.children.some(kid => kid.value === active)
-    : (it.value ?? it.label) === active);
-  const markerShown = activeSection >= 0 && (!items[activeSection].children || open.has(activeSection));
+  const activeSection = items.findIndex(it => (it.value ?? it.label) === active || it.children?.some(kid => kid.value === active));
+  const markerShown = activeSection >= 0 && ((items[activeSection].value ?? items[activeSection].label) === active || open.has(activeSection));
   useEffect(() => {
     if (activeSection >= 0) setOpen(current => current.has(activeSection) ? current : new Set([...current, activeSection]));
   }, [activeSection]);
@@ -149,7 +151,7 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
     });
     if (navRef.current) ro.observe(navRef.current);
     return () => ro.disconnect();
-  }, [activeSection, markerShown, items, fontSize, rowHeight]);
+  }, [activeSection, markerShown, items.length, fontSize, rowHeight]);
 
   const select = (value: string, item: BranchedMenuChild | BranchedMenuItem) => {
     setActive(value);
@@ -174,7 +176,7 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
   return (
     <nav
       ref={navRef}
-      aria-label="KOVA sections"
+      aria-label={label}
       className={`branched-menu${className ? ` ${className}` : ''}`}
       style={
         {
@@ -196,7 +198,7 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
         const kids = item.children;
         const isOpen = kids ? open.has(i) : false;
         const leafValue = item.value ?? item.label;
-        const leafActive = !kids && leafValue === active;
+        const leafActive = leafValue === active;
         const bodyH = kids ? PAD * 2 + kids.length * rowHeight : 0;
         return (
           <div key={item.value ?? item.label} className="branched-menu__section" data-open={isOpen ? '' : undefined}>
@@ -211,14 +213,18 @@ const BranchedMenu: React.FC<BranchedMenuProps> = ({
               data-active={leafActive ? '' : undefined}
               onClick={() => (kids ? toggle(i) : select(leafValue, item))}
             >
-              {item.label}
+              <span className="branched-menu__head-label">{item.label}</span>
               {kids ? (
                 <span className="branched-menu__chevron" aria-hidden="true">
                   <HugeiconsIcon icon={ArrowDown01Icon} size={16} strokeWidth={2} />
                 </span>
               ) : null}
             </button>
-            {kids ? (
+            {kids && renderGroup ? (
+              <div className="branched-menu__body">
+                <div className="branched-menu__fold" hidden={!isOpen}>{isOpen && renderGroup(i)}</div>
+              </div>
+            ) : kids ? (
               <div className="branched-menu__body">
                 <div className="branched-menu__fold">
                   <div aria-hidden={!isOpen} className="branched-menu__tree" style={{ height: bodyH }}>

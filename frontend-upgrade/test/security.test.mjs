@@ -65,10 +65,10 @@ test('Tauri CSP stays on self and the loopback SSE endpoint', () => {
   assert.ok(![...csp.values()].flat().some(value => value === '*' || value.startsWith('https://') || value.startsWith('wss://')));
 });
 
-test('Tauri capability is limited to the main window, core defaults, and the updater', () => {
+test('Tauri capability is limited to the main window, title bar actions, core defaults, and the updater', () => {
   const capability = JSON.parse(readFileSync(join(repoRoot, 'src-tauri', 'capabilities', 'default.json'), 'utf8'));
   assert.deepEqual(capability.windows, ['main']);
-  assert.deepEqual(capability.permissions, ['core:default', 'updater:default']);
+  assert.deepEqual(capability.permissions, ['core:default', 'core:window:allow-minimize', 'core:window:allow-toggle-maximize', 'core:window:allow-close', 'core:window:allow-start-dragging', 'updater:default']);
   const capabilityFiles = readdirSync(join(repoRoot, 'src-tauri', 'capabilities')).filter(name => name.endsWith('.json'));
   assert.deepEqual(capabilityFiles, ['default.json']);
 });

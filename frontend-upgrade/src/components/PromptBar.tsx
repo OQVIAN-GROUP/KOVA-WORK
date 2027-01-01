@@ -95,6 +95,7 @@ export interface PromptBarProps {
   onStopDictate?: () => void;
   placeholder?: string;
   sources?: PromptBarSource[];
+  onFileSearchChange?: (active: boolean) => void;
   commands?: PromptBarCommand[];
   models?: PromptBarModel[];
   modelStatus?: string;
@@ -319,6 +320,7 @@ const PromptBar: React.FC<PromptBarProps> = ({
   onStopDictate,
   placeholder = 'Ask anything',
   sources = DEFAULT_SOURCES,
+  onFileSearchChange,
   commands = DEFAULT_COMMANDS,
   models = DEFAULT_MODELS,
   modelStatus,
@@ -481,6 +483,8 @@ const PromptBar: React.FC<PromptBarProps> = ({
   }, [open]);
 
   const query = plusOpen ? '' : (token?.query ?? '');
+  const searchingFiles = open === 'at' && query.trim().length > 0;
+  useEffect(() => { onFileSearchChange?.(searchingFiles); }, [onFileSearchChange, searchingFiles]);
   const atGrouped = useMemo<{ rows: Row[]; groups: AutocompleteGroup<Row>[] }>(() => {
     if (open !== 'at') return { rows: [], groups: [] };
     const q = query.trim().toLowerCase();

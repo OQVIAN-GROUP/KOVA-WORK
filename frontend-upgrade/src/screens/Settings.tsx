@@ -1131,7 +1131,7 @@ export default function Settings({
                     <li className="sp-row">
                       <span className="sp-row-title">Chat text size</span>
                       <SegmentedControl groupLabel="Chat text size" value={reading.size} disabled={saving}
-                        options={[{value:'small', label:'Small'}, {value:'default', label:'Default'}, {value:'large', label:'Large'}]}
+                        options={[{value:'small', label:'14 px'}, {value:'default', label:'16 px (default)'}, {value:'large', label:'18 px'}]}
                         onChange={size => setReading({ ...reading, size })} />
                     </li>
                     <li className="sp-row">
@@ -1161,14 +1161,14 @@ export default function Settings({
 
                     <li className="sp-row">
                       <div className="sp-row-label">
-                        <label className="sp-row-title" htmlFor="sp-sidebar-default">Hide thread history by default</label>
-                        <p className="sp-row-desc">Open conversations with the thread history panel closed</p>
+                        <label className="sp-row-title" htmlFor="sp-sidebar-default">Collapse sidebar by default</label>
+                        <p className="sp-row-desc">Start with the compact sidebar</p>
                       </div>
                       <div className="sp-row-control">
                         <SwitchControl
                           id="sp-sidebar-default"
                           checked={draft.sidebarDefaultHidden}
-                          label="Hide thread history by default"
+                          label="Collapse sidebar by default"
                           disabled={saving}
                           onChange={(next) => {
                             onSidebarHiddenChange(next);

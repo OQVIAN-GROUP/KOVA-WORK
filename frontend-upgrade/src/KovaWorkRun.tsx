@@ -1,3 +1,4 @@
+import { addWorkspaceProject } from './workspaceProjects';
 import { SubagentSummary } from './components/SubagentSummary';
 import { buildStandaloneSessionHtml, downloadStandaloneHtml } from './sessionHtmlExport';
 import PromptRail from './PromptRail';
@@ -14,7 +15,7 @@ import { DEFAULT_TURN_GAP, THREAD_VIRTUAL_OVERSCAN, THREAD_VIRTUALIZE_THRESHOLD,
 import { cacheTurnData } from './threadVirtualization';
 import { createStreamBatcher } from './streamBatch';
 import { PREVIEW_PROVIDERS } from './providersCatalog';
-import { TRUSTED_REPOS_CHANGED_EVENT, emitTrustedReposChanged, loadLastFolder, pickAndTrustFolder, pickFolderOnly } from './pickFolder';
+import { watchProject, emitTrustedReposChanged, findMatchingFolder, pickAndTrustFolder, pickFolderOnly } from './pickFolder';
 import { classifyKitKind, extractKitsFromOutput, kitKindLabel, type KitItem } from './kits';
 import { emitToast } from './toastLogic';
 import { errorText, pickExportSessionId } from './sessionIpc';
@@ -1004,38 +1005,17 @@ function KovaWorkRun({
   useEffect(() => {
     if (!available) return;
     let alive = true;
-    const refresh = (ev?: Event) => {
-      const selected = (ev as CustomEvent<{ selected?: string }> | undefined)?.detail?.selected;
-      if (selected) {
-        setRepoCwd(selected);
-        return;
-      }
-      invoke<string[]>('harness_trusted_repos_list').then(list => {
-        if (!alive) return;
-        if (Array.isArray(list) && list.length > 0) {
-          const saved = loadLastFolder();
-          setRepoCwd(prev => {
-            if (prev && list.includes(prev)) return prev;
-            if (saved && list.includes(saved)) return saved;
-            return '';
-          });
-        } else {
-          setRepoCwd('');
-        }
-      }, () => {});
-    };
-    refresh();
+    const stopWatching = watchProject(scopeKey, setRepoCwd);
     invoke<string>('harness_current_dir').then(cwd => {
       if (alive && typeof cwd === 'string' && cwd.trim()) {
         setTrustCandidate(prev => prev || cwd.trim());
       }
     }, () => {});
-    window.addEventListener(TRUSTED_REPOS_CHANGED_EVENT, refresh);
     return () => {
       alive = false;
-      window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, refresh);
+      stopWatching();
     };
-  }, [available]);
+  }, [available, scopeKey]);
 
   useEffect(() => {
     if (!available) return;
@@ -1228,7 +1208,7 @@ function KovaWorkRun({
     setTrustBusy(true);
     setTrustError('');
     try {
-      const chosen = await pickAndTrustFolder(repoCwd || trustCandidate);
+      const chosen = await pickAndTrustFolder(repoCwd || trustCandidate, scopeKey);
       if (chosen) {
         setRepoCwd(chosen);
         setTrustCandidate(chosen);
@@ -1250,7 +1230,8 @@ function KovaWorkRun({
     setTrustError('');
     try {
       const updated = await invoke<string[]>('harness_trusted_repo_add', { path: clean });
-      const chosen = Array.isArray(updated) && updated.length > 0 ? updated[updated.length - 1] : clean;
+      const chosen = findMatchingFolder(updated, clean) ?? clean;
+      addWorkspaceProject(scopeKey, chosen);
       setRepoCwd(chosen);
       emitTrustedReposChanged({ selected: chosen, repos: Array.isArray(updated) ? updated : [chosen] });
       const resume = trustPrompt;

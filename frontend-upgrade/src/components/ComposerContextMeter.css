@@ -11,36 +11,25 @@
   color: var(--muted);
   margin-inline-start: auto;
 }
-.composer-context-meter__pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  padding: 0 10px;
-  border-radius: 22px;
-  background: var(--meter-panel);
-}
+.composer-context-meter__pill { display: inline-flex; align-items: center; }
 .composer-context-meter__trigger,
 .composer-context-meter__effort {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
   border: 0;
-  border-radius: 999px;
-  padding: 4px 0;
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 12px;
   cursor: pointer;
-  white-space: nowrap;
 }
-.composer-context-meter__label { color: var(--meter-ink); font-size: 14px; font-weight: 550; }
-.composer-context-meter__effort { gap: 4px; }
+.composer-context-meter__trigger { position: relative; width: 42px; height: 42px; padding: 0; border-radius: 50%; justify-content: center; }
+.composer-context-meter__label { position: absolute; color: var(--meter-ink); font-size: 10px; font-weight: 600; }
+.composer-context-meter__effort { padding: 8px 10px; border-radius: 8px; font-size: 12px; }
 .composer-context-meter button:hover,
 .composer-context-meter button[aria-expanded="true"],
 .composer-context-meter__row[aria-pressed="true"] { color: var(--text); }
 .composer-context-meter button:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-.composer-context-meter__dial { width: 32px; height: 32px; flex: none; }
+.composer-context-meter__dial { width: 42px; height: 42px; flex: none; }
 .composer-context-meter__dial line { stroke: var(--meter-track); stroke-width: 2.875; stroke-linecap: round; }
 .composer-context-meter__panel {
   position: absolute;
@@ -178,3 +167,10 @@
   animation: none;
 }
 .composer-context-meter__panel[aria-hidden="true"] * { visibility: hidden !important; }
+
+#sidebar-context .composer-context-meter__panel {
+  left: 0;
+  right: auto;
+  bottom: calc(100% + 8px);
+  transform-origin: bottom left;
+}
