@@ -1,6 +1,6 @@
 # KOVA AGENT — Evals & Benchmarks Lab
 
-Owner: `@hsaif2208-a11y` (`evals/` lane, [Issue #4](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/4)).
+Owner: `@hsaif2208-a11y` (`evals/` lane, [Issue #4](https://github.com/OQVIAN-GROUP/KOVA-WORK/issues/4)).
 
 > Issue #4 closeout index (deliverables, merged PRs, evidence, follow-ups): [`../skills/ISSUE-4-CLOSEOUT.md`](../skills/ISSUE-4-CLOSEOUT.md).
 
@@ -152,6 +152,30 @@ Reads completed `results` (skips `status: "blocked"` probes), maps each task via
 ## Baseline
 
 See [`baselines/context-baseline.md`](baselines/context-baseline.md) for the recorded cold/cached `ox_repo_map` timings, files scanned, repo-map bytes, and `ox_trim_output` byte savings, plus the raw JSON in [`baselines/context-baseline.json`](baselines/context-baseline.json).
+
+## Platform CLI smoke (v0.10+, Issue #491)
+
+`platform_cli_smoke.py` is a dependency-free (Python 3 stdlib) reproducible check for the headless `kova` CLI surface added across the v0.10 platform work (`kova acp`, `kova login`, `kova skill`, `kova mcp`, `kova bug-report`, `kova stats`; #478–#482).
+
+```bash
+# Auto-discovers the binary (KOVA_BIN, CARGO_TARGET_DIR/{debug,release},
+# src-tauri/target/{debug,release}, or kova on PATH):
+python3 evals/platform_cli_smoke.py
+
+# Explicit binary + machine-readable report:
+python3 evals/platform_cli_smoke.py --kova-bin src-tauri/target/debug/kova \
+  --json-out automations/evidence/issue491-platform-cli-smoke.json
+
+# Also run the #481 OAuth loopback mock-HTTP tests and #480 background-subagent
+# Rust tests through cargo (slow; needs a built test profile):
+python3 evals/platform_cli_smoke.py --rust-harness
+```
+
+Offline checks (all must PASS): `kova doctor`; `--help` lists `acp/login/skill/mcp/bug-report/stats`; `skill list --json`; `mcp list/add/list` against a throwaway workspace (verifies `.kova/mcp.json`); `bug-report` redacted JSON bundle; `stats --json`; and an **ACP loopback harness** that spawns `kova acp` and completes a JSON-RPC `initialize` handshake over NDJSON stdio.
+
+`kova login openrouter|github` is recorded **BLOCKED** by default: the live flows are interactive (browser PKCE / GitHub device flow) and need a client id + human. The protocol success/pending/denied paths are covered by the injectable loopback mock-HTTP Rust tests from #481, and background-subagent safety by the #480 tests — run them with `--rust-harness` (or `KOVA_RUST_HARNESS=1`); a missing cargo/toolchain is reported BLOCKED, never faked.
+
+A real recorded run (Windows 11, debug `kova.exe` v0.10.4, 2026-01-02) is saved as `automations/evidence/issue491-platform-cli-smoke.json`; the `--rust-harness` run is `issue491-platform-cli-smoke-rust.json`.
 
 ## Contributing
 

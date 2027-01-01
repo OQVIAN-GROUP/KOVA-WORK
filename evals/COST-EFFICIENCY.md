@@ -1,6 +1,6 @@
 # KOVA AGENT — Cost-per-Task Efficiency Tracker
 
-Owner: `@hsaif2208-a11y` (Skills/Evals Lab lane, [Issue #82](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/82)). Pairs with the [Weekly Model Scoreboard](SCOREBOARD.md) / Issue #66 and reuses its raw run telemetry in [`scoreboard/runs/`](scoreboard/runs/).
+Owner: `@hsaif2208-a11y` (Skills/Evals Lab lane, [Issue #82](https://github.com/OQVIAN-GROUP/KOVA-WORK/issues/82)). Pairs with the [Weekly Model Scoreboard](SCOREBOARD.md) / Issue #66 and reuses its raw run telemetry in [`scoreboard/runs/`](scoreboard/runs/).
 
 **Goal:** track real token usage, latency, turns, pass/fail, and cost USD per task type so the team knows which model tier to pick for small edits, bug fixes, multi-file refactors, and reviews.
 

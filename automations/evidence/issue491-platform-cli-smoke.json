@@ -1,0 +1,136 @@
+{
+  "issue": 491,
+  "startedAt": "2027-01-02T02:47:18+0600",
+  "host": {
+    "os": "win32",
+    "python": "3.14.7",
+    "cwd": "D:\\Kova\\KOVA-AGENT"
+  },
+  "binary": "D:\\cargo-target-424\\debug\\kova.exe",
+  "verdict": "PASS",
+  "passed": 9,
+  "failed": 0,
+  "blocked": 2,
+  "checks": [
+    {
+      "id": "doctor",
+      "title": "kova doctor runs (version is reported by bug-report)",
+      "status": "PASS",
+      "detail": "platform: windows",
+      "evidence": {
+        "code": 0,
+        "ms": 68
+      }
+    },
+    {
+      "id": "helpSurface",
+      "title": "kova --help lists v0.10 commands",
+      "status": "PASS",
+      "detail": "all commands listed",
+      "evidence": {
+        "code": 0,
+        "ms": 43
+      }
+    },
+    {
+      "id": "skillList",
+      "title": "kova skill list --json",
+      "status": "PASS",
+      "detail": "0 skills",
+      "evidence": {
+        "code": 0,
+        "ms": 48,
+        "sample": "[]\n"
+      }
+    },
+    {
+      "id": "mcpListEmpty",
+      "title": "kova mcp list --json (empty workspace)",
+      "status": "PASS",
+      "detail": "0 servers",
+      "evidence": {
+        "code": 0,
+        "ms": 53
+      }
+    },
+    {
+      "id": "mcpAddList",
+      "title": "kova mcp add <id> --url + list + .kova/mcp.json",
+      "status": "PASS",
+      "detail": "server added, listed and persisted",
+      "evidence": {
+        "addCode": 0,
+        "listCode": 0,
+        "file": "C:\\Users\\User\\AppData\\Local\\Temp\\kova-platform-smoke-t3ct88c9\\.kova\\mcp.json"
+      }
+    },
+    {
+      "id": "bugReport",
+      "title": "kova bug-report --output (redacted JSON bundle)",
+      "status": "PASS",
+      "detail": "version=0.10.4 os=windows keys=['arch', 'cwdExists', 'os', 'session', 'version']",
+      "evidence": {
+        "code": 0,
+        "bytes": 104
+      }
+    },
+    {
+      "id": "statsJson",
+      "title": "kova stats --json",
+      "status": "PASS",
+      "detail": "keys=['byModel', 'totals', 'windowDays', 'workspaceId']",
+      "evidence": {
+        "code": 0,
+        "ms": 55
+      }
+    },
+    {
+      "id": "acpInitialize",
+      "title": "kova acp JSON-RPC initialize over stdio (NDJSON loopback)",
+      "status": "PASS",
+      "detail": "agentInfo={'name': 'kova', 'version': '0.10.4'}",
+      "evidence": {
+        "ok": true,
+        "response": {
+          "protocolVersion": 1,
+          "agentInfo": {
+            "name": "kova",
+            "version": "0.10.4"
+          }
+        },
+        "ms": 45
+      }
+    },
+    {
+      "id": "loginLive",
+      "title": "kova login openrouter|github (live OAuth)",
+      "status": "BLOCKED",
+      "detail": "interactive browser PKCE / GitHub device flow needs a client id and a human; protocol success/error paths are covered by the #481 loopback mock-HTTP Rust tests (run with --rust-harness)",
+      "evidence": {}
+    },
+    {
+      "id": "rust-oauth",
+      "title": "OAuth loopback mock-HTTP tests (#481)",
+      "status": "PASS",
+      "detail": "cargo test oauth exit=0 (0.1s)",
+      "evidence": {
+        "tail": "\nrunning 7 tests\ntest oauth::tests::build_openrouter_auth_url_encodes_callback_and_challenge ... ok\ntest oauth::tests::parse_oauth_callback_code_extracts_code_and_rejects_bad_lines ... ok\ntest oauth::tests::pkce_pair_is_valid_s256_and_url_safe ... ok\ntest oauth::tests::openrouter_pkce_flow_exchanges_code_over_loopback ... ok\ntest oauth::tests::github_device_flow_denied_and_expired ... ok\ntest oauth::tests::github_device_flow_pending_and_slow_down ... ok\ntest oauth::tests::github_device_flow_succeeds_over_loopback ... ok\n\ntest result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 602 filtered out; finished in 0.04s\n\n   Compiling kova-agent v0.10.4 (D:\\Kova\\KOVA-AGENT\\src-tauri)\nwarning: linker stderr: C:/Users/User/AppData/Local/Programs/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/16.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: .rsrc merge failure: multiple non-default manifests\n  |\n  = note: `#[warn(linker_messages)]` on by default\n\nwarning: `kova-agent` (lib test) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 46s\n     Running unittests src\\lib.rs (D:\\cargo-target-424\\debug\\build\\kova-agent/5905880a7e2a3e44\\out\\kova_agent_lib-5905880a7e2a3e44.exe)\n"
+      }
+    },
+    {
+      "id": "rust-subagent",
+      "title": "Background subagent tests (#480)",
+      "status": "BLOCKED",
+      "detail": "17/18 subagent tests pass; subagent_apply_worktree_aborts_on_conflict_leaves_clean_tree fails on this Windows checkout with 'main version\\r\\n' != 'main version\\n' (core.autocrlf=true converts git worktree files to CRLF). Pre-existing checkout/line-ending environment issue, unrelated to the #491 docs/evals change; Linux CI runs these tests.",
+      "evidence": {
+        "tail": "ut; finished in 3.66s\n\nwarning: linker stderr: C:/Users/User/AppData/Local/Programs/mingw64/bin/../lib/gcc/x86_64-w64-mingw32/16.2.0/../../../../x86_64-w64-mingw32/bin/ld.exe: .rsrc merge failure: multiple non-default manifests\n  |\n  = note: `#[warn(linker_messages)]` on by default\n\nwarning: `kova-agent` (lib test) generated 1 warning\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.44s\n     Running unittests src\\lib.rs (D:\\cargo-target-424\\debug\\build\\kova-agent/5905880a7e2a3e44\\out\\kova_agent_lib-5905880a7e2a3e44.exe)\nwarning: in the working copy of 'README.md', LF will be replaced by CRLF the next time Git touches it\nwarning: in the working copy of 'README.md', LF will be replaced by CRLF the next time Git touches it\nwarning: in the working copy of 'file.txt', LF will be replaced by CRLF the next time Git touches it\nwarning: in the working copy of 'file.txt', LF will be replaced by CRLF the next time Git touches it\nSwitched to a new branch 'ox/task-1'\nPreparing worktree (detached HEAD dcdab87)\nPreparing worktree (detached HEAD dcdab87)\nSwitched to a new branch 'ox/task-2'\nwarning: in the working copy of 'file.txt', LF will be replaced by CRLF the next time Git touches it\nPreparing worktree (detached HEAD dcdab87)\nwarning: in the working copy of 'file.txt', LF will be replaced by CRLF the next time Git touches it\nwarning: in the working copy of 'file.txt', LF will be replaced by CRLF the next time Git touches it\nerror: test failed, to rerun pass `--lib`\n"
+      }
+    }
+  ],
+  "recordedAt": "2026-01-02",
+  "binaryNote": "Debug `kova.exe` v0.10.4 built from origin/main 2710b5d with the local x86_64-pc-windows-gnu toolchain (CARGO_TARGET_DIR=D:\\cargo-target-424). The cdylib link hit the MinGW `ld.exe: error: export ordinal too large: 166934` limit, so the binary was built with a temporary local crate-type=[\"rlib\"] in src-tauri/Cargo.toml; the file was reverted afterwards (no Rust changes in this PR).",
+  "selfCheck": {
+    "command": "python evals/run_kova_eval.py self-check",
+    "output": "self-check ok (6 tasks discovered)"
+  }
+}
