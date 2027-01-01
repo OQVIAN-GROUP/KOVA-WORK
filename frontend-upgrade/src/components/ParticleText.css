@@ -5,11 +5,12 @@
   width: 100%;
   height: clamp(7rem, 24vw, 22.5rem);
   max-height: 360px;
-  color: inherit;
+  color: color-mix(in srgb, var(--text) 18%, transparent);
   font-size: clamp(3.5rem, 13vw, 9rem);
   font-weight: 800;
   line-height: 1;
   text-align: center;
+  pointer-events: none;
 }
 .particle-text__label {
   position: absolute;
@@ -25,16 +26,12 @@
   width: 100%;
   height: 100%;
   opacity: 0;
-  filter: drop-shadow(0 0 5px color-mix(in srgb, currentColor 22%, transparent));
 }
-.particle-text[data-ready] canvas { opacity: 1; }
-.particle-text[data-ready] .particle-text__label {
-  clip-path: inset(50%);
-  overflow: hidden;
-}
+.particle-text[data-animating] canvas { opacity: calc(1 - var(--particle-fade, 0)); }
+.particle-text[data-animating] .particle-text__label { opacity: var(--particle-fade, 0); }
 @media (prefers-reduced-motion: reduce) {
-  .particle-text[data-ready] canvas { opacity: 0; }
-  .particle-text[data-ready] .particle-text__label { clip-path: none; overflow: visible; }
+  .particle-text[data-animating] canvas { opacity: 0; }
+  .particle-text[data-animating] .particle-text__label { opacity: 1; }
 }
-[data-reduced-motion="true"] .particle-text[data-ready] canvas { opacity: 0; }
-[data-reduced-motion="true"] .particle-text[data-ready] .particle-text__label { clip-path: none; overflow: visible; }
+[data-reduced-motion="true"] .particle-text[data-animating] canvas { opacity: 0; }
+[data-reduced-motion="true"] .particle-text[data-animating] .particle-text__label { opacity: 1; }

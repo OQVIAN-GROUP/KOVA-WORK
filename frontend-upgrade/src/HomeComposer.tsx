@@ -1,7 +1,8 @@
+import { createPortal } from 'react-dom';
 import { nextPermissionMode } from './engineRouting';
 import { selectedContextUsage, type SessionContextUsage } from './contextGauge';
 import { KOVA_EFFORT_LEVELS, modelEfforts, resolveModelEffort, withEffortGuidance } from './lastModel';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import {
   Attachment01Icon,
@@ -28,7 +29,7 @@ import { firstReadyModel } from './firstModel';
 import { fetchLocalDiscoveredModels, localProviderLabel } from './providersLocalDiscovery';
 import { PROVIDERS_CHANGED_EVENT } from './connectProviderLogic';
 import { DEFAULT_LAST_MODEL, UNCONFIGURED_MODEL, selectionFromPromptModel, type LastModelSelection } from './lastModel';
-import { TRUSTED_REPOS_CHANGED_EVENT, findMatchingFolder, loadLastFolder, pickAndTrustFolder } from './pickFolder';
+import { TRUSTED_REPOS_CHANGED_EVENT, watchProject, pickAndTrustFolder } from './pickFolder';
 import { getWorktreeHealth, type WorktreeHealth } from './engineRuntimeIpc';
 import { formatBranchPill, parseWorktreeHealth } from './branchPill';
 import type { CapabilitiesState } from './capabilities';
@@ -373,6 +374,7 @@ export default function HomeComposer({
   const [starting, setStarting] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [dynamicSources, setDynamicSources] = useState<PromptBarSource[]>([]);
+  const [searchingFiles, setSearchingFiles] = useState(false);
   const [workspaceFileSources, setWorkspaceFileSources] = useState<PromptBarSource[]>([]);
   const [customCommandRows, setCustomCommandRows] = useState<PromptBarCommand[]>([]);
   const [liveModels, setLiveModels] = useState<PromptBarModel[]>([]);
@@ -382,7 +384,6 @@ export default function HomeComposer({
   const [catalogStatuses, setCatalogStatuses] = useState<ProviderCatalogStatus[]>([]);
   const [permOpen, setPermOpen] = useState(false);
   const [activeFolder, setActiveFolder] = useState('');
-  const [folderTrusted, setFolderTrusted] = useState(true);
   const [worktreeHealth, setWorktreeHealth] = useState<WorktreeHealth | null>(null);
   const [pickingFolder, setPickingFolder] = useState(false);
   const permRef = useRef<HTMLDivElement>(null);
@@ -408,46 +409,9 @@ export default function HomeComposer({
   }, [draft]);
 
   useEffect(() => {
-    if (!available) return;
-    let alive = true;
-    const refreshFolder = (ev?: Event) => {
-      const selected = (ev as CustomEvent<{ selected?: string }> | undefined)?.detail?.selected;
-      if (selected) {
-        setActiveFolder(selected);
-        setFolderTrusted(true);
-        return;
-      }
-      invoke<string[]>('harness_trusted_repos_list').then(list => {
-        if (!alive) return;
-        if (Array.isArray(list) && list.length > 0) {
-          const saved = loadLastFolder();
-          setActiveFolder(prev => {
-            if (prev) {
-              const matched = findMatchingFolder(list, prev);
-              if (matched) return matched;
-            }
-            if (saved) {
-              const matched = findMatchingFolder(list, saved);
-              if (matched) return matched;
-            }
-            return '';
-          });
-          setFolderTrusted(true);
-        } else {
-          setActiveFolder('');
-          setFolderTrusted(false);
-        }
-      }, () => {});
-    };
-    refreshFolder();
-    window.addEventListener(TRUSTED_REPOS_CHANGED_EVENT, refreshFolder);
-    window.addEventListener('focus', refreshFolder);
-    return () => {
-      alive = false;
-      window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, refreshFolder);
-      window.removeEventListener('focus', refreshFolder);
-    };
-  }, [available]);
+    if (available && workspaceId) return watchProject(workspaceId, setActiveFolder);
+    setActiveFolder('');
+  }, [available, workspaceId]);
 
   useEffect(() => {
     if (!savedModel || savedModel.engineProviderId !== 'opencode-zen') return;
@@ -469,11 +433,7 @@ export default function HomeComposer({
     setPickingFolder(true);
     setNotice('');
     try {
-      const selected = await pickAndTrustFolder(activeFolder);
-      if (selected) {
-        setActiveFolder(selected);
-        setFolderTrusted(true);
-      }
+      if (workspaceId) await pickAndTrustFolder(activeFolder, workspaceId);
     } catch (reason) {
       setNotice(errorMessage(reason));
     } finally {
@@ -594,10 +554,8 @@ export default function HomeComposer({
 
   useEffect(() => {
     const clean = activeFolder.trim();
-    if (!available || !clean) {
-      setWorkspaceFileSources([]);
-      return;
-    }
+    setWorkspaceFileSources([]);
+    if (!searchingFiles || !available || !clean || capabilities?.files === false) return;
     let alive = true;
     const refreshFiles = () => {
       void invoke<string[]>('engine_workspace_files', { repoCwd: clean, limit: 2000 })
@@ -619,19 +577,17 @@ export default function HomeComposer({
     };
     refreshFiles();
     window.addEventListener('focus', refreshFiles);
-    window.addEventListener(TRUSTED_REPOS_CHANGED_EVENT, refreshFiles);
     return () => {
       alive = false;
       window.removeEventListener('focus', refreshFiles);
-      window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, refreshFiles);
     };
-  }, [available, activeFolder]);
+  }, [available, activeFolder, searchingFiles, capabilities?.files]);
 
   const branchPill = useMemo(() => formatBranchPill(worktreeHealth), [worktreeHealth]);
 
   useEffect(() => {
     const clean = activeFolder.trim();
-    if (!available || !clean || !folderTrusted) {
+    if (!available || !clean) {
       setWorktreeHealth(null);
       return;
     }
@@ -654,7 +610,7 @@ export default function HomeComposer({
       window.removeEventListener('focus', refresh);
       window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, refresh);
     };
-  }, [available, activeFolder, folderTrusted, externalBusy]);
+  }, [available, activeFolder, externalBusy]);
 
   const customCommandsActive = draft.startsWith('/');
   useEffect(() => {
@@ -1157,7 +1113,7 @@ export default function HomeComposer({
       type="button"
       className={`kova-meta-chip kova-meta-chip--folder${!activeFolder ? ' kova-meta-chip--required' : ''}`}
       disabled={pickingFolder}
-      title={activeFolder ? `${activeFolder}${folderTrusted ? '' : ' (not trusted yet)'} — click to change folder` : 'Select project folder'}
+      title={activeFolder ? `${activeFolder} — click to change folder` : 'Select project folder'}
       onClick={() => void chooseFolder()}
     >
       <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1196,8 +1152,15 @@ export default function HomeComposer({
     )
   );
 
+  const metaRef = useRef<HTMLDivElement>(null);
+  const [meterTarget, setMeterTarget] = useState<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const target = metaRef.current?.closest('.floating-agent-panel') ? null : document.getElementById('sidebar-context');
+    setMeterTarget(target);
+  }, []);
+
   const composerMeta = (
-    <div className="kova-composer-meta">
+    <div className="kova-composer-meta" ref={metaRef}>
       <div className="kova-composer-meta-left">
         {!compactContext && <span className="kova-meta-chip kova-meta-chip--static">
           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -1213,7 +1176,7 @@ export default function HomeComposer({
         const modelId = enabledRoutes.find(route => route.id === selectedModelKey)?.model ?? selectedModelKey.split('::')[1];
         const usage = selectedContextUsage(selectedModelKey, modelId || selectedModelKey, sessionUsage);
         if (!usage) return null;
-        return (
+        const meter = (
           <ComposerContextMeter key={selectedModelKey} {...usage}
             {...(!sessionUsage ? { used: 0, breakdown: [0, 0, 0, 0] } : {})} effort={selectedEffort}
             effortGuidance={selectedDirectRoute || resolveModelEffort(selectedModelKey, selectedEffort).guidance
@@ -1231,6 +1194,7 @@ export default function HomeComposer({
             </>}
           </ComposerContextMeter>
         );
+        return meterTarget ? createPortal(meter, meterTarget) : meter;
       })()}
     </div>
   );
@@ -1263,16 +1227,6 @@ export default function HomeComposer({
     <input ref={file} type="file" accept="image/*,text/*,.md,.json,.csv,.ts,.tsx,.js,.py,.yaml,.yml" hidden
       onChange={event => { void readFile(event.target.files?.[0]); event.target.value = ''; }} />
     {!externalBusy && !starting && !running && !run && welcome}
-    {!externalBusy && !starting && !running && !run && welcome && !draft.trim() && (
-      <div className="kova-starter-prompts" aria-label="Starter prompts">
-        {[
-          ['Explore a codebase', 'Explore this codebase and explain its architecture.'],
-          ['Fix a bug', 'Help me investigate and fix a bug in this project.'],
-          ['Build a feature', 'Help me plan and implement a new feature.'],
-          ['Review changes', 'Review the current changes for bugs and risks.'],
-        ].map(([label, prompt]) => <button key={label} type="button" onClick={() => setDraft(prompt)}>{label}</button>)}
-      </div>
-    )}
     {folderAbove && folderControl}
     {compactContext && composerStatus}
     {personas.length > 0 && <label className="kova-persona-picker">Agent persona
@@ -1282,6 +1236,7 @@ export default function HomeComposer({
       </select>
     </label>}
     <PromptBar effortInFooter value={draft} onChange={setDraft} placeholder={placeholder}
+      onFileSearchChange={setSearchingFiles}
       sources={sources} commands={visibleCommands} models={promptModels} catalogStatuses={catalogStatuses} modelStatus={[modelsStatus, available && routeLoadError ? `Direct completion routes unavailable (${routeLoadError}).` : ''].filter(Boolean).join(' ')} defaultModel={selectedModelKey}
       busy={running || cancelling || externalBusy}
       onSend={(text, detail) => sendWithCustom(text, detail.attachments, detail.model, selectedEffort)}

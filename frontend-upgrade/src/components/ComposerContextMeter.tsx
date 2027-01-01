@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronUp, Info } from 'lucide-react';
+import { ChevronUp, Info } from 'lucide-react';
 import './ComposerContextMeter.css';
 
 type Props = {
@@ -24,7 +24,6 @@ export default function ComposerContextMeter({ used, max, estimated, compacting,
   const [guidanceOpen, setGuidanceOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const usageTrigger = useRef<HTMLButtonElement>(null);
-  const effortTrigger = useRef<HTMLButtonElement>(null);
   const panel = useRef<HTMLDivElement>(null);
   const effortPanel = useRef<HTMLDivElement>(null);
   const restoreFocus = useRef<HTMLButtonElement | null>(null);
@@ -45,7 +44,7 @@ export default function ComposerContextMeter({ used, max, estimated, compacting,
     setHover(null);
     setPinned(null);
     setGuidanceOpen(false);
-    restoreFocus.current = (view === 'effort' ? effortTrigger : usageTrigger).current;
+    restoreFocus.current = usageTrigger.current;
   };
   const toggle = (next: 'usage' | 'effort') => {
     if (view === next) close();
@@ -119,15 +118,10 @@ export default function ComposerContextMeter({ used, max, estimated, compacting,
           aria-label={`Context usage: ${pct === null ? 'unavailable' : `${pct}%`}${overLimit ? ', over capacity' : ''}`}
           aria-haspopup="dialog" aria-expanded={view === 'usage'} aria-controls={view === 'usage' ? id : undefined}
           onClick={() => toggle('usage')}>
-          {dial()}<span className="composer-context-meter__label">
-            {compacting ? 'Compacting…' : pct === null ? 'Context' : `${pct}% used`}
+          {dial()}<span className="composer-context-meter__label" aria-hidden="true">
+            {pct === null ? '—' : `${pct}%`}
           </span>
         </button>
-        {effort && <button type="button" className="composer-context-meter__effort" ref={effortTrigger}
-          aria-label={`Reasoning effort: ${effort}`} aria-haspopup="dialog" aria-expanded={view === 'effort'}
-          aria-controls={`${id}-effort`} onClick={() => toggle('effort')}>
-          ({effort}) <ChevronDown size={14} aria-hidden="true" />
-        </button>}
       </div>
       {view === 'usage' && <div className="composer-context-meter__panel" data-view="usage" id={id} ref={panel} tabIndex={-1}
         role="dialog" aria-label="Context usage">
@@ -163,6 +157,9 @@ export default function ComposerContextMeter({ used, max, estimated, compacting,
             <p className="composer-context-meter__alert" role="alert">Context window is over capacity.</p>}
           {compacting && <p className="composer-context-meter__guidance" role="status">Compacting context…</p>}
           {usageActions}
+          {effort && <button type="button" className="composer-context-meter__effort" onClick={() => toggle('effort')}>
+            Reasoning effort · {effort}
+          </button>}
       </div>}
       {effort && <div className="composer-context-meter__panel" data-view="effort" id={`${id}-effort`} ref={effortPanel}
         tabIndex={-1} role="dialog" aria-label="Reasoning effort" aria-hidden={view !== 'effort'}>

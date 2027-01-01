@@ -1,5 +1,7 @@
+import { loadWorkspaceProjects, loadWorkspaceProject, migrateLegacyWorkspaceProject, selectWorkspaceProject } from './workspaceProjects';
+import { findMatchingFolder, emitTrustedReposChanged } from './pickFolder';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { buildStatBatchPaths, formatFileBytes, parseStatManyResult } from './fsStatBatch';
+import { formatFileBytes } from './fsStatBatch';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { ArrowLeft01Icon, ArrowRight01Icon, ReloadIcon } from '@hugeicons/core-free-icons';
@@ -89,6 +91,7 @@ export function MiniPipIcon({ size = 15 }: { size?: number }) {
 }
 
 export default function KovaWorkbench({
+  workspaceId,
   open,
   widthMode,
   widthPx = widthMode === 'wide' ? 680 : 500,
@@ -108,6 +111,7 @@ export default function KovaWorkbench({
   suppressBrowser = false,
   focusFile = null,
 }: {
+  workspaceId: string;
   open: boolean;
   widthMode: WorkbenchWidthMode;
   widthPx?: number;
@@ -125,7 +129,7 @@ export default function KovaWorkbench({
   capabilities: CapabilitiesState;
   onResizeWidth?: (px: number) => void;
   suppressBrowser?: boolean;
-  focusFile?: { path: string; token: number; line?: number } | null;
+  focusFile?: { root?: string; path: string; token: number; line?: number } | null;
 }) {
   const activeTab: WorkbenchTab | null = activeView === 'launcher' ? null : activeView === 'diff' ? 'changes' : activeView;
   const diffOpen = activeView === 'changes' || activeView === 'diff';
@@ -133,6 +137,7 @@ export default function KovaWorkbench({
   const available = isTauri();
   const [repos, setRepos] = useState<string[]>([]);
   const [repoCwd, setRepoCwd] = useState('');
+  const [repoWorkspace, setRepoWorkspace] = useState('');
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
 
   // Browser state
@@ -171,6 +176,8 @@ export default function KovaWorkbench({
   const [browseDir, setBrowseDir] = useState('');
   const [entries, setEntries] = useState<DirEntryInfo[]>([]);
   const [filesLoading, setFilesLoading] = useState(false);
+  const directoryRequest = useRef(0);
+  const previewRequest = useRef(0);
   const [previewPath, setPreviewPath] = useState('');
   const [previewText, setPreviewText] = useState('');
   const [filesErr, setFilesErr] = useState('');
@@ -206,12 +213,27 @@ export default function KovaWorkbench({
       },
       () => {},
     );
+    return () => { alive = false; };
+  }, [available]);
+
+  useEffect(() => {
+    if (!available) return;
+    let alive = true;
+    let request = 0;
+    setRepoWorkspace('');
+    setRepos([]);
+    setRepoCwd('');
     const loadRepos = () => {
+      const current = ++request;
       invoke<string[]>('harness_trusted_repos_list').then(list => {
-        if (!alive) return;
+        if (!alive || current !== request) return;
         if (Array.isArray(list)) {
+          migrateLegacyWorkspaceProject(workspaceId, list);
+          const paths = loadWorkspaceProjects(workspaceId);
+          list = list.filter(path => findMatchingFolder(paths, path));
           setRepos(list);
-          setRepoCwd(prev => (prev && list.includes(prev) ? prev : list[0] ?? ''));
+          setRepoCwd(findMatchingFolder(list, loadWorkspaceProject(workspaceId)) ?? list[0] ?? '');
+          setRepoWorkspace(workspaceId);
         }
       }, () => {});
     };
@@ -221,16 +243,12 @@ export default function KovaWorkbench({
       alive = false;
       window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, loadRepos);
     };
-  }, [available, open]);
+  }, [available, workspaceId]);
 
   async function chooseRepoFolder() {
     if (!available) return;
     try {
-      const selected = await pickAndTrustFolder(repoCwd);
-      if (selected) {
-        setRepoCwd(selected);
-        setRepos(prev => (prev.includes(selected) ? prev : [...prev, selected]));
-      }
+      await pickAndTrustFolder(repoCwd, workspaceId);
     } catch (err) {
       setFilesErr(String(err));
       setDiffErr(String(err));
@@ -364,7 +382,7 @@ export default function KovaWorkbench({
     event.preventDefault();
     event.currentTarget.focus({ preventScroll: true });
     event.currentTarget.setPointerCapture(event.pointerId);
-    dragStartRef.current = { pointerId: event.pointerId, x: event.clientX, width: widthPx };
+    dragStartRef.current = { pointerId: event.pointerId, x: event.clientX, width: event.currentTarget.parentElement?.getBoundingClientRect().width ?? widthPx };
     setResizing(true);
   }
 
@@ -633,49 +651,55 @@ export default function KovaWorkbench({
 
   const loadDir = useCallback(async (dir: string) => {
     if (!available || !dir) return;
+    const request = ++directoryRequest.current;
+    ++previewRequest.current;
+    setPreviewPath('');
+    setPreviewText('');
     setFilesLoading(true);
     setFilesErr('');
     try {
       const list = await invoke<DirEntryInfo[]>('fs_list_dir', { dir });
+      if (request !== directoryRequest.current) return;
       const items = Array.isArray(list) ? list : [];
       setBrowseDir(dir);
       setEntries(items);
-      const batchPaths = buildStatBatchPaths(items);
-      if (batchPaths.length > 0) {
-        void invoke<unknown>('fs_stat_many', { paths: batchPaths })
-          .then(raw => {
-            const stats = parseStatManyResult(raw);
-            if (stats.size === 0) return;
-            setEntries(prev => prev.map(entry => {
-              const info = stats.get(entry.path);
-              return info ? { ...entry, size: info.size } : entry;
-            }));
-          })
-          .catch(() => {});
-      }
     } catch (err) {
-      setFilesErr(String(err));
+      if (request === directoryRequest.current) setFilesErr(String(err));
     } finally {
-      setFilesLoading(false);
+      if (request === directoryRequest.current) setFilesLoading(false);
     }
   }, [available]);
 
+  useLayoutEffect(() => {
+    ++directoryRequest.current;
+    ++previewRequest.current;
+    setBrowseDir('');
+    setEntries([]);
+    setPreviewPath('');
+    setPreviewText('');
+    setFilesErr('');
+    setFilesLoading(false);
+    return () => { ++directoryRequest.current; ++previewRequest.current; };
+  }, [workspaceId, repoCwd, open, activeTab]);
+
   useEffect(() => {
-    if (open && activeTab === 'files' && available && repoCwd) {
-      setPreviewPath('');
-      setPreviewText('');
+    if (open && activeTab === 'files' && available && repoCwd && repoWorkspace === workspaceId) {
       void loadDir(repoCwd);
     }
-  }, [open, activeTab, available, repoCwd, loadDir]);
+  }, [open, activeTab, available, repoCwd, repoWorkspace, workspaceId, loadDir]);
 
   async function openFile(entry: DirEntryInfo) {
     if (entry.isDir) {
       void loadDir(entry.path);
       return;
     }
+    const request = ++previewRequest.current;
+    setPreviewPath('');
+    setPreviewText('');
     setFilesErr('');
     try {
       const text = await invoke<string>('fs_read_text', { path: entry.path });
+      if (request !== previewRequest.current) return;
       setPreviewPath(entry.path);
       setPreviewText(
         text.length > MAX_FILE_PREVIEW_CHARS
@@ -683,7 +707,7 @@ export default function KovaWorkbench({
           : text,
       );
     } catch (err) {
-      setFilesErr(String(err));
+      if (request === previewRequest.current) setFilesErr(String(err));
     }
   }
 
@@ -727,17 +751,18 @@ export default function KovaWorkbench({
   ), [parsedDiffFiles]);
 
   useEffect(() => {
-    if (!focusFile || !open || activeTab !== 'files' || !repoCwd) return;
+    if (!focusFile || !open || activeTab !== 'files' || !repoCwd || repoWorkspace !== workspaceId) return;
+    if (focusFile.root && focusFile.root !== repoCwd) return;
     const root = repoCwd.replace(/\\/g, '/').replace(/\/$/, '');
     const path = focusFile.path.replace(/\\/g, '/');
     if (!path.startsWith(root + '/') || path.split('/').includes('..')) return;
     void openFile({ name: path.split('/').pop() || '', path, isDir: false, size: 0 });
   // File focus changes only when the requested destination changes.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusFile?.token, open, activeTab, repoCwd]);
+  }, [focusFile?.token, open, activeTab, repoCwd, repoWorkspace, workspaceId]);
 
   useEffect(() => {
-    if (!focusFile || handledFocusTokenRef.current === focusFile.token) return;
+    if (!focusFile || focusFile.root || handledFocusTokenRef.current === focusFile.token) return;
     handledFocusTokenRef.current = focusFile.token;
     setDeepLinkMissing(null);
     setDeepLinkPending(focusFile);
@@ -810,9 +835,14 @@ export default function KovaWorkbench({
   if (!open) return null;
 
   const repoPicker = available && (
-    repos.length > 0 ? (
+    repoWorkspace === workspaceId && repos.length > 0 ? (
       <div style={{ display: 'flex', gap: 6, flex: 1, minWidth: 0 }}>
-        <select className="kwb-select" aria-label="Trusted repo" value={repoCwd} onChange={e => setRepoCwd(e.target.value)}>
+        <select className="kwb-select" aria-label="Trusted repo" value={repoCwd} onChange={e => {
+          if (selectWorkspaceProject(workspaceId, e.target.value)) {
+            setRepoCwd(e.target.value);
+            emitTrustedReposChanged({ selected: e.target.value });
+          }
+        }}>
           {repos.map(r => <option key={r} value={r}>{r}</option>)}
         </select>
         <button type="button" className="kwb-btn" title="Choose another folder" onClick={() => void chooseRepoFolder()}>
@@ -908,7 +938,8 @@ export default function KovaWorkbench({
           onKeyDown={event => {
             if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return;
             event.preventDefault();
-            onResizeWidth(resizeWorkbenchPreference(widthPx, event.key === 'ArrowRight' ? 24 : -24, diffOpen));
+            const width = event.currentTarget.parentElement?.getBoundingClientRect().width ?? widthPx;
+            onResizeWidth(resizeWorkbenchPreference(width, event.key === 'ArrowRight' ? 24 : -24, diffOpen));
           }}
         />
       )}
@@ -1188,7 +1219,7 @@ export default function KovaWorkbench({
                 <strong>Workspace Files</strong>
                 <span>Read-only repo browsing runs inside the KOVA desktop app.</span>
               </div>
-            ) : !repoCwd ? (
+            ) : !repoCwd || repoWorkspace !== workspaceId ? (
               <div className="kwb-empty">
                 <strong>No folder selected</strong>
                 <span>Pick a local project folder to browse files safely.</span>

@@ -120,25 +120,6 @@
   width: 100%;
 }
 
-.app[data-kova-layout='start'] .chat-home-inner > .kova-prompt .prompt-bar::before,
-.app[data-kova-layout='start'] .chat-home-inner > .kova-prompt .prompt-bar::after {
-  content: '';
-  position: absolute;
-  z-index: -1;
-  inset: auto auto -6px 14px;
-  width: 25%;
-  height: 15px;
-  border: 1px solid var(--composer-edge);
-  border-radius: 0 0 0 12px;
-  mask-image: linear-gradient(to right, black 45%, transparent);
-  pointer-events: none;
-}
-
-.app[data-kova-layout='start'] .chat-home-inner > .kova-prompt .prompt-bar::after {
-  inset: auto auto -11px 22px;
-  width: 21%;
-}
-
 .app[data-kova-layout='start'] .chat-home-inner > .kova-prompt .kova-meta-chip--folder {
   display: flex;
   width: fit-content;
@@ -1972,10 +1953,13 @@
 }
 
 :root[data-chat-size="small"] .app .kova-run :is(.kova-md, .kova-msg-bubble),
-.sp-reading-sample[data-chat-size="small"] p { font-size: 13px; }
+.sp-reading-sample[data-chat-size="small"] p { font-size: 14px; }
+
+:root[data-chat-size="default"] .app .kova-run :is(.kova-md, .kova-msg-bubble),
+.sp-reading-sample[data-chat-size="default"] p { font-size: 16px; }
 
 :root[data-chat-size="large"] .app .kova-run :is(.kova-md, .kova-msg-bubble),
-.sp-reading-sample[data-chat-size="large"] p { font-size: 17px; }
+.sp-reading-sample[data-chat-size="large"] p { font-size: 18px; }
 
 :root[data-chat-spacing="compact"] .app .kova-run :is(.kova-md, .kova-msg-bubble),
 .sp-reading-sample[data-chat-spacing="compact"] p { line-height: 1.4; }
@@ -2053,21 +2037,3 @@
   .kova-background-dot { animation: kova-background-pulse 1.5s ease-in-out infinite; }
 }
 @keyframes kova-background-pulse { 50% { opacity: .4; } }
-
-.kova-starter-prompts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
-  gap: 8px;
-  margin: 12px 0;
-}
-.kova-starter-prompts button {
-  text-align: start;
-  padding: 10px 12px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  color: var(--text);
-  background: var(--surface);
-  font: inherit;
-  cursor: pointer;
-}
-.kova-starter-prompts button:hover { border-color: var(--accent, #688dff); }

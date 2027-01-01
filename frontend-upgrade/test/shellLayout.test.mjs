@@ -1,6 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { groupThreadsByDate, recentThreadAge, resolveShellLayout } from '../src/shellLayout.ts';
+
+test('tool controls sit below the titlebar and the workbench keeps a separate grid track', () => {
+  const main = readFileSync(new URL('../src/main.tsx', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../src/astra-shell.css', import.meta.url), 'utf8');
+  const header = main.match(/<header className="astra-header"[\s\S]*?<\/header>/)?.[0] ?? '';
+  assert.match(header, /className="window-actions"/);
+  assert.doesNotMatch(header, /<TeamTools/);
+  assert.match(main, /<\/header>\s*\{inChat && <div className="astra-toolstrip">\s*<TeamTools/);
+  assert.match(css, /grid-template-columns: minmax\(0, 1fr\) minmax\(0, min\(var\(--kwb-w\), 48%\)\)/);
+  assert.match(css, /grid-template-rows: minmax\(0, 46%\) minmax\(0, 1fr\)/);
+});
 
 test('shell follows the current surface, restoring focus after activity and tools', () => {
   const start = { inChat: true, inSettings: false, hasThread: false, busy: false, focused: false, workbench: null };

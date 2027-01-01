@@ -1,42 +1,39 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import { safeGetItem, safeSetItem } from './storage';
+import { findMatchingFolder } from './folderPaths';
+import { addWorkspaceProject, loadWorkspaceProject, migrateLegacyWorkspaceProject } from './workspaceProjects';
+export { findMatchingFolder, normalizeFolderPath } from './folderPaths';
 
 export const TRUSTED_REPOS_CHANGED_EVENT = 'kova:trusted-repos-changed';
-export const LAST_FOLDER_STORAGE_KEY = 'kova-last-folder';
 
 export type TrustedReposChangedDetail = {
   selected?: string;
   repos?: string[];
 };
 
-export function normalizeFolderPath(path: string): string {
-  let clean = path.trim().replace(/^(?:\\\\\?\\|\/\/\?\/)/, '').replace(/\\/g, '/');
-  if (clean.length > 1 && !/^[a-zA-Z]:\/$/.test(clean)) {
-    clean = clean.replace(/\/+$/, '');
-  }
-  if (/^[a-zA-Z]:\//.test(clean)) {
-    clean = clean.toLowerCase();
-  }
-  return clean;
-}
-
-export function findMatchingFolder(list: readonly string[], candidate: string): string | undefined {
-  if (!candidate.trim()) return undefined;
-  const target = normalizeFolderPath(candidate);
-  return list.find(entry => normalizeFolderPath(entry) === target);
-}
-
-export function loadLastFolder(): string {
-  return safeGetItem(LAST_FOLDER_STORAGE_KEY)?.trim() ?? '';
-}
-
-export function saveLastFolder(path: string): void {
-  const clean = path.trim();
-  if (clean) safeSetItem(LAST_FOLDER_STORAGE_KEY, clean);
+export function watchProject(workspaceId: string, update: (path: string) => void) {
+  let request = 0;
+  const refresh = () => {
+    const current = ++request;
+    const path = loadWorkspaceProject(workspaceId);
+    void invoke<string[]>('harness_trusted_repos_list').then(list => {
+      if (current !== request) return;
+      migrateLegacyWorkspaceProject(workspaceId, list);
+      const migratedPath = loadWorkspaceProject(workspaceId);
+      update(findMatchingFolder(list, migratedPath || path) ?? '');
+    }).catch(() => { if (current === request) update(''); });
+  };
+  update('');
+  refresh();
+  window.addEventListener(TRUSTED_REPOS_CHANGED_EVENT, refresh);
+  window.addEventListener('focus', refresh);
+  return () => {
+    ++request;
+    window.removeEventListener(TRUSTED_REPOS_CHANGED_EVENT, refresh);
+    window.removeEventListener('focus', refresh);
+  };
 }
 
 export function emitTrustedReposChanged(detail: TrustedReposChangedDetail = {}) {
-  if (detail.selected) saveLastFolder(detail.selected);
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new CustomEvent<TrustedReposChangedDetail>(TRUSTED_REPOS_CHANGED_EVENT, { detail }));
 }
@@ -57,12 +54,14 @@ export async function pickFolderOnly(initial?: string): Promise<string | null> {
  * Opens the native OS folder chooser, trusts the chosen folder in Rust, and
  * broadcasts `kova:trusted-repos-changed` so every view updates immediately.
  */
-export async function pickAndTrustFolder(initial?: string): Promise<string | null> {
+export async function pickAndTrustFolder(initial: string | undefined, workspaceId: string): Promise<string | null> {
   const selected = await pickFolderOnly(initial);
   if (!selected) return null;
   const updated = await invoke<string[]>('harness_trusted_repo_add', { path: selected });
   const list = Array.isArray(updated) ? updated : [];
-  const canonical = findMatchingFolder(list, selected) ?? (list[list.length - 1] ?? selected);
+  const canonical = findMatchingFolder(list, selected);
+  if (!canonical) throw new Error('Select the resolved location of this folder.');
+  addWorkspaceProject(workspaceId, canonical);
   emitTrustedReposChanged({ selected: canonical, repos: list });
   return canonical;
 }

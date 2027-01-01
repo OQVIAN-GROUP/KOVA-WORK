@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
 function loadFolderHelpers() {
-  const src = readFileSync(new URL('../src/pickFolder.ts', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../src/folderPaths.ts', import.meta.url), 'utf8');
   const norm = src.match(/export function normalizeFolderPath[\s\S]*?\n\}/)?.[0];
   const find = src.match(/export function findMatchingFolder[\s\S]*?\n\}/)?.[0];
-  assert.ok(norm && find, 'normalizeFolderPath and findMatchingFolder should be exported from pickFolder.ts');
+  assert.ok(norm && find, 'normalizeFolderPath and findMatchingFolder should be exported from folderPaths.ts');
   const js = `${norm}\n${find}`
     .replace(/export /g, '')
     .replace(/: readonly string\[\]/g, '')

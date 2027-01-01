@@ -576,26 +576,9 @@
 .astra-focus-tools > button:hover,
 .astra-focus-tools > button[aria-expanded="true"] { color: var(--text); background: var(--hover); }
 
-.astra-app[data-kova-layout="activity"] .astra-chat { grid-template-columns: 56px minmax(0, 1fr); }
-.astra-app[data-kova-layout="activity"] .astra-chat > .chat-home { grid-column: 2; }
-.astra-activity-rail {
-  grid-column: 1;
-  grid-row: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
-  padding: 20px 6px;
-  border-right: 1px solid var(--line);
-  background: var(--astra-deck);
-}
-
-.astra-app[data-workbench] .astra-chat { grid-template-columns: minmax(0, 1fr) minmax(0, min(var(--kwb-w), 52vw)); }
-.astra-app[data-kova-layout="browser"] .astra-chat {
-  grid-template-columns: minmax(0, 1fr) minmax(0, clamp(360px, calc(68vw + var(--kwb-w) - 500px), calc(100vw - 290px)));
-}
+.astra-app[data-workbench] .astra-chat { grid-template-columns: minmax(0, 1fr) minmax(0, min(var(--kwb-w), 48%)); }
 .astra-app[data-kova-layout="review"] .astra-chat {
-  grid-template-columns: minmax(0, clamp(360px, calc(62vw + var(--kwb-w) - 500px), calc(100vw - 320px))) minmax(0, 1fr);
+  grid-template-columns: minmax(0, min(var(--kwb-w), 48%)) minmax(0, 1fr);
 }
 
 .astra-app[data-workbench] .astra-chat > .chat-home { padding-inline: clamp(14px, 2.1vw, 33px); }
@@ -655,14 +638,18 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 34px;
   }
-  .astra-app[data-workbench] .astra-chat {
+  .astra-app[data-workbench] .astra-chat,
+  .astra-app[data-workbench][data-kova-layout="review"] .astra-chat {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 46%) minmax(0, 1fr);
   }
-  .astra-app[data-workbench] .astra-chat > .chat-home {
-    display: none;
+  .astra-app[data-workbench][data-kova-layout] .astra-chat > .chat-home {
+    grid-column: 1;
+    grid-row: 2;
   }
   .astra-app[data-workbench][data-kova-layout] .astra-chat > .kwb {
     grid-column: 1;
+    grid-row: 1;
     margin: 0;
     border: 0;
     border-radius: 0;
@@ -695,9 +682,7 @@
   .astra-header-actions .astra-dropdown > .astra-icon { width: 29px; min-width: 29px; padding: 0; }
   .astra-header-actions .kova-tool-icon { width: 22px; }
   .astra-header .kova-top-tools .ksp { right: -42px; }
-  .astra-app[data-kova-layout="activity"] .astra-chat { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .astra-app[data-kova-layout="activity"] .astra-chat > .chat-home { grid-column: 1; grid-row: 2; }
-  .astra-activity-rail { flex-direction: row; padding: 3px 12px; border-right: 0; border-bottom: 1px solid var(--line); }
+
 }
 
 @media (any-hover: none) {
@@ -723,11 +708,6 @@
   border-right: 1px solid var(--line);
   background: var(--astra-deck);
 }
-.astra-app[data-code-pane][data-kova-layout="activity"] .astra-chat {
-  grid-template-columns: 56px minmax(0, 340px) minmax(0, 1fr);
-}
-.astra-app[data-code-pane][data-kova-layout="activity"] .kova-file-pane { grid-column: 2; }
-.astra-app[data-code-pane][data-kova-layout="activity"] .astra-chat > .chat-home { grid-column: 3; }
 .kova-file-pane header, .kova-file-pane-actions {
   display: flex;
   align-items: center;
@@ -787,11 +767,7 @@
     width: min(380px, 90%);
     box-shadow: 6px 0 20px #0002;
   }
-  .astra-app[data-code-pane][data-kova-layout="activity"] .astra-chat {
-    grid-template-rows: auto minmax(0, 1fr);
-  }
-  .astra-app[data-code-pane][data-kova-layout="activity"] .astra-chat > .chat-home { grid-row: 2; }
-  .astra-app[data-code-pane][data-kova-layout="activity"] .kova-file-pane { top: 44px; }
+
 }
 
 .kova-file-pane header {
@@ -850,3 +826,60 @@
   opacity: 1;
 }
 .prompt-rail-preview { font-size: 12px; }
+
+.app.astra-app[data-kova-layout] { --astra-header-height: 48px; }
+.astra-app[data-kova-layout] .astra-header {
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: 1fr;
+  padding-inline: 12px 6px;
+}
+.astra-header .astra-workspace-context { border: 0; padding: 0; }
+.astra-app .shell-content { margin-inline-start: var(--kova-sidebar-width, 0px); }
+.window-actions { display: flex; margin-inline-start: 6px; }
+.window-actions button {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 34px;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+}
+.window-actions button:hover { background: var(--soft); }
+.window-actions button:last-child:hover { background: #b62937; color: white; }
+.astra-app[data-workbench]:is([data-kova-layout="browser"], [data-kova-layout="tools"]) .astra-chat > .kwb {
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  margin: 8px 12px 8px 0;
+}
+
+.app.astra-app[data-kova-layout]:has(> .astra-toolstrip) {
+  --astra-chat-height: calc(100dvh - var(--astra-header-height) - 42px);
+}
+.astra-toolstrip {
+  position: sticky;
+  top: var(--astra-header-height);
+  z-index: 14;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: 42px;
+  margin-inline-start: var(--kova-sidebar-width, 0px);
+  padding-inline: 12px;
+  background: var(--bg);
+}
+@media (max-width: 810px) {
+  .astra-app[data-workbench]:is([data-kova-layout="browser"], [data-kova-layout="tools"]) .astra-chat > .kwb {
+    margin: 0;
+    border-radius: 0;
+  }
+  .astra-toolstrip { padding-inline: 8px; }
+  .astra-toolstrip .team-tools { gap: 3px; }
+}
+@media (max-width: 555px) {
+  .window-actions { margin-inline-start: 2px; }
+  .window-actions button { width: 28px; }
+  .astra-header-actions { gap: 2px; }
+}

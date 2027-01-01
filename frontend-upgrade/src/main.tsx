@@ -32,7 +32,9 @@ import { isOperationsTab } from './screens/OperationsHub';
 import ToastCenter from './ToastCenter';
 import ActivityCenter from './ActivityCenter';
 import { SplashFeather } from './components/SplashFeather';
-import { History } from 'lucide-react';
+import { Minus, Square, X } from 'lucide-react';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import TeamTools from './TeamTools';
 import { Icon as PageIcon, IconTile, type WorkIconName } from './screens/work-icons';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
@@ -41,7 +43,7 @@ import './tokens.css';
 import './style.css';
 import './shell.css';
 import './polish.css';
-import './branched-sidebar.css';
+import Sidebar from './Sidebar';
 import './motion.css';
 import './screens/ops-studio.css';
 import HomeComposer, { type PastedImage } from './HomeComposer';
@@ -90,8 +92,8 @@ const pageIcons: Record<string, WorkIconName> = {
   'Webhook server': 'branch', 'Workspace settings': 'gear', 'Checkpoints': 'check-circle', 'Vault': 'database',
   'Extensions': 'cube', 'MCP': 'branch', 'Plugins': 'cube', 'Skills': 'sparkle', 'Connectors': 'plug',
 };
-const quickWorkspacePages = ['Tasks', 'AI Team', 'Report'];
-const chatPages = ['KOVA Agent', 'Recent', 'Connected', 'Groups'];
+
+const chatPages = ['KOVA Agent'];
 const sections = Object.keys(pageIcons);
 
 function KovaMark() {
@@ -149,11 +151,9 @@ function App() {
     window.dispatchEvent(new HashChangeEvent('hashchange'));
     setSection('Workspace settings');
   }
-  const [menu,setMenu] = useState<'profile' | 'pages' | null>(null);
-  const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [focusMode,setFocusMode] = useState(false);
-  const [threadPeekOpen,setThreadPeekOpen] = useState(() => safeGetItem('kova-sidebar-hidden') === 'false');
-  const threadLibraryTrigger = useRef<HTMLButtonElement>(null);
+  const [threadPeekOpen,setThreadPeekOpen] = useState(false);
+  const threadLibraryTrigger = useRef<HTMLElement | null>(null);
   const [homeDraft,setHomeDraft] = useState('');
   function insertDraft(text: string) {
     setHomeDraft(prev => prev ? prev + '\n\n' + text : text);
@@ -277,7 +277,7 @@ function App() {
     }
   }, []);
   const [workbenchView,setWorkbenchView] = useState<WorkbenchView>('launcher');
-  const [workbenchFocusFile,setWorkbenchFocusFile] = useState<{ path: string; token: number; line?: number } | null>(null);
+  const [workbenchFocusFile,setWorkbenchFocusFile] = useState<{ root?: string; path: string; token: number; line?: number } | null>(null);
   const workbenchFocusTokenRef = useRef(0);
   useEffect(() => {
     const openSource = (event: Event) => {
@@ -592,7 +592,7 @@ function App() {
     setCapabilities(nextCaps);
     saveCapabilities(nextCaps);
   }
-  const [sidebarHidden,setSidebarHidden] = useState(() => safeGetItem('kova-sidebar-hidden') !== 'false');
+  const [sidebarHidden,setSidebarHidden] = useState(() => safeGetItem('kova-sidebar-hidden') === 'true');
   const [paletteOpen,setPaletteOpen] = useState(false);
   const [paletteStatus,setPaletteStatus] = useState('');
   const [shortcutsOpen,setShortcutsOpen] = useState(false);
@@ -706,14 +706,6 @@ function App() {
     }
   }, [section]);
   useEffect(() => {
-    if (!menu) return;
-    const closeOnOutside = (e: PointerEvent) => {
-      if (!(e.target instanceof Element) || !e.target.closest('.astra-dropdown')) setMenu(null);
-    };
-    document.addEventListener('pointerdown', closeOnOutside);
-    return () => document.removeEventListener('pointerdown', closeOnOutside);
-  }, [menu]);
-  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (isShortcutsHelpTrigger(e)) { e.preventDefault(); if (!e.repeat) setShortcutsOpen(true); return; }
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key === ',') { if (!e.isComposing) { e.preventDefault(); navigateSection('Workspace settings'); } return; }
@@ -748,7 +740,7 @@ function App() {
       if ((e.metaKey || e.ctrlKey) && !e.altKey && ((e.key.toLowerCase() === 'b' && !e.shiftKey) || (e.key.toLowerCase() === 's' && e.shiftKey)) && !e.isComposing) {
         // Ctrl/Cmd+B / Ctrl/Cmd+Shift+S toggle sidebar
         e.preventDefault();
-        if (!e.repeat && section === 'KOVA Agent') toggleThreadLibrary();
+        if (!e.repeat) setLibraryHidden(!sidebarHidden);
         return;
       }
       if (e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === 'Escape') {
@@ -757,10 +749,6 @@ function App() {
         const prompt = document.querySelector<HTMLElement>('.prompt-bar__input');
         if (prompt) prompt.focus();
         return;
-      }
-      if (e.key === 'Escape' && menu) {
-        setMenu(null);
-        menuTriggerRef.current?.focus();
       }
       if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'c' && e.shiftKey && !e.isComposing) {
         // Ctrl/Cmd+Shift+C copy last agent response
@@ -780,7 +768,7 @@ function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [section, menu, threadPeekOpen, newThread]);
+  }, [section, threadPeekOpen, newThread]);
 
   const inChat = section === 'KOVA Agent';
   const inWorkspace = !chatPages.includes(section) && !inSettings;
@@ -825,7 +813,6 @@ function App() {
 
   function setLibraryHidden(hidden: boolean) {
     setSidebarHidden(hidden);
-    setThreadPeekOpen(!hidden);
     safeSetItem('kova-sidebar-hidden', String(hidden));
   }
 
@@ -833,11 +820,6 @@ function App() {
     setThreadPeekOpen(false);
     setSessionQuery('');
     if (showThreadLibrary) requestAnimationFrame(() => threadLibraryTrigger.current?.focus());
-  }
-
-  function toggleThreadLibrary() {
-    if (showThreadLibrary) closeThreadLibrary();
-    else setThreadPeekOpen(true);
   }
 
   useEffect(() => {
@@ -854,6 +836,7 @@ function App() {
 
   const workspaceController = useWorkspaceController(selected => {
     if (workspaceId !== selected.id) {
+      setWorkbenchFocusFile(null);
       setHomeDraft('');
       threadDrafts.current.clear();
       setPreviewTasks(null);
@@ -889,11 +872,6 @@ function App() {
     });
     return () => { active = false; };
   }, [available, section]);
-
-  function toggleShellMenu(kind: 'profile' | 'pages', trigger: HTMLButtonElement) {
-    menuTriggerRef.current = trigger;
-    setMenu(current => current === kind ? null : kind);
-  }
 
   const [, refreshBackgroundRuns] = useState(0);
   useEffect(() => {
@@ -1054,6 +1032,7 @@ function App() {
   return <div
     className="app astra-app"
     data-kova-layout={layout}
+    data-sidebar-collapsed={sidebarHidden || undefined}
     data-in-settings={inSettings}
     data-thread-library={showThreadLibrary || undefined}
     data-code-pane={inChat && historyOpen && !workbenchOpen ? 'true' : undefined}
@@ -1062,11 +1041,8 @@ function App() {
   >
     <SplashFeather />
     <a className="skip-link" href="#kova-main-content">Skip to content</a>
-    <header className="astra-header">
-      <div className="astra-header-start">
-        <button type="button" className="astra-brand" aria-label="KOVA Work Chat" onClick={getBackToChat}>
-          <KovaMark /><span>KOVA WORK</span>
-        </button>
+    <header className="astra-header" data-tauri-drag-region>
+      <div className="astra-header-start" data-tauri-drag-region>
         <div className="astra-workspace-context">
           <WorkspaceSwitcher controller={workspaceController} />
         </div>
@@ -1074,20 +1050,6 @@ function App() {
           <span className="astra-thread-title" title={activeThread.title}>{activeThread.title}</span>
         )}
       </div>
-      <nav className="astra-nav" aria-label="Main navigation">
-        <button type="button" aria-current={chatPages.includes(section) && !(inChat && workbenchOpen) ? 'page' : undefined} onClick={getBackToChat}>Chat</button>
-        {(!inWorkspace || !quickWorkspacePages.includes(section)) && (
-          <button type="button" aria-current={inWorkspace ? 'page' : undefined} onClick={() => navigateSection(lastWorkspaceSection)}>Workspace</button>
-        )}
-        {inWorkspace && quickWorkspacePages.map(page => (
-          <button key={page} type="button" aria-current={section === page ? 'page' : undefined} onClick={() => navigateSection(page)}>{page}</button>
-        ))}
-        {inChat && workbenchOpen && (
-          <button type="button" aria-current="page" onClick={() => setWorkbenchOpen(false)}>
-            {layout === 'review' ? 'Review' : layout === 'browser' ? 'Browser' : 'Tools'}
-          </button>
-        )}
-      </nav>
       <div className="astra-header-actions">
         {layout === 'focus' && (
           <button type="button" className="astra-icon" aria-label="Code history" title="Code history"
@@ -1098,13 +1060,6 @@ function App() {
             aria-label="Focus mode" aria-pressed={focusMode}
             onClick={() => setFocusMode(value => !value)}>
             <PageIcon name="eye" size={20} strokeWidth={1.6} />
-          </button>
-        )}
-        {inChat && (
-          <button ref={threadLibraryTrigger} type="button" className="astra-icon" title="Thread history"
-            aria-label="Thread history" aria-expanded={showThreadLibrary}
-            aria-controls="kova-thread-library" onClick={toggleThreadLibrary}>
-            <IconTile size="xs" variant={showThreadLibrary ? 'soft' : 'outline'}><History strokeWidth={1.65} /></IconTile>
           </button>
         )}
         {layout === 'focus' && <>
@@ -1131,51 +1086,55 @@ function App() {
               onClick={() => setPaletteOpen(true)}>
               <IconTile name="search" size="xs" />{inWorkspace && <span>Search</span>}
             </button>
-            <div className="astra-dropdown">
-              <button type="button" className="astra-icon" aria-label="More pages and tools" title="More pages and tools"
-                aria-expanded={menu === 'pages'} aria-controls="astra-page-menu" onClick={e => toggleShellMenu('pages', e.currentTarget)}>
-                <PageIcon name="ellipsis" size={19} />
-              </button>
-              {menu === 'pages' && <div className="astra-menu astra-pages-menu" id="astra-page-menu" aria-label="More pages and tools">
-                {layout === 'start' && <div className="astra-menu-status">{statusPanel}</div>}
-                <button type="button" onClick={() => { newThread(); setMenu(null); }}><PageIcon name="plus" size={16} />New thread</button>
-                <button type="button" onClick={() => { setMemoryOpen(true); setMenu(null); }}><PageIcon name="database" size={16} />Memory</button>
-                <button type="button" onClick={() => { openHistory(); setMenu(null); }}><PageIcon name="code" size={16} />Code history</button>
-                <button type="button" onClick={() => { openWorkbench('launcher'); setMenu(null); }}><PageIcon name="layers" size={16} />Tools</button>
-                {capabilities.kits && <button type="button" onClick={() => { openWorkbench('kits'); setMenu(null); }}><PageIcon name="layers" size={16} />Kits</button>}
-                <button type="button" onClick={() => { openSettingsSection('schedules'); setMenu(null); }}><PageIcon name="calendar" size={16} />Routines</button>
-                <button type="button" onClick={() => { openSettingsSection('capabilities'); setMenu(null); }}><PageIcon name="gear" size={16} />Capabilities</button>
-                {sections.filter(page => page !== 'KOVA Agent' && page !== 'Workspace settings').map(page => (
-                  <button key={page} type="button" aria-current={section === page || inOperations && opsTab === page ? 'page' : undefined}
-                    onClick={() => { navigateSection(page); setMenu(null); }}>
-                    <PageIcon name={pageIcons[page]} size={16} />{page}
-                  </button>
-                ))}
-              </div>}
-            </div>
-            <div className="astra-dropdown">
-              <button type="button" className="astra-icon astra-avatar" title="Account and settings" aria-label="Account and settings"
-                aria-expanded={menu === 'profile'} aria-controls="astra-profile-menu" onClick={e => toggleShellMenu('profile', e.currentTarget)}>
-                <PageIcon name="user" size={17} strokeWidth={1.7} />
-              </button>
-              {menu === 'profile' && <div className="astra-menu" id="astra-profile-menu" aria-label="Account and settings">
-                <button type="button" onClick={() => { navigateSection('Workspace settings'); setMenu(null); }}>
-                  <PageIcon name="gear" size={16} />Settings <kbd>Ctrl+,</kbd>
-                </button>
-                <button type="button" onClick={() => { openSettingsSection('general'); setMenu(null); }}><PageIcon name="user" size={16} />Profile</button>
-                <button type="button" onClick={() => { setShortcutsOpen(true); setMenu(null); }}><PageIcon name="list" size={16} />Keyboard shortcuts</button>
-                <button type="button" onClick={() => {
-                  const url = 'https://oqviangroup.com/';
-                  if (available) void invoke('shell_open_url', { url }).catch(() => {});
-                  else window.open(url, '_blank', 'noopener,noreferrer');
-                  setMenu(null);
-                }}><PageIcon name="external" size={16} />Contact us</button>
-              </div>}
-            </div>
           </>
         )}
+        {available && <div className="window-actions">
+          <button type="button" aria-label="Minimize" onClick={() => getCurrentWindow().minimize()}><Minus size={15} /></button>
+          <button type="button" aria-label="Maximize or restore" onClick={() => getCurrentWindow().toggleMaximize()}><Square size={12} /></button>
+          <button type="button" aria-label="Close window" onClick={() => getCurrentWindow().close()}><X size={16} /></button>
+        </div>}
       </div>
     </header>
+    {inChat && <div className="astra-toolstrip">
+      <TeamTools workspaceId={workspaceId} capabilities={capabilities} onOpen={openWorkbench} />
+    </div>}
+    <Sidebar
+      collapsed={sidebarHidden}
+      onCollapse={() => setLibraryHidden(!sidebarHidden)}
+      mark={<KovaMark />}
+      workspaceMode={inWorkspace || (inSettings && !chatPages.includes(lastSection))}
+      controller={workspaceController}
+      section={inOperations ? opsTab : section}
+      sessions={chatSessions}
+      activeSessionId={activeSessionId}
+      onMode={mode => mode ? navigateSection(lastWorkspaceSection) : getBackToChat()}
+      onNew={newThread}
+      onSearch={() => {
+        threadLibraryTrigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        navigateSection('KOVA Agent');
+        setThreadPeekOpen(true);
+      }}
+      files={capabilities.files}
+      onProjectFile={(root, path) => {
+        if (!capabilities.files) return;
+        setWorkbenchFocusFile({ root, path, token: ++workbenchFocusTokenRef.current });
+        openWorkbench('files');
+      }}
+      onSession={item => { closeThreadLibrary(); openChatSession(item); }}
+      onNavigate={navigateSection}
+      onSettings={openSettingsSection}
+      onTools={openWorkbench}
+      onHistory={openHistory}
+      onShortcuts={() => setShortcutsOpen(true)}
+      onContact={() => {
+        const url = 'https://oqviangroup.com/';
+        if (available) void invoke('shell_open_url', { url }).catch(() => {});
+        else window.open(url, '_blank', 'noopener,noreferrer');
+      }}
+      onError={message => emitToast({ category: 'question_permission', title: 'Could not add project', body: message })}
+      available={available}
+      kits={capabilities.kits}
+    />
     <div className="shell-content" id="kova-main-content" tabIndex={-1}>
     <div className="screen-container" hidden={inChat}>
       <div hidden={!inSettings}>
@@ -1230,16 +1189,9 @@ function App() {
     </div>
     {/* Keep the chat runner mounted when switching views so active runs continue. */}
     <div className="astra-chat" hidden={!inChat}>
-      {layout === 'activity' && (
-        <nav className="astra-activity-rail" aria-label="Activity shortcuts">
-          <button type="button" className="astra-icon" aria-label="New thread" title="New thread" onClick={newThread}><PageIcon name="plus" size={20} /></button>
-          <button type="button" className="astra-icon" aria-label="Search pages and actions" title="Search pages and actions (Ctrl K)" onClick={() => setPaletteOpen(true)}><PageIcon name="search" size={20} /></button>
-          <button type="button" className="astra-icon" aria-label="Code history" title="Code history" aria-controls="kova-code-history" aria-expanded={historyOpen} onClick={toggleHistory}><PageIcon name="code" size={20} /></button>
-          <button type="button" className="astra-icon" aria-label="Open connectors" title="Open connectors" onClick={() => navigateSection('Connectors')}><PageIcon name="plug" size={20} /></button>
-        </nav>
-      )}
       {historyOpen && !workbenchOpen && <FileChangePane changes={fileHistory} selected={selectedChange} onSelect={setSelectedChange} onClose={closeHistory} />}
       <KovaWorkbench
+        workspaceId={sessionScope}
         open={inChat && workbenchOpen}
         widthMode={workbenchWidth}
         widthPx={workbenchPx}
@@ -1247,7 +1199,7 @@ function App() {
         onSelectView={setWorkbenchView}
         onToggleWidth={() => updateWorkbenchPx(workbenchPx >= 620 ? 500 : 680)}
         onResizeWidth={updateWorkbenchPx}
-        suppressBrowser={paletteOpen || shortcutsOpen || Boolean(menu) || connectOpen || memoryOpen || wizardOpen}
+        suppressBrowser={paletteOpen || shortcutsOpen || connectOpen || memoryOpen || wizardOpen}
         onClose={() => setWorkbenchOpen(false)}
         onOpenTrustedRepos={() => openSettingsSection('repos')}
         focusFile={workbenchFocusFile}

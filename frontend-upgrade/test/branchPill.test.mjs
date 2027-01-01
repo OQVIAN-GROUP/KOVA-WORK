@@ -80,7 +80,7 @@ test('composer footer wires worktree health to a branch pill that opens Git Chan
   assert.match(composer, /onOpenWorkbench\?\.\('changes'\)/);
   assert.match(composer, /capabilities\?\.gitReview/);
   assert.match(composer, /kova-branch-pill/);
-  assert.match(composer, /activeFolder, folderTrusted, externalBusy/);
+  assert.match(composer, /activeFolder, externalBusy/);
   assert.match(css, /\.kova-branch-pill\s*\{/);
   assert.match(css, /\.kova-branch-pill--dirty \.kova-branch-dot/);
 });
