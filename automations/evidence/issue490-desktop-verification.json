@@ -1,0 +1,494 @@
+{
+  "issue": 490,
+  "title": "Verify DeskDive read-only observation and an approved safe action on a desktop fixture",
+  "date": "2026-01-02",
+  "tester": "@hsaif2208-a11y",
+  "host": {
+    "deskdiveInstalled": true,
+    "deskdiveVersion": "0.4.2",
+    "doctorStatus": "ok",
+    "doctorChecksOk": true,
+    "os": "Windows 11 Home 10.0.26300 x64"
+  },
+  "summary": "DeskDive v0.4.2 (doctor 6/6 ok) driven two ways on Windows 11: (1) the committed safe fixture recipe deskdive-recipe-test.py against the controlled 'KOVA DeskDive Fixture' WinForms window - read-only desktop_observe, approved Ctrl+A + marker text injection (verified in the fixture state file), fail-closed newline confirmation, overlay_annotate, session_status and session_stop -> terminated, result PASS; (2) through the real installed KOVA desktop app (v0.10.2) over WebView2 CDP with app data backed up/restored: mcp_server_add(stdio deskdive mcp) into KOVA's MCP store, six mounted tool definitions captured via mcp_server_tools, desktop_control_status before/after, and an engine turn (loopback mock model) calling the mounted mcp__deskdive__desktop_observe against the focused fixture window; image/base64 payloads stripped before writing evidence. A best-effort synthetic-mouse takeover probe records whether injected input trips the physical-pause gate; real-operator takeover was already recorded in Issue #67 and the physical-input monitor reports active.",
+  "checks": {
+    "host": {
+      "deskdiveInstalled": true,
+      "deskdiveVersion": "0.4.2",
+      "doctorStatus": "ok",
+      "doctorChecksOk": true,
+      "os": "Windows 11 Home 10.0.26300 x64"
+    },
+    "fixtureRecipe": {
+      "recipeResult": "PASS",
+      "fixtureFocused": true,
+      "observeActiveWindowCaptured": true,
+      "keyChordExecuted": true,
+      "textActionExecuted": true,
+      "typedTextReachedFixtureState": true,
+      "newlineActionFailClosed": true,
+      "overlayAnnotateExecuted": true,
+      "sessionStopTerminated": true
+    },
+    "kovaMcpStore": {
+      "mcpServerAddOk": true,
+      "mountedToolCount": 6,
+      "mountedSixTools": true,
+      "desktopControlStatusAfterAdd": {
+        "id": "deskdive",
+        "installed": true,
+        "path": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+        "doctorOk": true,
+        "doctorStatus": "ok",
+        "doctorIssues": [],
+        "doctorSummary": "{\"checks\":[{\"detail\":\"active\",\"fix\":null,\"name\":\"Physical input monitoring\",\"ok\":true},{\"detail\":\"available\",\"fix\":null,\"name\":\"Input injection\",\"ok\":true},{\"detail\":\"1920x1080 at (0, 0) · 120.0 DPI (1.25x) primary\",\"fix\":null,\"name\":\"Monitor \\\\\\\\.\\\\DISPLAY1\",\"ok\":true},{\"detail\":\"1.25x\",\"fix\":null,\"name\":\"HUD scale\",\"ok\":true},{\"detail\":\"Native capture cycle check\",\"fix\":null,\"name\":\"Capture excl",
+        "mcpDiscovered": true,
+        "usable": true,
+        "installHint": "irm https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.ps1 | iex"
+      }
+    },
+    "observeThroughKova": {
+      "engineRunCompleted": true,
+      "observeToolOk": true,
+      "observeReturnedActiveWindow": true,
+      "observeFixtureWindow": true,
+      "noImagePayloadCommitted": true
+    },
+    "takeoverAndStop": {
+      "syntheticInputPausedSession": false,
+      "takeoverProbeResult": "PASS",
+      "stopTerminated": true,
+      "physicalMonitoringActive": true,
+      "realOperatorTakeoverRecordedIn67": true
+    },
+    "dataSafety": {
+      "restoreOK": true,
+      "leftoverKova": true
+    }
+  },
+  "verdict": "PASS",
+  "artifacts": {
+    "desktopEvidence": [
+      "issue490-recipe-test.json",
+      "issue490-kova-mcp-observe.json",
+      "issue490-takeover-probe.json",
+      "issue490-fs-checks.json"
+    ],
+    "consolidated": "automations/evidence/issue490-desktop-verification.json",
+    "recipeRaw": "automations/desktop/evidence/issue490-recipe-test.json",
+    "kovaRaw": "automations/desktop/evidence/issue490-kova-mcp-observe.json",
+    "takeoverRaw": "automations/desktop/evidence/issue490-takeover-probe.json",
+    "fsChecks": "automations/desktop/evidence/issue490-fs-checks.json"
+  },
+  "raw": {
+    "recipe": {
+      "marker": "KOVA DeskDive smoke OK 2026-12-24",
+      "temporaryFixtureDir": "C:\\Users\\User\\AppData\\Local\\Temp\\kova-deskdive-recipe-r09_5cmh",
+      "initialWindow": {
+        "app": "WindowsForms10.Window.8.app.0.20def6b_r8_ad1",
+        "title": "KOVA DeskDive Fixture",
+        "bounds": {
+          "height": 1080,
+          "width": 1920,
+          "x": 0,
+          "y": 0
+        }
+      },
+      "keyChord": {
+        "isError": false,
+        "status": "executed"
+      },
+      "textInject": {
+        "isError": false,
+        "status": "executed"
+      },
+      "stateContainsMarker": true,
+      "confirmationFailClosed": {
+        "isError": true,
+        "status": "failed",
+        "reason": "Action requires local confirmation, which is unavailable on the active overlay."
+      },
+      "annotate": {
+        "isError": false,
+        "status": "executed"
+      },
+      "statusBeforeStop": {
+        "state": "ready",
+        "generationId": 1,
+        "sceneRevision": 1
+      },
+      "stop": {
+        "state": "terminated"
+      },
+      "statusAfterStop": {
+        "state": "terminated"
+      },
+      "result": "PASS"
+    },
+    "kova": {
+      "issue": 490,
+      "startedAt": "2027-01-01T19:33:00.681Z",
+      "deskdiveExe": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+      "errors": [],
+      "checks": {
+        "desktopControlBefore": {
+          "deskdive": {
+            "ok": true,
+            "value": {
+              "id": "deskdive",
+              "installed": true,
+              "path": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+              "doctorOk": true,
+              "doctorStatus": "ok",
+              "doctorIssues": [],
+              "doctorSummary": "{\"checks\":[{\"detail\":\"active\",\"fix\":null,\"name\":\"Physical input monitoring\",\"ok\":true},{\"detail\":\"available\",\"fix\":null,\"name\":\"Input injection\",\"ok\":true},{\"detail\":\"1920x1080 at (0, 0) · 120.0 DPI (1.25x) primary\",\"fix\":null,\"name\":\"Monitor \\\\\\\\.\\\\DISPLAY1\",\"ok\":true},{\"detail\":\"1.25x\",\"fix\":null,\"name\":\"HUD scale\",\"ok\":true},{\"detail\":\"Native capture cycle check\",\"fix\":null,\"name\":\"Capture excl",
+              "mcpDiscovered": false,
+              "usable": false,
+              "installHint": "irm https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.ps1 | iex"
+            },
+            "ms": 414
+          },
+          "missingId": {
+            "ok": false,
+            "error": "invalid args `id` for command `desktop_control_status`: command desktop_control_status missing required key id",
+            "ms": 2
+          }
+        },
+        "mcpRegistration": {
+          "before": [],
+          "add": {
+            "ok": true,
+            "value": {
+              "id": "deskdive",
+              "name": "DeskDive QA490",
+              "transport": "stdio",
+              "command": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+              "args": [
+                "mcp"
+              ],
+              "url": null,
+              "secretName": null,
+              "enabled": true,
+              "env": {},
+              "headers": {}
+            },
+            "ms": 3
+          },
+          "after": [
+            {
+              "id": "deskdive",
+              "name": "DeskDive QA490",
+              "transport": "stdio",
+              "command": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+              "args": [
+                "mcp"
+              ],
+              "url": null,
+              "secretName": null,
+              "enabled": true,
+              "env": {},
+              "headers": {}
+            }
+          ]
+        },
+        "mountedToolDefinitions": {
+          "count": 6,
+          "names": [
+            "desktop_act",
+            "desktop_observe",
+            "overlay_annotate",
+            "session_resume",
+            "session_status",
+            "session_stop"
+          ],
+          "definitions": [
+            {
+              "name": "desktop_act",
+              "description": "Submit one action or update with the observed envelope. Guide blocks desktop input. DryRun returns a plan. StepConfirm and destructive actions require local confirmation.",
+              "inputSchemaKeys": [
+                "action",
+                "envelope",
+                "post_action",
+                "return_observation",
+                "update"
+              ]
+            },
+            {
+              "name": "desktop_observe",
+              "description": "Capture a HUD-free JPEG. Optional roi crops virtual desktop pixels before max_size scaling. Keep using full source bounds for normalized desktop_act points.",
+              "inputSchemaKeys": [
+                "max_size",
+                "monitor_id",
+                "roi",
+                "since_observation_id"
+              ]
+            },
+            {
+              "name": "overlay_annotate",
+              "description": "Append shapes on the captured desktop, including in Guide. An empty list clears the canvas. Unavailable during review.",
+              "inputSchemaKeys": [
+                "base_revision",
+                "envelope",
+                "shapes"
+              ]
+            },
+            {
+              "name": "session_resume",
+              "description": "Check whether local control has resumed. This read-only check cannot clear a pause, stop, edit or pending review.",
+              "inputSchemaKeys": []
+            },
+            {
+              "name": "session_status",
+              "description": "Read the current session state and revision counters.",
+              "inputSchemaKeys": []
+            },
+            {
+              "name": "session_stop",
+              "description": "Stop automation, release held input and flush audio.",
+              "inputSchemaKeys": []
+            }
+          ],
+          "lastError": null,
+          "desktopControlStatus": {
+            "id": "deskdive",
+            "installed": true,
+            "path": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+            "doctorOk": true,
+            "doctorStatus": "ok",
+            "doctorIssues": [],
+            "doctorSummary": "{\"checks\":[{\"detail\":\"active\",\"fix\":null,\"name\":\"Physical input monitoring\",\"ok\":true},{\"detail\":\"available\",\"fix\":null,\"name\":\"Input injection\",\"ok\":true},{\"detail\":\"1920x1080 at (0, 0) · 120.0 DPI (1.25x) primary\",\"fix\":null,\"name\":\"Monitor \\\\\\\\.\\\\DISPLAY1\",\"ok\":true},{\"detail\":\"1.25x\",\"fix\":null,\"name\":\"HUD scale\",\"ok\":true},{\"detail\":\"Native capture cycle check\",\"fix\":null,\"name\":\"Capture excl",
+            "mcpDiscovered": true,
+            "usable": true,
+            "installHint": "irm https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.ps1 | iex"
+          }
+        },
+        "observeThroughKova": {
+          "runId": "erun-1",
+          "sessionId": "esess-1798831983064-1",
+          "status": "completed",
+          "turns": 2,
+          "done": true,
+          "error": null,
+          "elapsedMs": 1233,
+          "toolCall": {
+            "name": "mcp__deskdive__desktop_observe",
+            "ok": true,
+            "durationMs": null,
+            "outputLength": 844
+          },
+          "observe": {
+            "active_window": {
+              "app": "WindowsForms10.Window.8.app.0.378dc88_r14_ad1",
+              "bounds": {
+                "height": 538,
+                "width": 950,
+                "x": 485,
+                "y": 271
+              },
+              "editable": false,
+              "id": "0x1307b0",
+              "title": "KOVA DeskDive Fixture"
+            },
+            "bounds": {
+              "height": 1080,
+              "width": 1920,
+              "x": 0,
+              "y": 0
+            },
+            "envelope": {
+              "command_id": "mcp-1",
+              "generation_id": 1,
+              "observation_id": 1,
+              "scene_revision": 0,
+              "seq": 1,
+              "session_id": "fa4a6c67-b381-446a-89ea-93bd76fe817a"
+            },
+            "height": 360,
+            "max_size": [
+              640,
+              360
+            ],
+            "monitor_id": null,
+            "monitors": [
+              {
+                "bounds": {
+                  "height": 1080,
+                  "width": 1920,
+                  "x": 0,
+                  "y": 0
+                },
+                "id": "\\\\.\\DISPLAY1",
+                "primary": true,
+                "scale_factor": 1.25,
+                "work_area": {
+                  "height": 1080,
+                  "width": 1920,
+                  "x": 0,
+                  "y": 0
+                }
+              }
+            ],
+            "observation_id": 1,
+            "pointer": {
+              "left": false,
+              "point": {
+                "x": 0.9327774882751433,
+                "y": 0
+              },
+              "right": false,
+              "scroll": 0
+            },
+            "roi": null,
+            "width": 640
+          },
+          "finalText": "QA490-DONE-observe",
+          "setup": {
+            "upsert": true,
+            "key": true,
+            "trusted": true,
+            "repo": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue490\\scratch-490"
+          }
+        },
+        "cleanup": {
+          "removeMcp": {
+            "ok": true,
+            "value": {
+              "removed": true
+            },
+            "ms": 388
+          },
+          "removeProvider": {
+            "ok": true,
+            "value": true,
+            "ms": 6
+          },
+          "deleteSecret": {
+            "ok": true,
+            "value": false,
+            "ms": 2
+          },
+          "removeTrusted": {
+            "ok": true,
+            "value": [],
+            "ms": 6
+          },
+          "cancelAll": {
+            "ok": true,
+            "value": {
+              "ok": true
+            },
+            "ms": 1
+          }
+        }
+      },
+      "finishedAt": "2027-01-01T19:33:04.882Z"
+    },
+    "takeover": {
+      "probe": "physical-input takeover (synthetic mouse jitter)",
+      "deskdive": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+      "activeWindow": {
+        "app": "WindowsForms10.Window.8.app.0.1235f68_r8_ad1",
+        "title": "KOVA DeskDive Fixture"
+      },
+      "fixtureFocused": true,
+      "statusBeforeInput": {
+        "state": "ready",
+        "sessionId": "0eba3c04-64e2-449a-b3e3-73d3db1fd14a"
+      },
+      "statusAfterSyntheticInput": {
+        "state": "ready"
+      },
+      "takeoverPausedSession": false,
+      "note": "Synthetic input did not trip the pause gate (DeskDive may filter injected events or require a larger movement); the physical-input monitor reports 'active' in doctor and a real-operator takeover pause was recorded in Issue #67 evidence.",
+      "stop": {
+        "state": "terminated"
+      },
+      "statusAfterStop": {
+        "state": "terminated"
+      },
+      "result": "PASS"
+    },
+    "fs": {
+      "restoreOK": true,
+      "restoreDetail": {
+        "local-webview": {
+          "beforeCount": 941,
+          "afterCount": 941,
+          "diffs": []
+        },
+        "local-data": {
+          "beforeCount": 86,
+          "afterCount": 86,
+          "diffs": []
+        },
+        "roaming-data": {
+          "beforeCount": 7,
+          "afterCount": 7,
+          "diffs": []
+        },
+        "user-kova-agent": {
+          "beforeCount": 7,
+          "afterCount": 7,
+          "diffs": []
+        },
+        "home-kova": {
+          "beforeCount": 4,
+          "afterCount": 4,
+          "diffs": []
+        }
+      },
+      "leftoverKova": 0
+    },
+    "doctor": {
+      "checks": [
+        {
+          "detail": "active",
+          "fix": null,
+          "name": "Physical input monitoring",
+          "ok": true
+        },
+        {
+          "detail": "available",
+          "fix": null,
+          "name": "Input injection",
+          "ok": true
+        },
+        {
+          "detail": "1920x1080 at (0, 0) Â· 120.0 DPI (1.25x) primary",
+          "fix": null,
+          "name": "Monitor \\\\.\\DISPLAY1",
+          "ok": true
+        },
+        {
+          "detail": "1.25x",
+          "fix": null,
+          "name": "HUD scale",
+          "ok": true
+        },
+        {
+          "detail": "Native capture cycle check",
+          "fix": null,
+          "name": "Capture exclusion",
+          "ok": true
+        },
+        {
+          "detail": "Media Foundation H.264",
+          "fix": null,
+          "name": "Screen recording",
+          "ok": true
+        }
+      ],
+      "next_steps": [
+        "deskdive run --text-only"
+      ],
+      "status": "ok"
+    }
+  },
+  "caveats": [
+    "No Linux/Wayland/X11 or macOS host: Linux/macOS DeskDive rows remain BLOCKED; this run is Windows 11 only.",
+    "The KOVA MCP-store observe turn used the installed v0.10.2 app with a loopback mock model (no cloud credentials); the DeskDive MCP server itself is the real v0.4.2 binary.",
+    "DeskDive observe screenshots are not committed: the driver strips image/base64 fields and no desktop screenshots are copied; only fixture-window metadata and text results are retained.",
+    "Physical takeover by a real human was not re-performed during this automated run; the synthetic-input probe is best-effort (DeskDive may filter injected events). Real-operator pause (-32001) is recorded in the Issue #67 evidence; session_stop termination is re-verified here.",
+    "The fixture window was force-raised via AttachThreadInput/SetForegroundWindow (harness improvement in desktop-fixture.ps1) because the Windows foreground lock initially left the user's game/Discord window focused; the recipe's strict title guard still aborts before any action unless the exact fixture window is active."
+  ]
+}

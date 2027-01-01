@@ -1,0 +1,44 @@
+﻿{
+  "marker": "KOVA DeskDive smoke OK 2026-12-24",
+  "temporaryFixtureDir": "C:\\Users\\User\\AppData\\Local\\Temp\\kova-deskdive-recipe-r09_5cmh",
+  "initialWindow": {
+    "app": "WindowsForms10.Window.8.app.0.20def6b_r8_ad1",
+    "title": "KOVA DeskDive Fixture",
+    "bounds": {
+      "height": 1080,
+      "width": 1920,
+      "x": 0,
+      "y": 0
+    }
+  },
+  "keyChord": {
+    "isError": false,
+    "status": "executed"
+  },
+  "textInject": {
+    "isError": false,
+    "status": "executed"
+  },
+  "stateContainsMarker": true,
+  "confirmationFailClosed": {
+    "isError": true,
+    "status": "failed",
+    "reason": "Action requires local confirmation, which is unavailable on the active overlay."
+  },
+  "annotate": {
+    "isError": false,
+    "status": "executed"
+  },
+  "statusBeforeStop": {
+    "state": "ready",
+    "generationId": 1,
+    "sceneRevision": 1
+  },
+  "stop": {
+    "state": "terminated"
+  },
+  "statusAfterStop": {
+    "state": "terminated"
+  },
+  "result": "PASS"
+}

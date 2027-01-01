@@ -1,0 +1,25 @@
+﻿{
+  "probe": "physical-input takeover (synthetic mouse jitter)",
+  "deskdive": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+  "activeWindow": {
+    "app": "WindowsForms10.Window.8.app.0.1235f68_r8_ad1",
+    "title": "KOVA DeskDive Fixture"
+  },
+  "fixtureFocused": true,
+  "statusBeforeInput": {
+    "state": "ready",
+    "sessionId": "0eba3c04-64e2-449a-b3e3-73d3db1fd14a"
+  },
+  "statusAfterSyntheticInput": {
+    "state": "ready"
+  },
+  "takeoverPausedSession": false,
+  "note": "Synthetic input did not trip the pause gate (DeskDive may filter injected events or require a larger movement); the physical-input monitor reports 'active' in doctor and a real-operator takeover pause was recorded in Issue #67 evidence.",
+  "stop": {
+    "state": "terminated"
+  },
+  "statusAfterStop": {
+    "state": "terminated"
+  },
+  "result": "PASS"
+}

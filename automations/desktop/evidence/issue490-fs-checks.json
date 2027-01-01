@@ -1,0 +1,41 @@
+﻿{
+    "restoreOK":  true,
+    "restoreDetail":  {
+                          "local-webview":  {
+                                                "beforeCount":  941,
+                                                "afterCount":  941,
+                                                "diffs":  [
+
+                                                          ]
+                                            },
+                          "local-data":  {
+                                             "beforeCount":  86,
+                                             "afterCount":  86,
+                                             "diffs":  [
+
+                                                       ]
+                                         },
+                          "roaming-data":  {
+                                               "beforeCount":  7,
+                                               "afterCount":  7,
+                                               "diffs":  [
+
+                                                         ]
+                                           },
+                          "user-kova-agent":  {
+                                                  "beforeCount":  7,
+                                                  "afterCount":  7,
+                                                  "diffs":  [
+
+                                                            ]
+                                              },
+                          "home-kova":  {
+                                            "beforeCount":  4,
+                                            "afterCount":  4,
+                                            "diffs":  [
+
+                                                      ]
+                                        }
+                      },
+    "leftoverKova":  0
+}
