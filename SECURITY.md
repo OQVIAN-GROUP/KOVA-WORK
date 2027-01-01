@@ -9,6 +9,23 @@ Only the latest release on **`main`** receives security fixes.
 Please do **not** open a public issue for security vulnerabilities.  
 Report privately to the **OQVIAN** team via GitHub Security Advisories or email **`ifat@oqviangroup.com`**.
 
+## v0.10 platform audit (#492)
+
+Reviewed against `2710b5d251a5a1b3d2f9701f383b67fe923ce3ea` (v0.10.4) and the changes in this PR. Older audit sections below are historical.
+
+| Surface | Findings and checks |
+| --- | --- |
+| Desktop window (`tauri.conf.json`, `capabilities/default.json`) | The main window is undecorated and has explicit minimize, maximize, close and drag permissions. Review these window controls when changing the capability scope. |
+| ACP (`acp.rs`) | Local stdio inherits the launching client's trust. Bound incomplete frames and cancel owned runs on EOF/error. Unspecified permissions now use Plan. Synchronous prompt dispatch still delays cancellation until the prompt returns. Tracked in [#498](https://github.com/OQVIAN-GROUP/KOVA-WORK/issues/498). Tests cover framing and oversized input. |
+| OAuth (`oauth.rs`) | Ephemeral IPv4 loopback and S256 PKCE bind code exchange to the verifier. Restrict callbacks to `/callback`, ignore unrelated requests until timeout, cap request lines and disable exchange redirects. The provider flow does not use a separate state parameter. Tests cover callback rejection and PKCE generation. |
+| Messaging and webhooks (`messaging_gateway.rs`, `webhooks.rs`) | Sender allowlists fail closed, Slack timestamps and signatures and WhatsApp HMAC are checked, and the listener binds loopback with Host, body-size and secret checks. Telegram polling stops via a stop flag and joins its worker. Existing signature, allowlist and HTTP parser tests cover these paths. External provider delivery requires environment testing. |
+| Subagents and worktrees (`subagent_exec.rs`, `harness.rs`, `agent_engine.rs`) | Parent cancellation and timeouts propagate to children. Worktree removal checks containment and dirty/ignored files unless force is explicit. The desktop merge command now requires a trusted repository and a clean tree. Tests cover cancellation, dirty worktrees and symlink escapes. The unused batch merge helper uses a hard reset on verification failure and should not be exposed without further review. |
+| Persistent LSP (`lsp_diag.rs`) | IPC resolves trusted repositories and contained files before querying. Idle eviction and app shutdown terminate child processes. The mock stdio test exercises reuse and idle shutdown. Language servers run with the user's privileges. |
+| Daemon dashboard (`daemon.rs`) | Loopback binding, Host/Origin validation and bearer authentication protect run and metrics endpoints. The desktop retains the token in Rust and disables proxying and redirects for dashboard requests. Tests cover authentication and malformed requests. |
+| AI Team runs (`ai_team_runtime.rs`) | Task, agent and session links are workspace-scoped. Read-only profiles use Plan and edit profiles require individual approvals. Runs lost on restart become interrupted and are never replayed automatically. Unit tests cover policy and recovery. |
+
+The audit is a source review and automated test run. It does not establish live OAuth, gateway, or provider interoperability on every platform.
+
 ## Security Architecture (`src-tauri/`)
 
 - **Daemon dashboard:** `GET /runs` and `GET /metrics` require the per-start bearer token on

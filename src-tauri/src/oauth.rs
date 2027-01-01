@@ -10,7 +10,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
@@ -123,7 +123,10 @@ pub(crate) fn parse_oauth_callback_code(request_line: &str) -> Option<(Option<St
     if !method.eq_ignore_ascii_case("GET") {
         return None;
     }
-    let (_, query) = target.split_once('?')?;
+    let (path, query) = target.split_once('?')?;
+    if path != "/callback" {
+        return None;
+    }
     let mut code = None;
     let mut state = None;
     for pair in query.split('&') {
@@ -160,6 +163,7 @@ fn open_system_browser(url: &str) -> bool {
 fn exchange_openrouter_code(code: &str, verifier: &str, base_url: &str) -> Result<String, String> {
     let client = reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| format!("Failed building HTTP client: {e}"))?;
     let base = if base_url.is_empty() {
@@ -207,31 +211,31 @@ fn wait_for_loopback_code(listener: TcpListener, timeout: Duration) -> Result<St
         .map_err(|e| format!("Failed setting listener non-blocking: {e}"))?;
     let start = Instant::now();
     loop {
+        if start.elapsed() >= timeout {
+            return Err("Timed out waiting for OAuth browser callback".into());
+        }
         match listener.accept() {
             Ok((mut stream, _)) => {
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let mut reader = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
-                let mut req_line = String::new();
-                let _ = reader.read_line(&mut req_line);
-                let parsed = parse_oauth_callback_code(&req_line);
-                let body = "<!doctype html><html><body style='font-family:sans-serif;padding:2rem'><h2>Connected to KOVA</h2><p>You may close this tab and return to KOVA.</p></body></html>";
-                let resp = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5).min(timeout.saturating_sub(start.elapsed()))));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
+                let mut line = String::new();
+                let parsed = stream.try_clone().ok().and_then(|reader| {
+                    BufReader::new(reader).take(4097).read_line(&mut line).ok()?;
+                    parse_oauth_callback_code(&line)
+                });
+                let code = parsed.and_then(|(code, _)| code).filter(|s| !s.trim().is_empty());
+                let (status, body) = if code.is_some() {
+                    ("200 OK", "<h2>Connected to KOVA</h2><p>You may close this tab.</p>")
+                } else {
+                    ("400 Bad Request", "<h2>Invalid OAuth callback</h2>")
+                };
+                let resp = format!("HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.flush();
-                if let Some((Some(code), _)) = parsed {
-                    if !code.trim().is_empty() {
-                        return Ok(code);
-                    }
+                if let Some(code) = code {
+                    return Ok(code);
                 }
-                return Err("OAuth callback did not include an authorization code".into());
             }
             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                if start.elapsed() >= timeout {
-                    return Err("Timed out waiting for OAuth browser callback".into());
-                }
                 std::thread::sleep(Duration::from_millis(100));
             }
             Err(e) => return Err(format!("OAuth callback accept failed: {e}")),
@@ -470,6 +474,26 @@ mod tests {
         let mut h = Sha256::new();
         h.update(verifier.as_bytes());
         assert_eq!(URL_SAFE_NO_PAD.encode(h.finalize()), challenge);
+    }
+
+    #[test]
+    fn loopback_ignores_unrelated_requests_until_callback() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let worker = std::thread::spawn(move || wait_for_loopback_code(listener, Duration::from_secs(5)));
+        for (request, expected) in [
+            ("GET /other?code=wrong HTTP/1.1\r\n\r\n", "400"),
+            ("GET /callback?code=right HTTP/1.1\r\n\r\n", "200"),
+        ] {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            assert!(response.contains(expected));
+        }
+        assert_eq!(worker.join().unwrap().unwrap(), "right");
     }
 
     #[test]

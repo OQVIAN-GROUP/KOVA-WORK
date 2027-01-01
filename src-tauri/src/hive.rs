@@ -127,6 +127,18 @@ pub fn hive_read_tasks() -> Result<Value, String> {
     Ok(val)
 }
 
+pub(crate) fn workspace_tasks(workspace_id: &str) -> Result<Value, String> {
+    let _g = TASKS_LOCK.lock().map_err(|_| "tasks lock poisoned")?;
+    let path = crate::workspaces::workspace_hive_dir(workspace_id)?.join("tasks.json");
+    if !path.exists() {
+        return Ok(serde_json::json!({ "tasks": [] }));
+    }
+    let val: Value = serde_json::from_str(&read_capped(&path, MAX_TASK_BYTES)?)
+        .map_err(|e| format!("Invalid tasks.json: {e}"))?;
+    validate_tasks_shape(&val)?;
+    Ok(val)
+}
+
 /// Atomically writes `<hive>/tasks.json`.
 #[tauri::command]
 pub fn hive_write_tasks(payload: Value) -> Result<Value, String> {

@@ -3,6 +3,7 @@ pub mod agent_engine;
 pub mod agent_exec;
 pub mod agent_store;
 mod audit;
+mod ai_team_runtime;
 pub mod browser;
 mod bundle;
 mod checkpoint;
@@ -169,6 +170,10 @@ pub fn run() {
             db::team_presence_list,
             db::ai_team_list,
             db::ai_team_upsert,
+            ai_team_runtime::ai_team_task_start,
+            ai_team_runtime::ai_team_task_list,
+            ai_team_runtime::ai_team_task_cancel,
+            ai_team_runtime::ai_team_task_approve,
             desktop::desktop_control_status,
             features::git_diff_summary,
             features::routines_read,

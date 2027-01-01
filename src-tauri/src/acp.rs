@@ -377,7 +377,7 @@ fn handle_request(
                 Some(sid.clone()),
                 None,
                 None,
-                sess.permission_mode,
+                Some(sess.permission_mode.unwrap_or(PermissionMode::Plan)),
                 None,
                 None,
                 None,
@@ -500,6 +500,10 @@ fn next_jsonrpc_frame(buf: &mut Vec<u8>) -> FrameResult {
     if buf.starts_with(b"Content-Length:") {
         let header_end = match buf.windows(4).position(|w| w == b"\r\n\r\n") {
             Some(pos) => pos + 4,
+            None if buf.len() > 8192 => {
+                buf.clear();
+                return FrameResult::Invalid;
+            }
             None => return FrameResult::Incomplete, // incomplete headers
         };
         let header_block = match std::str::from_utf8(&buf[..header_end - 4]) {
@@ -558,8 +562,16 @@ fn next_jsonrpc_frame(buf: &mut Vec<u8>) -> FrameResult {
     // NDJSON framing: one JSON document per line.
     let line_end = match buf.iter().position(|b| *b == b'\n') {
         Some(pos) => pos,
+        None if buf.len() > MAX_ACP_FRAME_SIZE => {
+            buf.clear();
+            return FrameResult::Invalid;
+        }
         None => return FrameResult::Incomplete,
     };
+    if line_end > MAX_ACP_FRAME_SIZE {
+        buf.drain(..line_end + 1);
+        return FrameResult::Invalid;
+    }
     let mut end = line_end;
     if end > 0 && buf[end - 1] == b'\r' {
         end -= 1;
@@ -596,37 +608,47 @@ pub(crate) fn run_acp_with_io<R: BufRead, W: Write>(
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
 
-    loop {
-        let n = reader
-            .read(&mut chunk)
-            .map_err(|e| format!("stdin read failed: {e}"))?;
-        if n == 0 {
-            break; // EOF
-        }
-        buf.extend_from_slice(&chunk[..n]);
+    let result = (|| -> Result<(), String> {
         loop {
-            match next_jsonrpc_frame(&mut buf) {
-                FrameResult::Request(msg) => {
-                    handle_request(
-                        msg,
-                        &mut sessions,
-                        &mut session_seq,
-                        store,
-                        engine,
-                        &mut writer,
-                    )?;
+            let n = reader
+                .read(&mut chunk)
+                .map_err(|e| format!("stdin read failed: {e}"))?;
+            if n == 0 {
+                break; // EOF
+            }
+            buf.extend_from_slice(&chunk[..n]);
+            loop {
+                match next_jsonrpc_frame(&mut buf) {
+                    FrameResult::Request(msg) => {
+                        handle_request(
+                            msg,
+                            &mut sessions,
+                            &mut session_seq,
+                            store,
+                            engine,
+                            &mut writer,
+                        )?;
+                    }
+                    FrameResult::Invalid => {
+                        write_json_line(
+                            &mut writer,
+                            &jsonrpc_err(Value::Null, JSONRPC_PARSE_ERROR, "Parse error"),
+                        )?;
+                    }
+                    FrameResult::Incomplete => break, // need more bytes
                 }
-                FrameResult::Invalid => {
-                    write_json_line(
-                        &mut writer,
-                        &jsonrpc_err(Value::Null, JSONRPC_PARSE_ERROR, "Parse error"),
-                    )?;
-                }
-                FrameResult::Incomplete => break, // need more bytes
+            }
+        }
+        Ok(())
+    })();
+    if let Some(engine) = engine {
+        for session in sessions.values() {
+            if let Some(run_id) = &session.active_run_id {
+                let _ = cancel_engine_run_inner(engine, run_id);
             }
         }
     }
-    Ok(())
+    result
 }
 
 /// Runs the ACP JSON-RPC 2.0 server over stdin/stdout.
@@ -653,6 +675,15 @@ pub fn run_acp_stdio() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_unterminated_frames_are_rejected() {
+        let mut header = b"Content-Length: ".to_vec();
+        header.resize(8193, b'1');
+        assert!(matches!(next_jsonrpc_frame(&mut header), FrameResult::Invalid));
+        let mut line = vec![b'x'; MAX_ACP_FRAME_SIZE + 1];
+        assert!(matches!(next_jsonrpc_frame(&mut line), FrameResult::Invalid));
+    }
 
     #[test]
     fn acp_initialize_session_new_and_unknown_method() {

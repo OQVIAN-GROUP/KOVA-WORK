@@ -1,4 +1,5 @@
 import AgentSelect from '../components/AgentSelect';
+import TeamTaskRuns from '../components/TeamTaskRuns';
 import { AgentAvatar, AvatarPicker } from '../components/AgentAvatar';
 import ProviderModel from '../components/ProviderModel';
 import TeamHierarchy from '../components/TeamHierarchy';
@@ -989,19 +990,8 @@ export default function AiTeamBackend({
                     </button>
                   </div>
                   {agentTasks.length ? (
-                    <ul className="ox-agent-tasks">
-                      {agentTasks.map((task) => (
-                        <li key={task.id} className="ox-agent-task">
-                          <div>
-                            <strong>{task.title}</strong>
-                            <p>{task.area} · {task.description}</p>
-                          </div>
-                          <span className={`ox-status-chip ox-status-chip--${task.status}`}>
-                            {taskStatusLabel(task.status)}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
+                    <TeamTaskRuns key={`${workspaceId}:${selected.id}`} workspaceId={workspaceId}
+                      agentId={selected.id} tasks={agentTasks} />
                   ) : (
                     <div className="ox-tab-empty">
                       <Icon name="check-square" size={28} />

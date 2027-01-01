@@ -57,6 +57,16 @@ const SCHEMA_SQL: &str = "
             CREATE INDEX IF NOT EXISTS idx_ai_team_agents_workspace
                 ON ai_team_agents(workspace_id, updated_at DESC);
 
+            CREATE TABLE IF NOT EXISTS ai_team_runs (
+                workspace_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                run_id TEXT,
+                session_id TEXT,
+                status TEXT NOT NULL,
+                PRIMARY KEY (workspace_id, task_id)
+            );
+
             CREATE TABLE IF NOT EXISTS team_activity (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 workspace_id TEXT NOT NULL,
@@ -132,7 +142,7 @@ const AI_AGENT_ICONS: &[&str] = &[
 ];
 
 pub struct DbState {
-    conn: Mutex<Connection>,
+    pub(crate) conn: Mutex<Connection>,
 }
 
 #[derive(Serialize)]
@@ -861,7 +871,7 @@ struct NormalizedAiAgent {
     memory_json: String,
 }
 
-fn valid_ai_team_id(id: &str) -> bool {
+pub(crate) fn valid_ai_team_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 96
         && id
@@ -989,7 +999,7 @@ fn agent_row_from_sql(row: &rusqlite::Row<'_>) -> rusqlite::Result<AiTeamAgentRo
     })
 }
 
-fn list_ai_agents(conn: &Connection, workspace_id: &str) -> Result<Vec<AiTeamAgentRow>, String> {
+pub(crate) fn list_ai_agents(conn: &Connection, workspace_id: &str) -> Result<Vec<AiTeamAgentRow>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT workspace_id, id, name, role, kind, department, icon, provider, device,
