@@ -1,7 +1,16 @@
-# KOVA AGENT v0.10.3
+# KOVA AGENT v0.10.4
 
-Current release: **`v0.10.3`**
+Current release: **`v0.10.4`**
 Repository: https://github.com/OQVIAN-GROUP/KOVA-WORK
+
+## What Improved in v0.10.4 (Linux, Windows & CLI)
+
+- **Workspace AI Team & Desktop Operations (PR #469, PR #483):** Added workspace AI Team profiles (`AgentAvatar`, `AgentRelay`, `TeamHierarchy`, `AgentSelect`, `ProviderModel`), `ProviderLogin` UI, `BackgroundSubagents` view, `UsageEfficiency` analytics view, `PlanApproval` workflow, atomic rewind database updates, gateway settings improvements, and connected desktop operations, authentication, and diagnostics screens.
+- **ACP Server Hardening (#478 / #484):** Hardened `kova acp` (`src-tauri/src/bin/kova_acp.rs`) with `session/load`, embedded `resource` context extraction, `Content-Length` framing alongside NDJSON, and loopback E2E tests.
+- **Persistent LSP Hardening (#479):** Added 15-minute idle TTL eviction, project-level custom `lsp` server command/args overrides, `document_symbols` action, server args in persistent session keys, and mock-stdio JSON-RPC integration tests.
+- **Subagent Worktree Safety & Cancellation (#480):** Added safe worktree merge helper with clean-tree checks and conflict aborts, graceful cancellation of background subagents on exit, and loopback E2E tests for `background: true` + `subagent_status`.
+- **OAuth & CLI Integration Tests (#481):** Added injectable OAuth base URLs with offline loopback mock-HTTP tests for OpenRouter PKCE & GitHub device flow, plus CLI integration tests.
+- **CI Smoke Checks & Eval Cache Telemetry (#482):** Added CI steps for `scripts/install.sh`, `extensions/vscode/extension.js`, `evals/run_kova_eval.py self-check`, and `kova` CLI smoke build, plus `cacheReadTokens` and cache-hit rate % reporting in `evals/run_kova_eval.py`.
 
 ## What Improved in v0.10.3 (Linux, Windows & CLI)
 

@@ -1,7 +1,7 @@
 class Kova < Formula
   desc "Autonomous multi-model coding agent CLI by OQVIAN"
   homepage "https://github.com/OQVIAN-GROUP/KOVA-WORK"
-  version "0.10.3"
+  version "0.10.4"
   license "MIT"
 
   on_macos do
