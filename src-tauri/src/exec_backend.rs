@@ -88,6 +88,66 @@ fn sanitize_label(raw: &str) -> String {
     }
 }
 
+fn run_command_with_timeout(
+    mut cmd: Command,
+    program: &str,
+    timeout: Duration,
+    backend: ExecutionBackendKind,
+) -> Result<ExecOutput, String> {
+    use std::io::Read;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("failed to execute '{program}': {e}"))?;
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut s) = stdout_pipe {
+            let _ = s.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut s) = stderr_pipe {
+            let _ = s.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let start = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if !timeout.is_zero() && start.elapsed() >= timeout {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = stdout_handle.join();
+                    let _ = stderr_handle.join();
+                    return Err(format!(
+                        "command '{program}' timed out after {}ms",
+                        timeout.as_millis()
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("failed waiting for '{program}': {e}"));
+            }
+        }
+    };
+    let stdout_bytes = stdout_handle.join().unwrap_or_default();
+    let stderr_bytes = stderr_handle.join().unwrap_or_default();
+    Ok(ExecOutput {
+        exit_code: status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&stdout_bytes).to_string(),
+        stderr: String::from_utf8_lossy(&stderr_bytes).to_string(),
+        backend,
+    })
+}
+
 /// Runs commands directly in the local workspace using sanitized AppImage env.
 pub struct LocalBackend;
 
@@ -121,15 +181,7 @@ impl ExecutionBackend for LocalBackend {
         for (k, v) in &req.env {
             cmd.env(k, v);
         }
-        let out = cmd
-            .output()
-            .map_err(|e| format!("failed to execute '{}': {e}", req.program))?;
-        Ok(ExecOutput {
-            exit_code: out.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
-            stderr: String::from_utf8_lossy(&out.stderr).to_string(),
-            backend: ExecutionBackendKind::Local,
-        })
+        run_command_with_timeout(cmd, &req.program, req.timeout, ExecutionBackendKind::Local)
     }
 
     fn cleanup_workspace(&self, _handle: &WorkspaceHandle) -> Result<(), String> {
@@ -445,19 +497,11 @@ impl ExecutionBackend for ContainerBackend {
         let args = self.build_container_args(req)?;
         let mut cmd = no_window(Command::new(&self.runtime));
         apply_sanitized_env(&mut cmd);
-        let out = cmd
-            .args(&args)
+        cmd.args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output()
-            .map_err(|e| format!("failed to run {}: {e}", self.runtime))?;
-        Ok(ExecOutput {
-            exit_code: out.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
-            stderr: String::from_utf8_lossy(&out.stderr).to_string(),
-            backend: ExecutionBackendKind::Container,
-        })
+            .stderr(Stdio::piped());
+        run_command_with_timeout(cmd, &self.runtime, req.timeout, ExecutionBackendKind::Container)
     }
 
     fn cleanup_workspace(&self, _handle: &WorkspaceHandle) -> Result<(), String> {
@@ -558,6 +602,26 @@ mod tests {
         assert_eq!(out.exit_code, 0);
         assert!(out.stdout.contains("kova-ok"));
         assert_eq!(out.backend, ExecutionBackendKind::Local);
+    }
+
+    #[test]
+    fn local_backend_enforces_command_timeout() {
+        let start = std::time::Instant::now();
+        let err = LocalBackend
+            .run_command(&ExecRequest {
+                program: if cfg!(windows) { "cmd" } else { "sleep" }.into(),
+                args: if cfg!(windows) {
+                    vec!["/C".into(), "ping".into(), "-n".into(), "6".into(), "127.0.0.1".into()]
+                } else {
+                    vec!["5".into()]
+                },
+                cwd: std::env::temp_dir(),
+                env: vec![],
+                timeout: Duration::from_millis(150),
+            })
+            .unwrap_err();
+        assert!(err.contains("timed out"), "unexpected error: {err}");
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 
     #[test]

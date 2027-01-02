@@ -6096,6 +6096,11 @@ pub(crate) fn execute_tool_with_runtime_for_session(
                     if k.is_empty() || k.contains('\0') || k.contains('=') {
                         return Err(format!("Invalid environment variable name: {k}"));
                     }
+                    if is_blocked_shell_env_key(k) {
+                        return Err(format!(
+                            "Blocked security-sensitive environment variable: {k}"
+                        ));
+                    }
                     let val = v
                         .as_str()
                         .ok_or_else(|| format!("Environment variable '{k}' value must be a string"))?;
@@ -12202,7 +12207,16 @@ where
             }
         }
 
-        prune_stale_tool_outputs(protocol, &mut messages, 6, 2048);
+        let msg_bytes_pre = messages_byte_size(&messages);
+        if should_prune_stale_tool_outputs(
+            msg_bytes_pre,
+            ctx_budget,
+            opts.pricing.is_some(),
+            last_context_tokens,
+            model_ctx_tokens,
+        ) {
+            prune_stale_tool_outputs(protocol, &mut messages, 6, 2048);
+        }
         let msg_bytes_before = messages_byte_size(&messages);
         let auto_compact_pct = crate::config::get_settings_for_repo(
             (!repo_root.as_os_str().is_empty()).then_some(repo_root),
@@ -16249,10 +16263,92 @@ pub(crate) fn free_model_retry_delay_ms(attempt: usize) -> u64 {
     }
 }
 
+fn should_prune_stale_tool_outputs(
+    msg_bytes: usize,
+    ctx_budget: usize,
+    has_pricing: bool,
+    last_context_tokens: u64,
+    model_ctx_tokens: u64,
+) -> bool {
+    msg_bytes >= (ctx_budget * 65) / 100
+        || (has_pricing && model_ctx_tokens > 0 && last_context_tokens >= (model_ctx_tokens * 65) / 100)
+}
+
 pub(crate) fn capture_turn_git_snapshot(repo_root: &Path) -> Option<String> {
     if !repo_root.is_dir() {
         return None;
     }
+    static CHECKPOINT_SEQ: AtomicU64 = AtomicU64::new(1);
+    let seq = CHECKPOINT_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_index = std::env::temp_dir().join(format!(
+        "kova-cp-idx-{}-{}-{seq}",
+        std::process::id(),
+        crate::util::now_epoch_ms()
+    ));
+    struct TmpIndexGuard(PathBuf);
+    impl Drop for TmpIndexGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+    let _guard = TmpIndexGuard(tmp_index.clone());
+
+    let real_index = repo_root.join(".git").join("index");
+    if real_index.is_file() {
+        let _ = fs::copy(&real_index, &tmp_index);
+    }
+
+    let add_ok = crate::util::no_window(Command::new("git"))
+        .args(["add", "-A"])
+        .env("GIT_INDEX_FILE", &tmp_index)
+        .current_dir(repo_root)
+        .output()
+        .is_ok_and(|o| o.status.success());
+
+    if add_ok {
+        let tree_out = crate::util::no_window(Command::new("git"))
+            .args(["write-tree"])
+            .env("GIT_INDEX_FILE", &tmp_index)
+            .current_dir(repo_root)
+            .output()
+            .ok();
+        if let Some(tree) = tree_out.filter(|o| o.status.success()) {
+            let tree_sha = String::from_utf8_lossy(&tree.stdout).trim().to_string();
+            if !tree_sha.is_empty() {
+                let head_sha = crate::util::no_window(Command::new("git"))
+                    .args(["rev-parse", "--verify", "HEAD"])
+                    .current_dir(repo_root)
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let mut commit_cmd = crate::util::no_window(Command::new("git"));
+                commit_cmd.args(["commit-tree", &tree_sha]);
+                if let Some(ref h) = head_sha {
+                    commit_cmd.args(["-p", h]);
+                }
+                commit_cmd.args(["-m", "kova turn checkpoint"]);
+                if let Ok(c_out) = commit_cmd.current_dir(repo_root).output() {
+                    if c_out.status.success() {
+                        let commit_sha = String::from_utf8_lossy(&c_out.stdout).trim().to_string();
+                        if !commit_sha.is_empty() {
+                            let ref_name = format!(
+                                "refs/kova-checkpoints/turn-{}-{seq}",
+                                crate::util::now_epoch_ms()
+                            );
+                            let _ = crate::util::no_window(Command::new("git"))
+                                .args(["update-ref", &ref_name, &commit_sha])
+                                .current_dir(repo_root)
+                                .output();
+                            return Some(commit_sha);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let stash_out = crate::util::no_window(Command::new("git"))
         .args(["stash", "create"])
         .current_dir(repo_root)
@@ -16329,13 +16425,64 @@ pub(crate) fn rewind_session_with_files_inner(
         &payload.to_string(),
     )?;
     if let Some(repo) = repo.as_deref() {
-        let checkout = crate::util::no_window(Command::new("git"))
-            .args(["checkout", &checkpoint_ref, "--", "."])
+        let checkpoint_files: std::collections::HashSet<String> =
+            crate::util::no_window(Command::new("git"))
+                .args(["ls-tree", "-r", "--name-only", &checkpoint_ref])
+                .current_dir(repo)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| {
+                    String::from_utf8_lossy(&o.stdout)
+                        .lines()
+                        .map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
+        let current_untracked: Vec<String> = crate::util::no_window(Command::new("git"))
+            .args(["ls-files", "--others", "--exclude-standard"])
             .current_dir(repo)
             .output()
-            .map_err(|e| format!("git checkout failed: {e}"))?;
-        if !checkout.status.success() {
-            return Err("Git could not restore this checkpoint. Check the repository and snapshot.".into());
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .map(|l| l.trim().to_string())
+                    .filter(|l| !l.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let restore_out = crate::util::no_window(Command::new("git"))
+            .args(["restore", "--source", &checkpoint_ref, "--worktree", "--", "."])
+            .current_dir(repo)
+            .output();
+        let restored = restore_out.as_ref().is_ok_and(|o| o.status.success());
+        if !restored {
+            let checkout = crate::util::no_window(Command::new("git"))
+                .args(["checkout", &checkpoint_ref, "--", "."])
+                .current_dir(repo)
+                .output()
+                .map_err(|e| format!("git checkout failed: {e}"))?;
+            if !checkout.status.success() {
+                return Err("Git could not restore this checkpoint. Check the repository and snapshot.".into());
+            }
+            let _ = crate::util::no_window(Command::new("git"))
+                .args(["reset", "HEAD", "--", "."])
+                .current_dir(repo)
+                .output();
+        }
+        for rel in current_untracked {
+            if checkpoint_files.contains(&rel) {
+                continue;
+            }
+            if let Ok(target) = resolve_contained_path(repo, &rel, false) {
+                if target.is_file() {
+                    let _ = fs::remove_file(&target);
+                }
+            }
         }
     }
     tx.commit()
