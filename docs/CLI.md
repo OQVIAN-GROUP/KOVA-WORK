@@ -166,3 +166,37 @@ workspace `.kova/settings.json`, and compatible `.claude/settings.json`,
 `opencode.json`, and project `provider` / `agent` / `permission` blocks.
 Provider API keys remain in the Secret Vault (or the provider's environment
 variable); never pass raw keys on the command line.
+
+## Shared Daemon, Attach & Offline Replay (v0.10.5+)
+
+### `kova daemon`
+
+Starts the authenticated loopback runtime host (`127.0.0.1` only) without launching the desktop UI. The CSPRNG bearer token stays strictly in memory and is only printed if `--print-token` is passed explicitly.
+
+```bash
+kova daemon [--port <PORT>] [--print-token]
+```
+
+### `kova run --daemon`
+
+Submits a headless run to an already running loopback daemon (`POST /v1/runs`) and tails `GET /v1/runs/:id/stream` instead of spinning up a separate in-process engine. Requires `--token <TOKEN>` or `KOVA_DAEMON_TOKEN`.
+
+```bash
+kova run --daemon http://127.0.0.1:48129 --token "$KOVA_DAEMON_TOKEN" "summarize src-tauri/src/lib.rs"
+```
+
+### `kova attach`
+
+Attaches to an existing session or live run over SSE (`GET /v1/sessions/:id/stream` or `GET /v1/runs/:id/stream`). Without `--token` / `KOVA_DAEMON_TOKEN`, session attach falls back to local SQLite event replay.
+
+```bash
+kova attach <ID> [--run] [--url <URL>] [--token <TOKEN>] [--after-seq <N>] [--json]
+```
+
+### `kova replay`
+
+Exports a hash-chained SQLite session or replays a saved `SessionRecording` JSON file offline through permission taint checks and compaction budgets with zero API cost.
+
+```bash
+kova replay <SESSION_ID> [--from-file <PATH>] [--export <PATH>] [--permission-mode <MODE>] [--compact-budget <BYTES>] [--json]
+```

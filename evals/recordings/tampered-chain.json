@@ -1,0 +1,17 @@
+{
+  "sessionId": "golden-tampered-chain-001",
+  "workspaceId": "evals",
+  "title": "Golden: Tampered hash chain detection",
+  "providerId": "openai-api",
+  "model": "golden-offline",
+  "chainVerified": false,
+  "eventsCount": 2,
+  "turns": [
+    {
+      "turnIndex": 0,
+      "userPrompt": "Verify session integrity",
+      "assistantText": "Integrity check complete.",
+      "toolCalls": []
+    }
+  ]
+}

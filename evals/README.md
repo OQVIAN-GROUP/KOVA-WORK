@@ -177,6 +177,24 @@ Offline checks (all must PASS): `kova doctor`; `--help` lists `acp/login/skill/m
 
 A real recorded run (Windows 11, debug `kova.exe` v0.10.4, 2026-01-02) is saved as `automations/evidence/issue491-platform-cli-smoke.json`; the `--rust-harness` run is `issue491-platform-cli-smoke-rust.json`.
 
+## Offline Replay Eval Suite (v0.10.5+, Issue #508)
+
+`evals/run_replay_eval.py` is a zero-API-cost, Python 3 stdlib regression suite that replays the 4 golden sanitized session recordings under `evals/recordings/` through `kova replay --from-file <PATH> --json`:
+
+- `taint-escalation.json` — verifies untrusted `web_fetch` taints the session at turn 0 and forces approval on `run_command` in turn 1 under `accept_edits`.
+- `compaction-budget.json` — verifies pruning + budget compaction saves >1,500 bytes under `--compact-budget 1024`.
+- `tampered-chain.json` — verifies `chainVerified: false` is preserved and surfaced.
+- `clean-readonly-plan.json` — verifies read-only tools in `plan` mode require zero approvals.
+
+```bash
+# Schema-only check (no compiled binary required; runs in CI evals-automations job)
+python3 evals/run_replay_eval.py self-check
+
+# Full replay regression check against the built kova binary (runs in CI cli-smoke-check job)
+python3 evals/run_replay_eval.py --kova-bin src-tauri/target/debug/kova \
+  --json-out automations/evidence/issue508-replay-eval.json
+```
+
 ## Contributing
 
 Adding a task, grounded case, or scoring run? See [`CONTRIBUTING.md`](CONTRIBUTING.md). Skills are covered in [`../skills/CONTRIBUTING.md`](../skills/CONTRIBUTING.md).

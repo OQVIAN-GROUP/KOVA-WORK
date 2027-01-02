@@ -230,3 +230,17 @@ flowchart LR
   labelled FAIL rows, never silently skipped (see `automations/QA-WAVE-VERIFICATION.md`).
 - **Evidence convention:** raw JSON under `automations/evidence/`, human-readable matrix in the
   matching `automations/*.md`, scores only from real runs (blocked paid tiers stay `BLOCKED`).
+
+## v0.10.5 Modular Runtime & Platform Architecture
+
+The v0.10.5 backend introduces modular runtime boundaries, push-based streaming, hybrid local memory, and zero-API-cost offline replay without adding external Rust dependencies:
+
+- **Typed Push Event Bus (`src-tauri/src/agent_engine/event_bus.rs`):** Per-run bounded broadcast channels (`RunEvent::Snapshot(Box<EngineRunSnapshot>)`, `RunEvent::Completed`) fired from `emit_run_snapshot` so ACP, daemon SSE, and desktop consumers wake immediately instead of busy-polling.
+- **Uniform Tool Registry (`src-tauri/src/agent_engine/tool_registry.rs`):** `EngineTool` trait and `ToolRegistry` unifying built-in tool descriptors and dynamically mounted `DynamicMcpTool` adapters under one schema, permission, and dispatch contract.
+- **Engine Stage Submodules (`src-tauri/src/agent_engine/compaction.rs`, `hooks.rs`, `web_tools.rs`):** Extracted context compaction/pruning, lifecycle hook execution, and web fetch/HTML/browser helpers out of the monolithic `agent_engine.rs` while keeping thin `#[tauri::command]` wrappers at the crate boundary.
+- **Pluggable Execution Backends (`src-tauri/src/exec_backend.rs`):** `ExecutionBackend` trait with `LocalBackend`, `WorktreeBackend`, and hardened `ContainerBackend` (Docker/Podman with `--network none`, `--read-only`, and strict image/flag validation).
+- **Deterministic Offline Record/Replay (`src-tauri/src/replay.rs`):** Exports hash-chained SQLite sessions into portable `SessionRecording` JSON and replays permission taint escalation and compaction budgets offline (`kova replay`).
+- **Zero-Key Local-First Hybrid Memory (`src-tauri/src/agent_store.rs`):** `agent_memory_vectors` table storing 128-dim signed-hash embeddings fused with SQLite FTS5 BM25 via Reciprocal Rank Fusion (`k = 60`), automatically backfilled and synced on save/update/delete.
+- **Concurrent ACP Server (`src-tauri/src/acp.rs`):** `std::thread::scope` request dispatch with serialized stdout, non-blocking `session/cancel` (during active execution and tool approval), mid-turn `session/steer`, `session/approve`, usage accounting on cancel, safe `plan` default, `bypass` rejection, and EOF cleanup.
+- **Shared Loopback Daemon (`src-tauri/src/daemon.rs`):** Live SSE session handoff (`GET /v1/sessions/:id/events`, `GET /v1/sessions/:id/stream`, `GET /v1/runs/:id/stream`), `POST /v1/runs/:id/steer`, `GET /v1/runtime/status`, and `POST /v1/sessions`. Bearer tokens remain strictly in memory and are never written to disk.
+- **New Tauri IPC Commands (`src-tauri/src/lib.rs`):** `daemon_runtime_status`, `engine_memory_search_hybrid`, `engine_session_replay`, `engine_session_export_recording`, `engine_execution_backends`, and `engine_tool_registry_list`.

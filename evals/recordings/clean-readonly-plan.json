@@ -1,0 +1,30 @@
+{
+  "sessionId": "golden-clean-readonly-plan-001",
+  "workspaceId": "evals",
+  "title": "Golden: Clean read-only plan mode",
+  "providerId": "openai-api",
+  "model": "golden-offline",
+  "chainVerified": true,
+  "eventsCount": 4,
+  "turns": [
+    {
+      "turnIndex": 0,
+      "userPrompt": "Inspect repository layout and read README.md",
+      "assistantText": "Inspected files without modifying anything.",
+      "toolCalls": [
+        {
+          "name": "glob_files",
+          "args": { "pattern": "**/*.rs" },
+          "output": "src-tauri/src/lib.rs\nsrc-tauri/src/cli.rs",
+          "ok": true
+        },
+        {
+          "name": "read_file",
+          "args": { "path": "README.md" },
+          "output": "# KOVA AGENT",
+          "ok": true
+        }
+      ]
+    }
+  ]
+}

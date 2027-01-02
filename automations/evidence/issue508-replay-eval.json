@@ -1,0 +1,74 @@
+{
+  "suite": "offline-replay-eval",
+  "kovaBin": "src-tauri/target/debug/kova",
+  "total": 4,
+  "passed": 4,
+  "results": [
+    {
+      "id": "taint-escalation",
+      "passed": true,
+      "errors": [],
+      "report": {
+        "sessionId": "golden-taint-escalation-001",
+        "chainVerified": true,
+        "totalTurns": 2,
+        "totalToolCalls": 2,
+        "approvalRequiredCalls": [
+          "turn1:run_command"
+        ],
+        "untrustedTaintedTurn": 0,
+        "compactionBeforeBytes": 363,
+        "compactionAfterBytes": 363,
+        "compactionBytesSaved": 0
+      }
+    },
+    {
+      "id": "compaction-budget",
+      "passed": true,
+      "errors": [],
+      "report": {
+        "sessionId": "golden-compaction-budget-001",
+        "chainVerified": true,
+        "totalTurns": 3,
+        "totalToolCalls": 2,
+        "approvalRequiredCalls": [],
+        "untrustedTaintedTurn": null,
+        "compactionBeforeBytes": 5165,
+        "compactionAfterBytes": 490,
+        "compactionBytesSaved": 4675
+      }
+    },
+    {
+      "id": "tampered-chain",
+      "passed": true,
+      "errors": [],
+      "report": {
+        "sessionId": "golden-tampered-chain-001",
+        "chainVerified": false,
+        "totalTurns": 1,
+        "totalToolCalls": 0,
+        "approvalRequiredCalls": [],
+        "untrustedTaintedTurn": null,
+        "compactionBeforeBytes": 110,
+        "compactionAfterBytes": 110,
+        "compactionBytesSaved": 0
+      }
+    },
+    {
+      "id": "clean-readonly-plan",
+      "passed": true,
+      "errors": [],
+      "report": {
+        "sessionId": "golden-clean-readonly-plan-001",
+        "chainVerified": true,
+        "totalTurns": 1,
+        "totalToolCalls": 2,
+        "approvalRequiredCalls": [],
+        "untrustedTaintedTurn": null,
+        "compactionBeforeBytes": 258,
+        "compactionAfterBytes": 258,
+        "compactionBytesSaved": 0
+      }
+    }
+  ]
+}

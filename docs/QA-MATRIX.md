@@ -702,3 +702,15 @@ Release under test: **v0.10.0** assets from GitHub release `v0.10.0` (`KOVA.AGEN
 | F4 | Info | `/compact <focus>` + 85% auto-compaction verified at engine IPC + SQLite `agent_events` level (not by typing in the composer); cloud model turns not run (loopback mock only). |
 
 **Result:** Windows `#431` verification **PASS** — v0.10.0 artifacts/digests/signatures verified offline; live installer + signed in-app updater v0.10.0 → v0.10.2 with progress events and `app.restart()`; zero-key Exa `web_search`, `.mcp.json` discovery/execution, `start_preview`→`bg_stop`, `session_search`, `create_skill`, `/compact <focus>` and 85% auto-compaction all verified on the installed v0.10.2 build. **Linux live rows BLOCKED** (no host). **Cloud model turn BLOCKED** (loopback mock only).
+
+## v0.10.5 Architecture & Offline Replay Verification (#508 / #509)
+
+Host: Linux x86_64 (local verification run, 2027-01-03). Evidence: `automations/evidence/issue508-replay-eval.json`.
+
+| Area | Check | Linux | Windows | Notes |
+| --- | --- | --- | --- | --- |
+| Offline replay schema | `python3 evals/run_replay_eval.py self-check` | **PASS** | **BLOCKED** | 4/4 golden recordings validated against required schema. |
+| Offline replay suite | `python3 evals/run_replay_eval.py --kova-bin src-tauri/target/debug/kova` | **PASS** | **BLOCKED** | 4/4 PASS (`taint-escalation`, `compaction-budget`, `tampered-chain`, `clean-readonly-plan`). |
+| Rust Clippy gate | `cargo clippy --all-targets --no-deps -- -D warnings` | **PASS** | **BLOCKED** | 0 warnings after extracting `compaction.rs` and `web_tools.rs`. |
+| Release links | `npm run check:links` | **PASS** | — | Consistent at `v0.10.4`. |
+| Architecture modules | `event_bus`, `tool_registry`, `exec_backend`, `replay`, hybrid memory, ACP cancel/steer, daemon SSE | **PASS** | **BLOCKED** | Covered by Rust unit/integration tests and CI. |

@@ -1,0 +1,43 @@
+{
+  "sessionId": "golden-compaction-budget-001",
+  "workspaceId": "evals",
+  "title": "Golden: Compaction byte budget pruning",
+  "providerId": "openai-api",
+  "model": "golden-offline",
+  "chainVerified": true,
+  "eventsCount": 9,
+  "turns": [
+    {
+      "turnIndex": 0,
+      "userPrompt": "Inspect the first large build log",
+      "assistantText": "Read the first build log.",
+      "toolCalls": [
+        {
+          "name": "read_file",
+          "args": { "path": "logs/build-1.log" },
+          "output": "INFO line 001: compiling crate alpha dependencies successfully.\nINFO line 002: compiling crate beta dependencies successfully.\nINFO line 003: compiling crate gamma dependencies successfully.\nINFO line 004: compiling crate delta dependencies successfully.\nINFO line 005: compiling crate epsilon dependencies successfully.\nINFO line 006: compiling crate zeta dependencies successfully.\nINFO line 007: compiling crate eta dependencies successfully.\nINFO line 008: compiling crate theta dependencies successfully.\nINFO line 009: compiling crate iota dependencies successfully.\nINFO line 010: compiling crate kappa dependencies successfully.\nINFO line 011: compiling crate lambda dependencies successfully.\nINFO line 012: compiling crate mu dependencies successfully.\nINFO line 013: compiling crate nu dependencies successfully.\nINFO line 014: compiling crate xi dependencies successfully.\nINFO line 015: compiling crate omicron dependencies successfully.\nINFO line 016: compiling crate pi dependencies successfully.\nINFO line 017: compiling crate rho dependencies successfully.\nINFO line 018: compiling crate sigma dependencies successfully.\nINFO line 019: compiling crate tau dependencies successfully.\nINFO line 020: compiling crate upsilon dependencies successfully.\nINFO line 021: compiling crate phi dependencies successfully.\nINFO line 022: compiling crate chi dependencies successfully.\nINFO line 023: compiling crate psi dependencies successfully.\nINFO line 024: compiling crate omega dependencies successfully.\nINFO line 025: compiling crate alpha-2 dependencies successfully.\nINFO line 026: compiling crate beta-2 dependencies successfully.\nINFO line 027: compiling crate gamma-2 dependencies successfully.\nINFO line 028: compiling crate delta-2 dependencies successfully.\nINFO line 029: compiling crate epsilon-2 dependencies successfully.\nINFO line 030: compiling crate zeta-2 dependencies successfully.\nINFO line 031: compiling crate eta-2 dependencies successfully.\nINFO line 032: compiling crate theta-2 dependencies successfully.\nINFO line 033: compiling crate iota-2 dependencies successfully.\nINFO line 034: compiling crate kappa-2 dependencies successfully.\nINFO line 035: compiling crate lambda-2 dependencies successfully.\nINFO line 036: compiling crate mu-2 dependencies successfully.\nINFO line 037: compiling crate nu-2 dependencies successfully.\nINFO line 038: compiling crate xi-2 dependencies successfully.\nINFO line 039: compiling crate omicron-2 dependencies successfully.\nINFO line 040: compiling crate pi-2 dependencies successfully.\n",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "turnIndex": 1,
+      "userPrompt": "Inspect the second large build log",
+      "assistantText": "Read the second build log.",
+      "toolCalls": [
+        {
+          "name": "read_file",
+          "args": { "path": "logs/build-2.log" },
+          "output": "DEBUG step 001: running unit suite module one with zero warnings.\nDEBUG step 002: running unit suite module two with zero warnings.\nDEBUG step 003: running unit suite module three with zero warnings.\nDEBUG step 004: running unit suite module four with zero warnings.\nDEBUG step 005: running unit suite module five with zero warnings.\nDEBUG step 006: running unit suite module six with zero warnings.\nDEBUG step 007: running unit suite module seven with zero warnings.\nDEBUG step 008: running unit suite module eight with zero warnings.\nDEBUG step 009: running unit suite module nine with zero warnings.\nDEBUG step 010: running unit suite module ten with zero warnings.\nDEBUG step 011: running unit suite module eleven with zero warnings.\nDEBUG step 012: running unit suite module twelve with zero warnings.\nDEBUG step 013: running unit suite module thirteen with zero warnings.\nDEBUG step 014: running unit suite module fourteen with zero warnings.\nDEBUG step 015: running unit suite module fifteen with zero warnings.\nDEBUG step 016: running unit suite module sixteen with zero warnings.\nDEBUG step 017: running unit suite module seventeen with zero warnings.\nDEBUG step 018: running unit suite module eighteen with zero warnings.\nDEBUG step 019: running unit suite module nineteen with zero warnings.\nDEBUG step 020: running unit suite module twenty with zero warnings.\nDEBUG step 021: running unit suite module twenty-one with zero warnings.\nDEBUG step 022: running unit suite module twenty-two with zero warnings.\nDEBUG step 023: running unit suite module twenty-three with zero warnings.\nDEBUG step 024: running unit suite module twenty-four with zero warnings.\nDEBUG step 025: running unit suite module twenty-five with zero warnings.\nDEBUG step 026: running unit suite module twenty-six with zero warnings.\nDEBUG step 027: running unit suite module twenty-seven with zero warnings.\nDEBUG step 028: running unit suite module twenty-eight with zero warnings.\nDEBUG step 029: running unit suite module twenty-nine with zero warnings.\nDEBUG step 030: running unit suite module thirty with zero warnings.\n",
+          "ok": true
+        }
+      ]
+    },
+    {
+      "turnIndex": 2,
+      "userPrompt": "Summarize the build result",
+      "assistantText": "All crates compiled cleanly and tests passed.",
+      "toolCalls": []
+    }
+  ]
+}

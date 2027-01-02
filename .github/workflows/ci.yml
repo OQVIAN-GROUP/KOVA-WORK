@@ -41,6 +41,8 @@ jobs:
           node-version: 22
       - name: Eval task self-check
         run: python3 evals/run_evals.py self-check
+      - name: Replay eval schema self-check
+        run: python3 evals/run_replay_eval.py self-check
       - name: Automation script syntax
         run: |
           node --check automations/smoke-check.mjs
@@ -96,3 +98,5 @@ jobs:
         run: cargo build --manifest-path src-tauri/Cargo.toml --bin kova
       - name: kova CLI smoke run
         run: src-tauri/target/debug/kova --help
+      - name: Offline replay eval suite
+        run: python3 evals/run_replay_eval.py --kova-bin src-tauri/target/debug/kova
