@@ -12,6 +12,7 @@
 mod compaction;
 mod web_tools;
 pub(crate) mod event_bus;
+pub mod middleware;
 pub mod tool_registry;
 
 use crate::agent_exec::{parse_sse_data_line, ApiProtocol};

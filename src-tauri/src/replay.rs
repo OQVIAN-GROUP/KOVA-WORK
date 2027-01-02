@@ -4,9 +4,9 @@
 //! replays it deterministically through KOVA's permission policy and compaction
 //! stages with zero API cost.
 
+use crate::agent_engine::middleware::{MiddlewareAction, MiddlewareChain, TurnMiddlewareState};
 use crate::agent_engine::{
-    compact_messages_to_budget, is_untrusted_external_tool, prune_stale_tool_outputs,
-    requires_approval_with_context, PermissionMode,
+    compact_messages_to_budget, prune_stale_tool_outputs, PermissionMode,
 };
 use crate::agent_store::{get_session, list_events, verify_session_chain};
 use crate::agent_exec::ApiProtocol;
@@ -72,6 +72,8 @@ pub struct ReplayReport {
     pub compaction_before_bytes: usize,
     pub compaction_after_bytes: usize,
     pub compaction_bytes_saved: usize,
+    #[serde(default)]
+    pub doom_loop_alerts: Vec<String>,
 }
 
 /// Exports a hash-chained session from SQLite into a portable `SessionRecording`.
@@ -171,24 +173,35 @@ pub fn export_session_recording(
 /// policy checks and optional context compaction budgets.
 pub fn replay_session_offline(recording: &SessionRecording, cfg: &ReplayConfig) -> ReplayReport {
     let mut approval_required_calls = Vec::new();
-    let mut untrusted_seen = false;
-    let mut untrusted_tainted_turn: Option<usize> = None;
+    let mut doom_loop_alerts = Vec::new();
+    let mut chain = MiddlewareChain::default_for_run();
+    let mut state = TurnMiddlewareState::new(cfg.permission_mode);
     let mut total_tool_calls = 0usize;
     let mut messages: Vec<Value> = Vec::new();
 
     for turn in &recording.turns {
+        state.turn_index = turn.turn_index;
         if !turn.user_prompt.is_empty() {
             messages.push(json!({ "role": "user", "content": turn.user_prompt }));
         }
         for tc in &turn.tool_calls {
             total_tool_calls += 1;
-            if requires_approval_with_context(cfg.permission_mode, &tc.name, untrusted_seen) {
-                approval_required_calls.push(format!("turn{}:{}", turn.turn_index, tc.name));
+            let actions = chain.run_before_tool_call(&mut state, &tc.name, &tc.args.to_string());
+            for action in actions {
+                match action {
+                    MiddlewareAction::RequireApproval { .. } => {
+                        approval_required_calls.push(format!("turn{}:{}", turn.turn_index, tc.name));
+                    }
+                    MiddlewareAction::InjectSteering(msg) => {
+                        doom_loop_alerts.push(format!("turn{}:steer:{msg}", turn.turn_index));
+                    }
+                    MiddlewareAction::Abort { reason } => {
+                        doom_loop_alerts.push(format!("turn{}:abort:{reason}", turn.turn_index));
+                    }
+                    _ => {}
+                }
             }
-            if is_untrusted_external_tool(&tc.name) && !untrusted_seen {
-                untrusted_seen = true;
-                untrusted_tainted_turn = Some(turn.turn_index);
-            }
+            let _ = chain.run_after_tool_call(&mut state, &tc.name, tc.ok);
             if !tc.output.is_empty() {
                 messages.push(json!({ "role": "tool", "content": tc.output }));
             }
@@ -213,10 +226,11 @@ pub fn replay_session_offline(recording: &SessionRecording, cfg: &ReplayConfig) 
         total_turns: recording.turns.len(),
         total_tool_calls,
         approval_required_calls,
-        untrusted_tainted_turn,
+        untrusted_tainted_turn: state.untrusted_tainted_turn,
         compaction_before_bytes,
         compaction_after_bytes,
         compaction_bytes_saved: compaction_before_bytes.saturating_sub(compaction_after_bytes),
+        doom_loop_alerts,
     }
 }
 
@@ -317,5 +331,34 @@ mod tests {
         let conn = store.0.lock().unwrap();
         let rec = export_session_recording(&conn, &sid).unwrap();
         assert!(!rec.chain_verified);
+    }
+
+    #[test]
+    fn replay_detects_doom_loop_via_middleware_chain() {
+        let rec = SessionRecording {
+            session_id: "doom-test".into(),
+            workspace_id: "ws1".into(),
+            title: "Loop test".into(),
+            provider_id: "openai-api".into(),
+            model: "test".into(),
+            chain_verified: true,
+            events_count: 3,
+            turns: vec![RecordedTurn {
+                turn_index: 0,
+                user_prompt: "check file".into(),
+                assistant_text: String::new(),
+                tool_calls: (0..3)
+                    .map(|_| RecordedToolCall {
+                        name: "read_file".into(),
+                        args: json!({ "path": "same.rs" }),
+                        output: "ok".into(),
+                        ok: true,
+                    })
+                    .collect(),
+            }],
+        };
+        let report = replay_session_offline(&rec, &ReplayConfig::default());
+        assert_eq!(report.doom_loop_alerts.len(), 1);
+        assert!(report.doom_loop_alerts[0].contains("steer"));
     }
 }
