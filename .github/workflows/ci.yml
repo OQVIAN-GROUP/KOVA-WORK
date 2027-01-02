@@ -96,3 +96,39 @@ jobs:
         run: cargo build --manifest-path src-tauri/Cargo.toml --bin kova
       - name: kova CLI smoke run
         run: src-tauri/target/debug/kova --help
+
+  container-backend-smoke:
+    name: Container Backend Smoke (${{ matrix.runtime }})
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [docker, podman]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Tauri Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libssl-dev \
+            libgtk-3-dev \
+            libsoup-3.0-dev
+      - name: Ensure container runtime is available
+        run: |
+          if [ "${{ matrix.runtime }}" = "podman" ] && ! command -v podman >/dev/null 2>&1; then
+            sudo apt-get install -y podman
+          fi
+          "${{ matrix.runtime }}" --version
+      - name: Container backend E2E smoke
+        env:
+          KOVA_CONTAINER_RUNTIME: ${{ matrix.runtime }}
+          KOVA_CONTAINER_PROFILE: alpine
+          KOVA_CONTAINER_E2E_REQUIRED: "1"
+        run: cargo test --manifest-path src-tauri/Cargo.toml --test container_backend_e2e -- --nocapture

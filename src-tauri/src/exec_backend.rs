@@ -217,6 +217,104 @@ impl ExecutionBackend for WorktreeBackend {
     }
 }
 
+/// Curated container image profile shipped with KOVA.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerImageProfile {
+    pub id: String,
+    pub label: String,
+    pub image: String,
+    pub description: String,
+    pub default_program: String,
+    pub network_none: bool,
+    pub read_only_root: bool,
+}
+
+fn profile(
+    id: &str,
+    label: &str,
+    image: &str,
+    description: &str,
+    default_program: &str,
+) -> ContainerImageProfile {
+    ContainerImageProfile {
+        id: id.to_string(),
+        label: label.to_string(),
+        image: image.to_string(),
+        description: description.to_string(),
+        default_program: default_program.to_string(),
+        network_none: true,
+        read_only_root: true,
+    }
+}
+
+/// Curated, hardened container image profiles (Issue #507).
+pub fn container_image_profiles() -> Vec<ContainerImageProfile> {
+    vec![
+        profile(
+            "alpine",
+            "Alpine (minimal)",
+            "alpine:3.20",
+            "Tiny hardened musl image for quick shell utilities.",
+            "/bin/sh",
+        ),
+        profile(
+            "debian",
+            "Debian Bookworm",
+            "debian:bookworm-slim",
+            "GNU userland baseline with glibc.",
+            "/bin/sh",
+        ),
+        profile(
+            "ubuntu",
+            "Ubuntu 24.04",
+            "ubuntu:24.04",
+            "Familiar Ubuntu LTS toolchain image.",
+            "/bin/sh",
+        ),
+        profile(
+            "node",
+            "Node.js 22",
+            "node:22-bookworm-slim",
+            "Node.js 22 LTS + npm on Debian Bookworm slim.",
+            "node",
+        ),
+        profile(
+            "rust",
+            "Rust stable",
+            "rust:1-slim-bookworm",
+            "Rust/Cargo stable toolchain on Debian Bookworm slim.",
+            "cargo",
+        ),
+        profile(
+            "python",
+            "Python 3.12",
+            "python:3.12-slim",
+            "Python 3.12 slim runtime for scripts and tooling.",
+            "python3",
+        ),
+    ]
+}
+
+fn normalize_profile_id(raw: &str) -> String {
+    let id = raw.trim().to_ascii_lowercase().replace('_', "-");
+    match id.as_str() {
+        "minimal" | "alpine3.20" => "alpine".to_string(),
+        "bookworm" | "base" => "debian".to_string(),
+        "node-22" | "nodejs" => "node".to_string(),
+        "rust-stable" | "rust-1" => "rust".to_string(),
+        "python-3.12" | "python3" => "python".to_string(),
+        other => other.to_string(),
+    }
+}
+
+pub fn container_image_profile(id: &str) -> Option<ContainerImageProfile> {
+    let wanted = normalize_profile_id(id);
+    container_image_profiles()
+        .into_iter()
+        .find(|p| p.id == wanted)
+}
+
 /// Hardened container backend supporting Docker or Podman.
 pub struct ContainerBackend {
     pub runtime: String,
@@ -237,6 +335,44 @@ impl Default for ContainerBackend {
 }
 
 impl ContainerBackend {
+    pub fn from_profile(profile_id: &str, runtime: Option<String>) -> Result<Self, String> {
+        let p = container_image_profile(profile_id)
+            .ok_or_else(|| format!("unknown container image profile '{profile_id}'"))?;
+        let backend = Self {
+            runtime: runtime
+                .map(|r| r.trim().to_ascii_lowercase())
+                .filter(|r| !r.is_empty())
+                .unwrap_or_else(|| "docker".to_string()),
+            image: p.image,
+            network_none: p.network_none,
+            read_only_root: p.read_only_root,
+        };
+        backend.validate()?;
+        Ok(backend)
+    }
+
+    /// Builds the effective container backend from user-configurable settings.
+    pub fn from_settings(settings: &crate::config::AppSettings) -> Result<Self, String> {
+        let p = container_image_profile(&settings.container_profile)
+            .ok_or_else(|| format!("unknown container image profile '{}'", settings.container_profile))?;
+        let custom = settings.container_image.trim();
+        let backend = Self {
+            runtime: settings.container_runtime.trim().to_ascii_lowercase(),
+            image: if custom.is_empty() { p.image } else { custom.to_string() },
+            network_none: settings.container_network_none,
+            read_only_root: settings.container_read_only_root,
+        };
+        backend.validate()?;
+        Ok(backend)
+    }
+
+    pub fn profile_id(&self) -> Option<String> {
+        container_image_profiles()
+            .into_iter()
+            .find(|p| p.image == self.image)
+            .map(|p| p.id)
+    }
+
     fn validate(&self) -> Result<(), String> {
         if !matches!(self.runtime.as_str(), "docker" | "podman") {
             return Err(format!(
@@ -337,8 +473,27 @@ pub fn resolve_execution_backend(kind: ExecutionBackendKind) -> Box<dyn Executio
     }
 }
 
+pub fn resolve_execution_backend_with_settings(
+    kind: ExecutionBackendKind,
+    settings: &crate::config::AppSettings,
+) -> Box<dyn ExecutionBackend> {
+    match kind {
+        ExecutionBackendKind::Container => match ContainerBackend::from_settings(settings) {
+            Ok(backend) => Box::new(backend),
+            Err(_) => Box::new(ContainerBackend::default()),
+        },
+        other => resolve_execution_backend(other),
+    }
+}
+
+#[tauri::command]
+pub fn engine_container_profiles() -> Vec<ContainerImageProfile> {
+    container_image_profiles()
+}
+
 #[tauri::command]
 pub fn engine_execution_backends() -> Vec<serde_json::Value> {
+    let settings = crate::config::settings_get().ok();
     [
         ExecutionBackendKind::Local,
         ExecutionBackendKind::Worktree,
@@ -346,11 +501,35 @@ pub fn engine_execution_backends() -> Vec<serde_json::Value> {
     ]
     .into_iter()
     .map(|kind| {
-        let backend = resolve_execution_backend(kind);
-        serde_json::json!({
+        let (backend, extra) = if kind == ExecutionBackendKind::Container {
+            let configured = settings
+                .as_ref()
+                .and_then(|s| ContainerBackend::from_settings(s).ok())
+                .unwrap_or_default();
+            let extra = serde_json::json!({
+                "runtime": configured.runtime,
+                "profile": configured.profile_id(),
+                "image": configured.image,
+                "networkNone": configured.network_none,
+                "readOnlyRoot": configured.read_only_root,
+                "profiles": container_image_profiles(),
+            });
+            (Box::new(configured) as Box<dyn ExecutionBackend>, Some(extra))
+        } else {
+            (resolve_execution_backend(kind), None)
+        };
+        let mut row = serde_json::json!({
             "kind": kind,
             "available": backend.is_available(),
-        })
+        });
+        if let (Some(obj), Some(extra)) = (row.as_object_mut(), extra) {
+            if let Some(extra_obj) = extra.as_object() {
+                for (k, v) in extra_obj {
+                    obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+        row
     })
     .collect()
 }
@@ -408,6 +587,41 @@ mod tests {
             ..Default::default()
         };
         assert!(bad_rt.build_container_args(&req).is_err());
+    }
+
+    #[test]
+    fn curated_container_profiles_and_settings_defaults_work() {
+        let profiles = container_image_profiles();
+        assert!(profiles.len() >= 6);
+        let ids: Vec<&str> = profiles.iter().map(|p| p.id.as_str()).collect();
+        for expected in ["alpine", "debian", "ubuntu", "node", "rust", "python"] {
+            assert!(ids.contains(&expected), "missing profile {expected}");
+        }
+        let node = container_image_profile("node-22").unwrap();
+        assert_eq!(node.id, "node");
+        assert_eq!(node.image, "node:22-bookworm-slim");
+        assert!(node.network_none && node.read_only_root);
+
+        let backend = ContainerBackend::from_profile("rust", Some("podman".into())).unwrap();
+        assert_eq!(backend.runtime, "podman");
+        assert_eq!(backend.image, "rust:1-slim-bookworm");
+        assert_eq!(backend.profile_id().as_deref(), Some("rust"));
+
+        let settings = crate::config::AppSettings {
+            container_runtime: "podman".into(),
+            container_profile: "python".into(),
+            container_image: "ghcr.io/example/custom:1.2".into(),
+            container_network_none: false,
+            ..Default::default()
+        };
+        let configured = ContainerBackend::from_settings(&settings).unwrap();
+        assert_eq!(configured.runtime, "podman");
+        assert_eq!(configured.image, "ghcr.io/example/custom:1.2");
+        assert!(!configured.network_none);
+        assert!(configured.read_only_root);
+        assert_eq!(configured.profile_id(), None);
+
+        assert!(ContainerBackend::from_profile("does-not-exist", None).is_err());
     }
 
     #[test]

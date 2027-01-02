@@ -96,6 +96,11 @@ export interface AppSettings {
   defaultPermissionMode: PermissionModeSetting;
   commandTimeoutSecs: number;
   inlineOutputCapBytes: number;
+  containerRuntime: 'docker' | 'podman';
+  containerProfile: string;
+  containerImage: string;
+  containerNetworkNone: boolean;
+  containerReadOnlyRoot: boolean;
   auxiliaryModel: string | null;
   fallbackProviders: string[];
   env: Record<string, string>;
@@ -399,6 +404,11 @@ export function defaultAppSettings(): AppSettings {
     defaultPermissionMode: 'bypass',
     commandTimeoutSecs: 120,
     inlineOutputCapBytes: 30_720,
+    containerRuntime: 'docker',
+    containerProfile: 'alpine',
+    containerImage: '',
+    containerNetworkNone: true,
+    containerReadOnlyRoot: true,
     auxiliaryModel: null,
     fallbackProviders: [],
     env: {},
@@ -609,6 +619,17 @@ export function normalizeAppSettings(raw: unknown): AppSettings {
   }
   base.commandTimeoutSecs = Math.round(readFiniteNumber(obj.commandTimeoutSecs, base.commandTimeoutSecs, 5, 3600));
   base.inlineOutputCapBytes = Math.round(readFiniteNumber(obj.inlineOutputCapBytes, base.inlineOutputCapBytes, 4096, 1_048_576));
+  if (obj.containerRuntime === 'docker' || obj.containerRuntime === 'podman') {
+    base.containerRuntime = obj.containerRuntime;
+  }
+  if (typeof obj.containerProfile === 'string' && obj.containerProfile.trim()) {
+    base.containerProfile = obj.containerProfile.trim().toLowerCase().replace(/_/g, '-');
+  }
+  if (typeof obj.containerImage === 'string') {
+    base.containerImage = obj.containerImage.trim();
+  }
+  base.containerNetworkNone = readBool(obj.containerNetworkNone, base.containerNetworkNone);
+  base.containerReadOnlyRoot = readBool(obj.containerReadOnlyRoot, base.containerReadOnlyRoot);
   if (obj.auxiliaryModel === null) {
     base.auxiliaryModel = null;
   } else if (typeof obj.auxiliaryModel === 'string') {
@@ -671,6 +692,9 @@ export type SettingsValidationErrors = Partial<Record<
   | 'autoCompactThresholdPct'
   | 'commandTimeoutSecs'
   | 'inlineOutputCapBytes'
+  | 'containerRuntime'
+  | 'containerProfile'
+  | 'containerImage'
   | 'auxiliaryModel'
   | 'fallbackProviders'
   | 'env'
@@ -681,8 +705,21 @@ export type SettingsValidationErrors = Partial<Record<
   string
 >>;
 
+export const CONTAINER_PROFILE_IDS = ['alpine', 'debian', 'ubuntu', 'node', 'rust', 'python'] as const;
+
 export function validateAppSettings(settings: AppSettings): SettingsValidationErrors {
   const errors: SettingsValidationErrors = {};
+  if (settings.containerRuntime !== 'docker' && settings.containerRuntime !== 'podman') {
+    errors.containerRuntime = 'Container runtime must be docker or podman';
+  }
+  if (!CONTAINER_PROFILE_IDS.includes(settings.containerProfile as (typeof CONTAINER_PROFILE_IDS)[number])) {
+    errors.containerProfile = 'Choose a curated container image profile';
+  }
+  if (settings.containerImage.trim()) {
+    if (settings.containerImage.trim().length > 128 || settings.containerImage.trim().startsWith('-') || !/^[A-Za-z0-9._:/\-]+$/.test(settings.containerImage.trim())) {
+      errors.containerImage = 'Enter a valid image reference or leave empty to use the profile image';
+    }
+  }
   const sender = settings.defaultRelaySender.trim();
 
   if (sender.length > 64) {
@@ -838,6 +875,26 @@ export function diffSettingsPatch(saved: AppSettings, draft: AppSettings): { pat
     patch.inlineOutputCapBytes = draft.inlineOutputCapBytes;
     count += 1;
   }
+  if (draft.containerRuntime !== saved.containerRuntime) {
+    patch.containerRuntime = draft.containerRuntime;
+    count += 1;
+  }
+  if (draft.containerProfile !== saved.containerProfile) {
+    patch.containerProfile = draft.containerProfile;
+    count += 1;
+  }
+  if (draft.containerImage.trim() !== saved.containerImage.trim()) {
+    patch.containerImage = draft.containerImage.trim();
+    count += 1;
+  }
+  if (draft.containerNetworkNone !== saved.containerNetworkNone) {
+    patch.containerNetworkNone = draft.containerNetworkNone;
+    count += 1;
+  }
+  if (draft.containerReadOnlyRoot !== saved.containerReadOnlyRoot) {
+    patch.containerReadOnlyRoot = draft.containerReadOnlyRoot;
+    count += 1;
+  }
   const savedAux = saved.auxiliaryModel?.trim() || null;
   const draftAux = draft.auxiliaryModel?.trim() || null;
   if (draftAux !== savedAux) {
@@ -941,6 +998,11 @@ export function resetSettingsSection(current: AppSettings, section: ResettableSe
       next.harness = defaults.harness;
       next.commandTimeoutSecs = defaults.commandTimeoutSecs;
       next.inlineOutputCapBytes = defaults.inlineOutputCapBytes;
+      next.containerRuntime = defaults.containerRuntime;
+      next.containerProfile = defaults.containerProfile;
+      next.containerImage = defaults.containerImage;
+      next.containerNetworkNone = defaults.containerNetworkNone;
+      next.containerReadOnlyRoot = defaults.containerReadOnlyRoot;
       next.env = defaults.env;
       next.customProviders = defaults.customProviders;
       next.postTaskDistillation = defaults.postTaskDistillation;

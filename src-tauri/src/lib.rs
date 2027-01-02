@@ -330,6 +330,7 @@ pub fn run() {
             daemon::daemon_start,
             daemon::daemon_stop,
             exec_backend::engine_execution_backends,
+            exec_backend::engine_container_profiles,
             replay::engine_session_replay,
             replay::engine_session_export_recording,
             agent_store::engine_memory_search_hybrid,
