@@ -93,6 +93,18 @@ CREATE VIRTUAL TABLE IF NOT EXISTS agent_memories_fts USING fts5(
     content
 );
 
+CREATE TABLE IF NOT EXISTS agent_memory_vectors (
+    memory_id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    model TEXT NOT NULL DEFAULT 'local-ngram-128',
+    dims INTEGER NOT NULL,
+    vector BLOB NOT NULL,
+    updated_at_ms INTEGER NOT NULL,
+    FOREIGN KEY (memory_id) REFERENCES agent_memories(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_agent_memory_vectors_ws
+    ON agent_memory_vectors(workspace_id);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS agent_events_fts USING fts5(
     session_id UNINDEXED,
     seq UNINDEXED,
@@ -169,6 +181,7 @@ impl AgentStoreState {
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| format!("Failed initializing agent store schema: {e}"))?;
         let _ = conn.execute_batch(BACKFILL_EVENTS_FTS_SQL);
+        let _ = backfill_memory_vectors(&conn);
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
 
@@ -180,6 +193,7 @@ impl AgentStoreState {
         conn.execute_batch(SCHEMA_SQL)
             .map_err(|e| format!("Failed initializing in-memory schema: {e}"))?;
         let _ = conn.execute_batch(BACKFILL_EVENTS_FTS_SQL);
+        let _ = backfill_memory_vectors(&conn);
         Ok(Self(Arc::new(Mutex::new(conn))))
     }
 }
@@ -919,6 +933,7 @@ pub fn save_memory(
         params![id, ws, tag, clean_title, clean_content],
     )
     .map_err(|e| format!("Failed indexing memory in FTS5: {e}"))?;
+    upsert_memory_vector(&tx, &id, &ws, &tag, &clean_title, &clean_content, now)?;
     tx.commit()
         .map_err(|e| format!("Failed committing memory transaction: {e}"))?;
 
@@ -935,15 +950,253 @@ pub fn save_memory(
     })
 }
 
-pub fn search_memories(
+const LOCAL_EMBED_DIMS: usize = 128;
+const LOCAL_EMBED_MODEL: &str = "local-ngram-128";
+const HYBRID_SEMANTIC_FLOOR: f32 = 0.14;
+const HYBRID_RRF_K: f64 = 60.0;
+const HYBRID_MAX_VECTOR_SCAN: i64 = 2000;
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+fn add_hashed_feature(vec: &mut [f32], feature: &str, weight: f32) {
+    let h = fnv1a_64(feature.as_bytes());
+    let idx = (h as usize) % vec.len();
+    let sign = if (h >> 63) == 0 { 1.0 } else { -1.0 };
+    vec[idx] += sign * weight;
+}
+
+/// Pure-Rust, zero-API-key 128-dim signed-hash projection over tokens, stems,
+/// word bigrams, and character 3/4-grams, L2-normalized for cosine similarity.
+pub fn compute_local_embedding(text: &str) -> Vec<f32> {
+    let mut vec = vec![0.0f32; LOCAL_EMBED_DIMS];
+    let lower = text.to_lowercase();
+    let tokens: Vec<String> = lower
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|t| t.len() >= 2)
+        .map(ToString::to_string)
+        .collect();
+    if tokens.is_empty() {
+        return vec;
+    }
+    for tok in &tokens {
+        add_hashed_feature(&mut vec, &format!("w:{tok}"), 2.0);
+        if tok.chars().count() >= 5 {
+            let stem: String = tok.chars().take(4).collect();
+            add_hashed_feature(&mut vec, &format!("s:{stem}"), 1.5);
+        }
+        let chars: Vec<char> = tok.chars().collect();
+        for n in [3usize, 4usize] {
+            if chars.len() >= n {
+                for w in chars.windows(n) {
+                    let gram: String = w.iter().collect();
+                    add_hashed_feature(&mut vec, &format!("g{n}:{gram}"), 1.0);
+                }
+            }
+        }
+    }
+    for pair in tokens.windows(2) {
+        add_hashed_feature(&mut vec, &format!("b:{}_{}", pair[0], pair[1]), 1.5);
+    }
+    let norm = vec.iter().map(|v| v * v).sum::<f32>().sqrt();
+    if norm > 0.0 {
+        for v in &mut vec {
+            *v /= norm;
+        }
+    }
+    vec
+}
+
+pub fn encode_vector(vec: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(vec.len() * 4);
+    for &v in vec {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+pub fn decode_vector(bytes: &[u8]) -> Vec<f32> {
+    bytes
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
+}
+
+pub fn cosine_similarity(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let mut dot = 0.0f32;
+    let mut na = 0.0f32;
+    let mut nb = 0.0f32;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    let denom = na.sqrt() * nb.sqrt();
+    if denom == 0.0 {
+        0.0
+    } else {
+        dot / denom
+    }
+}
+
+fn upsert_memory_vector(
+    conn: &Connection,
+    id: &str,
+    workspace_id: &str,
+    scope_tag: &str,
+    title: &str,
+    content: &str,
+    now: i64,
+) -> Result<(), String> {
+    let combined = format!("{scope_tag} {title}\n{content}");
+    let vec = compute_local_embedding(&combined);
+    let blob = encode_vector(&vec);
+    conn.execute(
+        "INSERT INTO agent_memory_vectors (memory_id, workspace_id, model, dims, vector, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(memory_id) DO UPDATE SET
+            workspace_id = excluded.workspace_id,
+            model = excluded.model,
+            dims = excluded.dims,
+            vector = excluded.vector,
+            updated_at_ms = excluded.updated_at_ms",
+        params![id, workspace_id, LOCAL_EMBED_MODEL, vec.len() as i64, blob, now],
+    )
+    .map_err(|e| format!("Failed indexing memory vector: {e}"))?;
+    Ok(())
+}
+
+/// Pluggable hook allowing external embedding providers to store vectors in the
+/// same `agent_memory_vectors` table used by hybrid recall.
+pub fn store_memory_embedding(
+    conn: &Connection,
+    workspace_id: &str,
+    memory_id: &str,
+    model: &str,
+    vector: &[f32],
+) -> Result<(), String> {
+    let ws = validate_ws(workspace_id)?;
+    if vector.is_empty() {
+        return Err("Embedding vector cannot be empty".into());
+    }
+    let now = now_epoch_ms() as i64;
+    let blob = encode_vector(vector);
+    conn.execute(
+        "INSERT INTO agent_memory_vectors (memory_id, workspace_id, model, dims, vector, updated_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(memory_id) DO UPDATE SET
+            workspace_id = excluded.workspace_id,
+            model = excluded.model,
+            dims = excluded.dims,
+            vector = excluded.vector,
+            updated_at_ms = excluded.updated_at_ms",
+        params![memory_id, ws, model, vector.len() as i64, blob, now],
+    )
+    .map_err(|e| format!("Failed storing memory embedding: {e}"))?;
+    Ok(())
+}
+
+fn backfill_memory_vectors(conn: &Connection) -> Result<usize, String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT m.id, m.workspace_id, m.scope_tag, m.title, m.content, m.updated_at_ms
+             FROM agent_memories m
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM agent_memory_vectors v WHERE v.memory_id = m.id
+             )",
+        )
+        .map_err(|e| format!("Failed preparing memory vector backfill: {e}"))?;
+    let rows: Vec<(String, String, String, String, String, i64)> = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        })
+        .map_err(|e| format!("Failed querying memory backfill: {e}"))?
+        .filter_map(Result::ok)
+        .collect();
+    let count = rows.len();
+    for (id, ws, tag, title, content, ts) in rows {
+        let _ = upsert_memory_vector(conn, &id, &ws, &tag, &title, &content, ts);
+    }
+    Ok(count)
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoredMemoryEntry {
+    pub entry: MemoryEntry,
+    pub fts_rank: Option<usize>,
+    pub semantic_score: f32,
+    pub fused_score: f64,
+}
+
+/// Zero-key hybrid recall fusing SQLite FTS5 BM25 with local semantic vector
+/// cosine similarity using Reciprocal Rank Fusion (`k = 60`).
+pub fn search_memories_hybrid(
     conn: &Connection,
     workspace_id: &str,
     query: &str,
     limit: usize,
-) -> Result<Vec<MemoryEntry>, String> {
+) -> Result<Vec<ScoredMemoryEntry>, String> {
     let ws = validate_ws(workspace_id)?;
-    let cap = limit.clamp(1, 50) as i64;
-    let mut results = Vec::new();
+    let cap = limit.clamp(1, 50);
+
+    if query.trim().is_empty() {
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, workspace_id, scope_tag, title, content,
+                        salience, access_count, created_at_ms, updated_at_ms
+                 FROM agent_memories WHERE workspace_id = ?1
+                 ORDER BY salience DESC, updated_at_ms DESC LIMIT ?2",
+            )
+            .map_err(|e| format!("Memory list prepare failed: {e}"))?;
+        let rows = stmt
+            .query_map(params![ws, cap as i64], |r| {
+                Ok(MemoryEntry {
+                    id: r.get(0)?,
+                    workspace_id: r.get(1)?,
+                    scope_tag: r.get(2)?,
+                    title: r.get(3)?,
+                    content: r.get(4)?,
+                    salience: r.get(5)?,
+                    access_count: r.get(6)?,
+                    created_at_ms: r.get(7)?,
+                    updated_at_ms: r.get(8)?,
+                })
+            })
+            .map_err(|e| format!("Memory list failed: {e}"))?;
+        let mut out = Vec::new();
+        for item in rows {
+            let entry = item.map_err(|e| format!("Row decode failed: {e}"))?;
+            let score = entry.salience.clamp(0.1, 10.0) * 0.0005;
+            out.push(ScoredMemoryEntry {
+                entry,
+                fts_rank: None,
+                semantic_score: 0.0,
+                fused_score: score,
+            });
+        }
+        return Ok(out);
+    }
+
+    let candidate_cap = (cap * 3).max(20) as i64;
+    let mut entries: std::collections::HashMap<String, MemoryEntry> = std::collections::HashMap::new();
+    let mut fts_ranks: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
 
     if let Some(fts_q) = sanitize_fts_query(query) {
         let mut stmt = conn
@@ -958,7 +1211,7 @@ pub fn search_memories(
             )
             .map_err(|e| format!("FTS query prepare failed: {e}"))?;
         let rows = stmt
-            .query_map(params![fts_q, ws, cap], |r| {
+            .query_map(params![fts_q, ws, candidate_cap], |r| {
                 Ok(MemoryEntry {
                     id: r.get(0)?,
                     workspace_id: r.get(1)?,
@@ -972,38 +1225,114 @@ pub fn search_memories(
                 })
             })
             .map_err(|e| format!("FTS query failed: {e}"))?;
-        for item in rows {
-            results.push(item.map_err(|e| format!("Row decode failed: {e}"))?);
-        }
-    } else {
-        let mut stmt = conn
-            .prepare(
-                "SELECT id, workspace_id, scope_tag, title, content,
-                        salience, access_count, created_at_ms, updated_at_ms
-                 FROM agent_memories WHERE workspace_id = ?1
-                 ORDER BY salience DESC, updated_at_ms DESC LIMIT ?2",
-            )
-            .map_err(|e| format!("Memory list prepare failed: {e}"))?;
-        let rows = stmt
-            .query_map(params![ws, cap], |r| {
-                Ok(MemoryEntry {
-                    id: r.get(0)?,
-                    workspace_id: r.get(1)?,
-                    scope_tag: r.get(2)?,
-                    title: r.get(3)?,
-                    content: r.get(4)?,
-                    salience: r.get(5)?,
-                    access_count: r.get(6)?,
-                    created_at_ms: r.get(7)?,
-                    updated_at_ms: r.get(8)?,
-                })
-            })
-            .map_err(|e| format!("Memory list failed: {e}"))?;
-        for item in rows {
-            results.push(item.map_err(|e| format!("Row decode failed: {e}"))?);
+        for (rank, item) in rows.enumerate() {
+            let entry = item.map_err(|e| format!("Row decode failed: {e}"))?;
+            fts_ranks.insert(entry.id.clone(), rank);
+            entries.insert(entry.id.clone(), entry);
         }
     }
 
+    let q_vec = compute_local_embedding(query);
+    let mut sem_hits: Vec<(String, f32)> = Vec::new();
+    if q_vec.iter().any(|v| *v != 0.0) {
+        if let Ok(mut stmt) = conn.prepare(
+            "SELECT memory_id, vector
+             FROM agent_memory_vectors
+             WHERE workspace_id = ?1 AND dims = ?2
+             ORDER BY updated_at_ms DESC
+             LIMIT ?3",
+        ) {
+            if let Ok(rows) = stmt.query_map(
+                params![ws, q_vec.len() as i64, HYBRID_MAX_VECTOR_SCAN],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
+            ) {
+                for (id, blob) in rows.flatten() {
+                    let vec = decode_vector(&blob);
+                    let sim = cosine_similarity(&q_vec, &vec);
+                    if sim >= HYBRID_SEMANTIC_FLOOR {
+                        sem_hits.push((id, sim));
+                    }
+                }
+            }
+        }
+    }
+    sem_hits.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    sem_hits.truncate(candidate_cap as usize);
+
+    let mut sem_ranks: std::collections::HashMap<String, (usize, f32)> =
+        std::collections::HashMap::new();
+    for (rank, (id, sim)) in sem_hits.into_iter().enumerate() {
+        sem_ranks.insert(id.clone(), (rank, sim));
+        if !entries.contains_key(&id) {
+            if let Ok(entry) = conn.query_row(
+                "SELECT id, workspace_id, scope_tag, title, content,
+                        salience, access_count, created_at_ms, updated_at_ms
+                 FROM agent_memories WHERE id = ?1 AND workspace_id = ?2",
+                params![id, ws],
+                |r| {
+                    Ok(MemoryEntry {
+                        id: r.get(0)?,
+                        workspace_id: r.get(1)?,
+                        scope_tag: r.get(2)?,
+                        title: r.get(3)?,
+                        content: r.get(4)?,
+                        salience: r.get(5)?,
+                        access_count: r.get(6)?,
+                        created_at_ms: r.get(7)?,
+                        updated_at_ms: r.get(8)?,
+                    })
+                },
+            ) {
+                entries.insert(entry.id.clone(), entry);
+            }
+        }
+    }
+
+    let mut scored: Vec<ScoredMemoryEntry> = entries
+        .into_values()
+        .map(|entry| {
+            let fts_rank = fts_ranks.get(&entry.id).copied();
+            let (sem_rank, sem_score) = sem_ranks
+                .get(&entry.id)
+                .map(|(r, s)| (Some(*r), *s))
+                .unwrap_or((None, 0.0));
+            let rrf_fts = fts_rank
+                .map(|r| 1.0 / (HYBRID_RRF_K + r as f64))
+                .unwrap_or(0.0);
+            let rrf_sem = sem_rank
+                .map(|r| 0.85 / (HYBRID_RRF_K + r as f64))
+                .unwrap_or(0.0);
+            let salience_bonus = entry.salience.clamp(0.1, 10.0) * 0.0005;
+            ScoredMemoryEntry {
+                entry,
+                fts_rank,
+                semantic_score: sem_score,
+                fused_score: rrf_fts + rrf_sem + salience_bonus,
+            }
+        })
+        .collect();
+
+    scored.sort_by(|a, b| {
+        b.fused_score
+            .partial_cmp(&a.fused_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| b.entry.updated_at_ms.cmp(&a.entry.updated_at_ms))
+    });
+    scored.truncate(cap);
+    Ok(scored)
+}
+
+pub fn search_memories(
+    conn: &Connection,
+    workspace_id: &str,
+    query: &str,
+    limit: usize,
+) -> Result<Vec<MemoryEntry>, String> {
+    let ws = validate_ws(workspace_id)?;
+    let results: Vec<MemoryEntry> = search_memories_hybrid(conn, &ws, query, limit)?
+        .into_iter()
+        .map(|s| s.entry)
+        .collect();
     for entry in &results {
         let _ = conn.execute(
             "UPDATE agent_memories SET access_count = access_count + 1 WHERE id = ?1 AND workspace_id = ?2",
@@ -1024,6 +1353,10 @@ pub fn delete_memory(conn: &Connection, workspace_id: &str, id: &str) -> Result<
     if changed > 0 {
         let _ = conn.execute(
             "DELETE FROM agent_memories_fts WHERE id = ?1 AND workspace_id = ?2",
+            params![id, ws],
+        );
+        let _ = conn.execute(
+            "DELETE FROM agent_memory_vectors WHERE memory_id = ?1 AND workspace_id = ?2",
             params![id, ws],
         );
     }
@@ -1113,6 +1446,7 @@ pub fn update_memory(
         params![id, ws, new_tag, new_title, new_content],
     )
     .map_err(|e| format!("Failed re-indexing memory in FTS5: {e}"))?;
+    upsert_memory_vector(&tx, id, &ws, &new_tag, &new_title, &new_content, now)?;
     tx.commit()
         .map_err(|e| format!("Failed committing memory update transaction: {e}"))?;
 
@@ -1139,6 +1473,10 @@ pub fn clear_memories(conn: &Connection, workspace_id: &str) -> Result<usize, St
         .map_err(|e| format!("Failed clearing memories: {e}"))?;
     let _ = conn.execute(
         "DELETE FROM agent_memories_fts WHERE workspace_id = ?1",
+        params![ws],
+    );
+    let _ = conn.execute(
+        "DELETE FROM agent_memory_vectors WHERE workspace_id = ?1",
         params![ws],
     );
     Ok(deleted)
@@ -1856,4 +2194,111 @@ pub fn engine_usage_analytics(
 ) -> Result<serde_json::Value, String> {
     let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
     compute_usage_analytics(&conn, workspace_id.as_deref(), days.unwrap_or(30))
+}
+
+#[cfg(test)]
+mod hybrid_memory_tests {
+    use super::*;
+
+    #[test]
+    fn hybrid_memory_recalls_morphological_and_paraphrase_matches_without_exact_fts_hit() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let conn = store.0.lock().unwrap();
+        save_memory(
+            &conn,
+            "ws1",
+            "OAuth refresh token expiration handling",
+            "Always refresh tokens before expiry to avoid authentication failures.",
+            Some("auth"),
+            Some(1.0),
+        )
+        .unwrap();
+        let hits = search_memories_hybrid(&conn, "ws1", "authentication expiry", 5).unwrap();
+        assert!(!hits.is_empty(), "expected semantic/hybrid recall hit");
+        assert!(hits[0].entry.title.contains("OAuth refresh token"));
+    }
+
+    #[test]
+    fn hybrid_memory_ranks_exact_keyword_plus_semantic_match_first() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let conn = store.0.lock().unwrap();
+        save_memory(
+            &conn,
+            "ws1",
+            "UI spacing guidelines",
+            "Use 8px grid alignment across settings screens.",
+            Some("design"),
+            Some(1.0),
+        )
+        .unwrap();
+        save_memory(
+            &conn,
+            "ws1",
+            "Rust compiler caching",
+            "Cargo incremental compilation speeds up local Rust builds.",
+            Some("build"),
+            Some(1.0),
+        )
+        .unwrap();
+        let hits = search_memories_hybrid(&conn, "ws1", "Rust compiler", 5).unwrap();
+        assert_eq!(hits[0].entry.title, "Rust compiler caching");
+        assert!(hits[0].fts_rank.is_some());
+    }
+
+    #[test]
+    fn hybrid_memory_respects_workspace_isolation_and_unrelated_query_floor() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let conn = store.0.lock().unwrap();
+        save_memory(
+            &conn,
+            "ws_alpha",
+            "Database migration plan",
+            "Keep SQLite WAL mode enabled during schema upgrades.",
+            Some("db"),
+            Some(1.0),
+        )
+        .unwrap();
+        let wrong_ws = search_memories_hybrid(&conn, "ws_beta", "database migration", 5).unwrap();
+        assert!(wrong_ws.is_empty());
+
+        let unrelated = search_memories_hybrid(&conn, "ws_alpha", "zzzz qqqq xxxx", 5).unwrap();
+        assert!(unrelated.is_empty());
+    }
+
+    #[test]
+    fn hybrid_memory_keeps_vectors_synced_on_update_and_delete() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let conn = store.0.lock().unwrap();
+        let m = save_memory(
+            &conn,
+            "ws1",
+            "Initial note",
+            "Old alpha topic content",
+            Some("general"),
+            Some(1.0),
+        )
+        .unwrap();
+        let updated = update_memory(
+            &conn,
+            "ws1",
+            &m.id,
+            Some("Updated kubernetes rollout"),
+            Some("Canary deployment checks for cluster nodes"),
+            None,
+            None,
+        )
+        .unwrap();
+        let hits = search_memories_hybrid(&conn, "ws1", "kubernetes canary", 5).unwrap();
+        assert!(!hits.is_empty() && hits[0].entry.id == updated.id);
+
+        assert!(delete_memory(&conn, "ws1", &m.id).unwrap());
+        let after_del: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM agent_memory_vectors WHERE memory_id = ?1",
+                params![m.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(after_del, 0);
+    }
 }

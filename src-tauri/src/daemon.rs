@@ -11,9 +11,11 @@
 
 use crate::agent_engine::{
     approve_engine_run_inner, cancel_engine_run_inner, poll_engine_run_inner,
-    start_engine_run_inner, AgentEngineState, ApprovalDecision,
+    start_engine_run_inner, steer_engine_run_inner, AgentEngineState, ApprovalDecision,
 };
-use crate::agent_store::{list_sessions, search_memories, AgentStoreState};
+use crate::agent_store::{
+    create_session, get_session, list_events, list_sessions, search_memories, AgentStoreState,
+};
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -284,6 +286,129 @@ fn send_json(stream: &mut TcpStream, status: &str, body: &str) {
     let _ = stream.flush();
 }
 
+fn write_sse_headers(stream: &mut TcpStream) -> std::io::Result<()> {
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+    let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-store\r\nConnection: close\r\nX-Accel-Buffering: no\r\n\r\n";
+    stream.write_all(headers.as_bytes())?;
+    stream.flush()
+}
+
+fn write_sse_event(
+    stream: &mut TcpStream,
+    id: u64,
+    event: &str,
+    data: &Value,
+) -> std::io::Result<()> {
+    let payload = serde_json::to_string(data).unwrap_or_else(|_| "{}".to_string());
+    let frame = format!("id: {id}\nevent: {event}\ndata: {payload}\n\n");
+    stream.write_all(frame.as_bytes())?;
+    stream.flush()
+}
+
+fn find_active_run_for_session(engine_state: &AgentEngineState, session_id: &str) -> Option<String> {
+    let runs = engine_state.0.lock().ok()?;
+    for (run_id, entry) in runs.iter() {
+        if let Ok(snap) = entry.snap.lock() {
+            if snap.session_id == session_id && !snap.done {
+                return Some(run_id.clone());
+            }
+        }
+    }
+    None
+}
+
+fn stream_run_sse(
+    stream: &mut TcpStream,
+    engine_state: &AgentEngineState,
+    run_id: &str,
+    initial_text_len: usize,
+    next_event_id: &mut u64,
+    stop: &AtomicBool,
+) {
+    let rx = crate::agent_engine::event_bus::subscribe_run_events(run_id);
+    let mut sent_len = initial_text_len;
+    let mut tool_statuses: HashMap<String, &'static str> = HashMap::new();
+    let mut last_activity = Instant::now();
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let snap = match poll_engine_run_inner(engine_state, run_id) {
+            Ok(s) => s,
+            Err(_) => break,
+        };
+        let mut emitted = false;
+        if snap.text.len() > sent_len {
+            let delta = &snap.text[sent_len..];
+            sent_len = snap.text.len();
+            *next_event_id += 1;
+            let data = json!({
+                "runId": snap.run_id,
+                "sessionId": snap.session_id,
+                "delta": delta,
+                "textLen": sent_len,
+            });
+            if write_sse_event(stream, *next_event_id, "delta", &data).is_err() {
+                break;
+            }
+            emitted = true;
+        }
+        for tc in &snap.tool_calls {
+            let status_str = if tc.running {
+                "in_progress"
+            } else if tc.ok {
+                "completed"
+            } else {
+                "failed"
+            };
+            if tool_statuses.get(&tc.call_id).copied() != Some(status_str) {
+                tool_statuses.insert(tc.call_id.clone(), status_str);
+                *next_event_id += 1;
+                let data = json!({
+                    "runId": snap.run_id,
+                    "callId": tc.call_id,
+                    "tool": tc.name,
+                    "summary": tc.summary,
+                    "running": tc.running,
+                    "ok": tc.ok,
+                });
+                if write_sse_event(stream, *next_event_id, "tool_call", &data).is_err() {
+                    return;
+                }
+                emitted = true;
+            }
+        }
+        if snap.done {
+            *next_event_id += 1;
+            let data = json!({
+                "runId": snap.run_id,
+                "sessionId": snap.session_id,
+                "status": snap.status,
+                "turns": snap.turns,
+                "error": snap.error,
+                "usage": {
+                    "inputTokens": snap.usage.input_tokens,
+                    "outputTokens": snap.usage.output_tokens,
+                    "cacheReadTokens": snap.usage.cache_read_tokens,
+                    "cacheCreationTokens": snap.usage.cache_creation_tokens,
+                },
+            });
+            let _ = write_sse_event(stream, *next_event_id, "done", &data);
+            break;
+        }
+        if emitted {
+            last_activity = Instant::now();
+        } else if last_activity.elapsed() >= Duration::from_secs(15) {
+            if stream.write_all(b": keepalive\n\n").and_then(|_| stream.flush()).is_err() {
+                break;
+            }
+            last_activity = Instant::now();
+        }
+        let _ = rx.recv_timeout(Duration::from_millis(50));
+        while rx.try_recv().is_ok() {}
+    }
+}
+
 enum ParsedRequest {
     Ok {
         method: String,
@@ -536,6 +661,7 @@ fn handle_request(
     token: &str,
     engine_state: &AgentEngineState,
     store_state: &AgentStoreState,
+    stop: &AtomicBool,
 ) {
     let (method, target, headers, body) = match read_http_request(stream) {
         ParsedRequest::Ok {
@@ -674,6 +800,70 @@ fn handle_request(
     }
 
     match (method.as_str(), path) {
+        ("GET", "/v1/runtime/status") => {
+            let (active_runs, total_runs) = match engine_state.0.lock() {
+                Ok(map) => {
+                    let total = map.len();
+                    let active = map
+                        .values()
+                        .filter(|entry| entry.snap.lock().map(|s| !s.done).unwrap_or(false))
+                        .count();
+                    (active, total)
+                }
+                Err(_) => (0, 0),
+            };
+            send_json(
+                stream,
+                "200 OK",
+                &json!({
+                    "ok": true,
+                    "service": "kova-daemon",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "warmMcpSessions": crate::extensions::warm_mcp_pool_count(),
+                    "activeRuns": active_runs,
+                    "totalRuns": total_runs,
+                    "eventBusSubscribers": crate::agent_engine::event_bus::active_subscriber_count(),
+                    "sandbox": crate::governor::sandbox_status_info(),
+                })
+                .to_string(),
+            );
+        }
+        ("POST", "/v1/sessions") => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct CreateSessionPayload {
+                workspace_id: String,
+                title: String,
+                repo_cwd: String,
+                provider_id: String,
+                model: String,
+            }
+            let payload: CreateSessionPayload = match serde_json::from_str(&body) {
+                Ok(p) => p,
+                Err(e) => {
+                    send_json(stream, "400 Bad Request", &json!({ "error": format!("invalid JSON: {e}") }).to_string());
+                    return;
+                }
+            };
+            let res = store_state
+                .0
+                .lock()
+                .map_err(|_| "store lock poisoned".to_string())
+                .and_then(|conn| {
+                    create_session(
+                        &conn,
+                        &payload.workspace_id,
+                        &payload.title,
+                        &payload.repo_cwd,
+                        &payload.provider_id,
+                        &payload.model,
+                    )
+                });
+            match res {
+                Ok(session) => send_json(stream, "201 Created", &json!({ "session": session }).to_string()),
+                Err(e) => send_json(stream, "400 Bad Request", &json!({ "error": e }).to_string()),
+            }
+        }
         ("GET", "/v1/sessions") => {
             let ws = params.get("workspaceId").map(String::as_str).unwrap_or("");
             let res = store_state
@@ -773,6 +963,164 @@ fn handle_request(
                 Err(e) => send_json(stream, "400 Bad Request", &json!({ "error": e }).to_string()),
             }
         }
+        ("GET", p) if p.starts_with("/v1/sessions/") && p.ends_with("/events") => {
+            let session_id = p
+                .strip_prefix("/v1/sessions/")
+                .and_then(|s| s.strip_suffix("/events"))
+                .unwrap_or("");
+            if session_id.is_empty() || session_id.contains('/') {
+                send_json(stream, "404 Not Found", &json!({ "error": "invalid session id" }).to_string());
+                return;
+            }
+            let after_seq = params
+                .get("afterSeq")
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(0);
+            let res = store_state
+                .0
+                .lock()
+                .map_err(|_| "store lock poisoned".to_string())
+                .and_then(|conn| {
+                    let _ = get_session(&conn, session_id)?;
+                    let events: Vec<_> = list_events(&conn, session_id)?
+                        .into_iter()
+                        .filter(|ev| ev.seq > after_seq)
+                        .collect();
+                    Ok(events)
+                });
+            match res {
+                Ok(events) => {
+                    let active_run_id = find_active_run_for_session(engine_state, session_id);
+                    send_json(
+                        stream,
+                        "200 OK",
+                        &json!({
+                            "sessionId": session_id,
+                            "activeRunId": active_run_id,
+                            "events": events,
+                        })
+                        .to_string(),
+                    );
+                }
+                Err(e) => send_json(stream, "404 Not Found", &json!({ "error": e }).to_string()),
+            }
+        }
+        ("GET", p) if p.starts_with("/v1/sessions/") && p.ends_with("/stream") => {
+            let session_id = p
+                .strip_prefix("/v1/sessions/")
+                .and_then(|s| s.strip_suffix("/stream"))
+                .unwrap_or("");
+            if session_id.is_empty() || session_id.contains('/') {
+                send_json(stream, "404 Not Found", &json!({ "error": "invalid session id" }).to_string());
+                return;
+            }
+            let after_seq = params
+                .get("afterSeq")
+                .and_then(|v| v.parse::<i64>().ok())
+                .unwrap_or(0);
+            let events_res = store_state
+                .0
+                .lock()
+                .map_err(|_| "store lock poisoned".to_string())
+                .and_then(|conn| {
+                    let _ = get_session(&conn, session_id)?;
+                    let events: Vec<_> = list_events(&conn, session_id)?
+                        .into_iter()
+                        .filter(|ev| ev.seq > after_seq)
+                        .collect();
+                    Ok(events)
+                });
+            let events = match events_res {
+                Ok(evs) => evs,
+                Err(e) => {
+                    send_json(stream, "404 Not Found", &json!({ "error": e }).to_string());
+                    return;
+                }
+            };
+            if write_sse_headers(stream).is_err() {
+                return;
+            }
+            let mut next_id = 0u64;
+            for ev in events {
+                next_id += 1;
+                let payload = serde_json::from_str::<Value>(&ev.payload_json).unwrap_or(Value::Null);
+                let data = json!({
+                    "seq": ev.seq,
+                    "eventType": ev.event_type,
+                    "payload": payload,
+                    "createdAtMs": ev.created_at_ms,
+                });
+                if write_sse_event(stream, next_id, "history", &data).is_err() {
+                    return;
+                }
+            }
+            if let Some(run_id) = find_active_run_for_session(engine_state, session_id) {
+                stream_run_sse(stream, engine_state, &run_id, 0, &mut next_id, stop);
+            } else {
+                next_id += 1;
+                let _ = write_sse_event(
+                    stream,
+                    next_id,
+                    "replay_complete",
+                    &json!({ "sessionId": session_id, "activeRunId": Value::Null }),
+                );
+            }
+        }
+        ("GET", p) if p.starts_with("/v1/runs/") && p.ends_with("/stream") => {
+            let run_id = p
+                .strip_prefix("/v1/runs/")
+                .and_then(|s| s.strip_suffix("/stream"))
+                .unwrap_or("");
+            if run_id.is_empty() || run_id.contains('/') {
+                send_json(stream, "404 Not Found", &json!({ "error": "invalid run id" }).to_string());
+                return;
+            }
+            if let Err(e) = poll_engine_run_inner(engine_state, run_id) {
+                send_json(stream, "404 Not Found", &json!({ "error": e }).to_string());
+                return;
+            }
+            let after_text_len = params
+                .get("afterTextLen")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(0);
+            if write_sse_headers(stream).is_err() {
+                return;
+            }
+            let mut next_id = 0u64;
+            stream_run_sse(stream, engine_state, run_id, after_text_len, &mut next_id, stop);
+        }
+        ("POST", p) if p.starts_with("/v1/runs/") && p.ends_with("/steer") => {
+            let run_id = p
+                .strip_prefix("/v1/runs/")
+                .and_then(|s| s.strip_suffix("/steer"))
+                .unwrap_or("");
+            if run_id.is_empty() || run_id.contains('/') {
+                send_json(stream, "404 Not Found", &json!({ "error": "invalid run id" }).to_string());
+                return;
+            }
+            #[derive(Deserialize)]
+            struct SteerPayload {
+                message: String,
+            }
+            let payload: SteerPayload = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    send_json(stream, "400 Bad Request", &json!({ "error": format!("invalid JSON: {e}") }).to_string());
+                    return;
+                }
+            };
+            match steer_engine_run_inner(engine_state, run_id, &payload.message) {
+                Ok(val) => send_json(stream, "200 OK", &val.to_string()),
+                Err(e) => {
+                    let status = if e.starts_with("Unknown engine run_id") {
+                        "404 Not Found"
+                    } else {
+                        "400 Bad Request"
+                    };
+                    send_json(stream, status, &json!({ "error": e }).to_string());
+                }
+            }
+        }
         ("GET", p) if p.starts_with("/v1/runs/") => {
             let run_id = p.strip_prefix("/v1/runs/").unwrap_or("");
             if run_id.is_empty() || run_id.contains('/') {
@@ -870,9 +1218,10 @@ fn spawn_daemon(
             let tok = token_worker.clone();
             let eng = engine_state.clone();
             let st = store_state.clone();
+            let stop_conn = Arc::clone(&stop_worker);
             thread::spawn(move || {
                 let _worker_guard = WorkerGuard(worker_counter);
-                handle_request(&mut stream, port, &tok, &eng, &st);
+                handle_request(&mut stream, port, &tok, &eng, &st, &stop_conn);
             });
         }
     });
@@ -886,6 +1235,18 @@ fn spawn_daemon(
         },
         token,
     ))
+}
+
+/// Starts the authenticated loopback daemon in headless mode (no Tauri handle).
+/// The generated CSPRNG bearer token stays strictly in memory.
+pub fn start_headless_daemon(
+    requested_port: u16,
+    engine_state: AgentEngineState,
+    store_state: AgentStoreState,
+) -> Result<(u16, String, DaemonState), String> {
+    let (running, token) = spawn_daemon(requested_port, engine_state, store_state)?;
+    let port = running.port;
+    Ok((port, token, DaemonState(Mutex::new(Some(running)))))
 }
 
 #[tauri::command]
@@ -1231,5 +1592,137 @@ mod tests {
         assert_eq!(json["running"], true);
         assert_eq!(json["port"], DEFAULT_DAEMON_PORT);
         assert_eq!(json.get("extension_connected"), None);
+    }
+
+    #[test]
+    fn daemon_session_events_replay_and_active_run_detection() {
+        use crate::agent_store::append_event;
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let sid = {
+            let conn = store.0.lock().unwrap();
+            let s = create_session(&conn, "company", "Replay test", "/tmp", "openrouter", "gpt-4o").unwrap();
+            append_event(&conn, &s.id, "user_prompt", "{\"prompt\":\"hi\"}").unwrap();
+            append_event(&conn, &s.id, "assistant_text", "{\"text\":\"hello\"}").unwrap();
+            s.id
+        };
+        let engine = AgentEngineState::default();
+        let _mock = engine.insert_mock_run_for_test("run-live-1", &sid);
+        let (running, token) = spawn_daemon(0, engine, store).unwrap();
+        let port = running.port;
+        let state = DaemonState(Mutex::new(Some(running)));
+
+        let unauth = http_get(port, &format!("/v1/sessions/{sid}/events"), None);
+        assert!(unauth.starts_with("HTTP/1.1 401 Unauthorized"));
+
+        let resp = http_get(port, &format!("/v1/sessions/{sid}/events?afterSeq=1"), Some(&token));
+        assert!(resp.starts_with("HTTP/1.1 200 OK"));
+        let body = resp.split("\r\n\r\n").nth(1).unwrap();
+        let parsed: Value = serde_json::from_str(body).unwrap();
+        assert_eq!(parsed["activeRunId"], "run-live-1");
+        assert_eq!(parsed["events"].as_array().unwrap().len(), 1);
+        assert_eq!(parsed["events"][0]["seq"], 2);
+
+        state.stop();
+    }
+
+    #[test]
+    fn daemon_session_stream_replays_history_and_tails_live_run() {
+        use crate::agent_engine::EngineRunStatus;
+        use crate::agent_store::append_event;
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let sid = {
+            let conn = store.0.lock().unwrap();
+            let s = create_session(&conn, "company", "SSE test", "/tmp", "openrouter", "gpt-4o").unwrap();
+            append_event(&conn, &s.id, "user_prompt", "{\"prompt\":\"go\"}").unwrap();
+            s.id
+        };
+        let engine = AgentEngineState::default();
+        let (snap, _cancelled, _gate, _steer) = engine.insert_mock_run_for_test("run-sse-1", &sid);
+        let (running, token) = spawn_daemon(0, engine, store).unwrap();
+        let port = running.port;
+        let state = DaemonState(Mutex::new(Some(running)));
+
+        let writer_thread = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(80));
+            {
+                let mut s = snap.lock().unwrap();
+                s.text.push_str("streamed chunk");
+            }
+            thread::sleep(Duration::from_millis(80));
+            {
+                let mut s = snap.lock().unwrap();
+                s.status = EngineRunStatus::Completed;
+                s.done = true;
+            }
+        });
+
+        let resp = http_get(port, &format!("/v1/sessions/{sid}/stream"), Some(&token));
+        writer_thread.join().unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"));
+        assert!(resp.contains("Content-Type: text/event-stream"));
+        assert!(resp.contains("event: history"));
+        assert!(resp.contains("event: delta"));
+        assert!(resp.contains("streamed chunk"));
+        assert!(resp.contains("event: done"));
+
+        state.stop();
+    }
+
+    #[test]
+    fn daemon_steer_endpoint_requires_auth_and_queues_message() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let engine = AgentEngineState::default();
+        let (_snap, _cancelled, _gate, steer_q) = engine.insert_mock_run_for_test("run-steer-d1", "sess-1");
+        let (running, token) = spawn_daemon(0, engine, store).unwrap();
+        let port = running.port;
+        let state = DaemonState(Mutex::new(Some(running)));
+
+        let send_post = |auth: Option<&str>, body: &str| {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            let auth_hdr = auth.map(|t| format!("Authorization: Bearer {t}\r\n")).unwrap_or_default();
+            let req = format!(
+                "POST /v1/runs/run-steer-d1/steer HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{auth_hdr}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            s.write_all(req.as_bytes()).unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).unwrap();
+            out
+        };
+
+        let unauth = send_post(None, "{\"message\":\"pivot\"}");
+        assert!(unauth.starts_with("HTTP/1.1 401 Unauthorized"));
+
+        let ok = send_post(Some(&token), "{\"message\":\"pivot\"}");
+        assert!(ok.starts_with("HTTP/1.1 200 OK"));
+        assert_eq!(*steer_q.lock().unwrap(), vec!["pivot".to_string()]);
+
+        state.stop();
+    }
+
+    #[test]
+    fn daemon_runtime_status_and_session_creation() {
+        let store = AgentStoreState::open_in_memory().unwrap();
+        let engine = AgentEngineState::default();
+        let (port, token, state) = start_headless_daemon(0, engine, store).unwrap();
+
+        let status = http_get(port, "/v1/runtime/status", Some(&token));
+        assert!(status.starts_with("HTTP/1.1 200 OK"));
+        assert!(status.contains("\"eventBusSubscribers\""));
+        assert!(status.contains("\"warmMcpSessions\""));
+
+        let body = r#"{"workspaceId":"ws-rt","title":"Shared Host","repoCwd":"/tmp","providerId":"openai-api","model":"gpt-4o"}"#;
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let req = format!(
+            "POST /v1/sessions HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        s.write_all(req.as_bytes()).unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        assert!(out.starts_with("HTTP/1.1 201 Created"));
+        assert!(out.contains("Shared Host"));
+
+        state.stop();
     }
 }

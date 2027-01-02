@@ -1,0 +1,410 @@
+//! Pluggable `ExecutionBackend` abstraction decoupling workspace preparation,
+//! command execution, and cleanup across local, git-worktree, and container
+//! runtimes.
+
+use crate::util::{no_window, now_epoch_ms, sanitized_appimage_env};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionBackendKind {
+    Local,
+    Worktree,
+    Container,
+}
+
+#[derive(Clone, Debug)]
+pub struct ExecRequest {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+    pub timeout: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExecOutput {
+    pub exit_code: i32,
+    pub stdout: String,
+    pub stderr: String,
+    pub backend: ExecutionBackendKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceHandle {
+    pub path: PathBuf,
+    pub branch: Option<String>,
+    pub repo_root: PathBuf,
+    pub backend: ExecutionBackendKind,
+    pub ephemeral: bool,
+}
+
+pub trait ExecutionBackend: Send + Sync {
+    fn kind(&self) -> ExecutionBackendKind;
+    fn is_available(&self) -> bool;
+    fn prepare_workspace(&self, repo_root: &Path, label: &str) -> Result<WorkspaceHandle, String>;
+    fn run_command(&self, req: &ExecRequest) -> Result<ExecOutput, String>;
+    fn cleanup_workspace(&self, handle: &WorkspaceHandle) -> Result<(), String>;
+}
+
+fn apply_sanitized_env(cmd: &mut Command) {
+    for (k, v) in sanitized_appimage_env() {
+        match v {
+            Some(val) => {
+                cmd.env(k, val);
+            }
+            None => {
+                cmd.env_remove(k);
+            }
+        }
+    }
+}
+
+fn find_on_path(binary: &str) -> bool {
+    let mut cmd = no_window(Command::new(binary));
+    apply_sanitized_env(&mut cmd);
+    cmd.arg("--version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok()
+}
+
+fn sanitize_label(raw: &str) -> String {
+    let clean: String = raw
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let trimmed = clean.trim_matches('-');
+    if trimmed.is_empty() {
+        "task".to_string()
+    } else {
+        trimmed.chars().take(40).collect()
+    }
+}
+
+/// Runs commands directly in the local workspace using sanitized AppImage env.
+pub struct LocalBackend;
+
+impl ExecutionBackend for LocalBackend {
+    fn kind(&self) -> ExecutionBackendKind {
+        ExecutionBackendKind::Local
+    }
+
+    fn is_available(&self) -> bool {
+        true
+    }
+
+    fn prepare_workspace(&self, repo_root: &Path, _label: &str) -> Result<WorkspaceHandle, String> {
+        Ok(WorkspaceHandle {
+            path: repo_root.to_path_buf(),
+            branch: None,
+            repo_root: repo_root.to_path_buf(),
+            backend: ExecutionBackendKind::Local,
+            ephemeral: false,
+        })
+    }
+
+    fn run_command(&self, req: &ExecRequest) -> Result<ExecOutput, String> {
+        let mut cmd = no_window(Command::new(&req.program));
+        apply_sanitized_env(&mut cmd);
+        cmd.args(&req.args)
+            .current_dir(&req.cwd)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (k, v) in &req.env {
+            cmd.env(k, v);
+        }
+        let out = cmd
+            .output()
+            .map_err(|e| format!("failed to execute '{}': {e}", req.program))?;
+        Ok(ExecOutput {
+            exit_code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+            stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+            backend: ExecutionBackendKind::Local,
+        })
+    }
+
+    fn cleanup_workspace(&self, _handle: &WorkspaceHandle) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+/// Runs commands inside an isolated git worktree created under `.kova-worktrees/`.
+pub struct WorktreeBackend;
+
+impl ExecutionBackend for WorktreeBackend {
+    fn kind(&self) -> ExecutionBackendKind {
+        ExecutionBackendKind::Worktree
+    }
+
+    fn is_available(&self) -> bool {
+        find_on_path("git")
+    }
+
+    fn prepare_workspace(&self, repo_root: &Path, label: &str) -> Result<WorkspaceHandle, String> {
+        let slug = sanitize_label(label);
+        let ts = now_epoch_ms();
+        let branch = format!("kova-exec/{slug}-{ts}");
+        let wt_dir = repo_root
+            .join(".kova-worktrees")
+            .join(format!("{slug}-{ts}"));
+        if let Some(parent) = wt_dir.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create worktrees dir: {e}"))?;
+        }
+        let mut cmd = no_window(Command::new("git"));
+        apply_sanitized_env(&mut cmd);
+        let out = cmd
+            .current_dir(repo_root)
+            .args([
+                "worktree",
+                "add",
+                "-b",
+                &branch,
+                &wt_dir.to_string_lossy(),
+                "HEAD",
+            ])
+            .output()
+            .map_err(|e| format!("failed to spawn git worktree add: {e}"))?;
+        if !out.status.success() {
+            return Err(format!(
+                "git worktree add failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        Ok(WorkspaceHandle {
+            path: wt_dir,
+            branch: Some(branch),
+            repo_root: repo_root.to_path_buf(),
+            backend: ExecutionBackendKind::Worktree,
+            ephemeral: true,
+        })
+    }
+
+    fn run_command(&self, req: &ExecRequest) -> Result<ExecOutput, String> {
+        let mut out = LocalBackend.run_command(req)?;
+        out.backend = ExecutionBackendKind::Worktree;
+        Ok(out)
+    }
+
+    fn cleanup_workspace(&self, handle: &WorkspaceHandle) -> Result<(), String> {
+        if !handle.ephemeral {
+            return Ok(());
+        }
+        let mut rm = no_window(Command::new("git"));
+        apply_sanitized_env(&mut rm);
+        let _ = rm
+            .current_dir(&handle.repo_root)
+            .args(["worktree", "remove", "--force", &handle.path.to_string_lossy()])
+            .output();
+        if let Some(branch) = &handle.branch {
+            let mut br = no_window(Command::new("git"));
+            apply_sanitized_env(&mut br);
+            let _ = br
+                .current_dir(&handle.repo_root)
+                .args(["branch", "-D", branch])
+                .output();
+        }
+        Ok(())
+    }
+}
+
+/// Hardened container backend supporting Docker or Podman.
+pub struct ContainerBackend {
+    pub runtime: String,
+    pub image: String,
+    pub network_none: bool,
+    pub read_only_root: bool,
+}
+
+impl Default for ContainerBackend {
+    fn default() -> Self {
+        Self {
+            runtime: "docker".to_string(),
+            image: "alpine:3.20".to_string(),
+            network_none: true,
+            read_only_root: true,
+        }
+    }
+}
+
+impl ContainerBackend {
+    fn validate(&self) -> Result<(), String> {
+        if !matches!(self.runtime.as_str(), "docker" | "podman") {
+            return Err(format!(
+                "unsupported container runtime '{}' (expected docker or podman)",
+                self.runtime
+            ));
+        }
+        let img = self.image.trim();
+        if img.is_empty()
+            || img.len() > 128
+            || img.starts_with('-')
+            || !img
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '/' | '_' | '-'))
+        {
+            return Err(format!("invalid container image reference '{img}'"));
+        }
+        Ok(())
+    }
+
+    pub fn build_container_args(&self, req: &ExecRequest) -> Result<Vec<String>, String> {
+        self.validate()?;
+        if req.program.trim().is_empty() || req.program.starts_with('-') {
+            return Err("invalid container command program".into());
+        }
+        let mut args = vec!["run".to_string(), "--rm".to_string()];
+        if self.network_none {
+            args.push("--network".to_string());
+            args.push("none".to_string());
+        }
+        if self.read_only_root {
+            args.push("--read-only".to_string());
+        }
+        args.push("--workdir".to_string());
+        args.push("/workspace".to_string());
+        args.push("-v".to_string());
+        args.push(format!("{}:/workspace", req.cwd.to_string_lossy()));
+        for (k, v) in &req.env {
+            args.push("-e".to_string());
+            args.push(format!("{k}={v}"));
+        }
+        args.push(self.image.clone());
+        args.push(req.program.clone());
+        args.extend(req.args.iter().cloned());
+        Ok(args)
+    }
+}
+
+impl ExecutionBackend for ContainerBackend {
+    fn kind(&self) -> ExecutionBackendKind {
+        ExecutionBackendKind::Container
+    }
+
+    fn is_available(&self) -> bool {
+        self.validate().is_ok() && find_on_path(&self.runtime)
+    }
+
+    fn prepare_workspace(&self, repo_root: &Path, _label: &str) -> Result<WorkspaceHandle, String> {
+        self.validate()?;
+        Ok(WorkspaceHandle {
+            path: repo_root.to_path_buf(),
+            branch: None,
+            repo_root: repo_root.to_path_buf(),
+            backend: ExecutionBackendKind::Container,
+            ephemeral: false,
+        })
+    }
+
+    fn run_command(&self, req: &ExecRequest) -> Result<ExecOutput, String> {
+        let args = self.build_container_args(req)?;
+        let mut cmd = no_window(Command::new(&self.runtime));
+        apply_sanitized_env(&mut cmd);
+        let out = cmd
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("failed to run {}: {e}", self.runtime))?;
+        Ok(ExecOutput {
+            exit_code: out.status.code().unwrap_or(-1),
+            stdout: String::from_utf8_lossy(&out.stdout).to_string(),
+            stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+            backend: ExecutionBackendKind::Container,
+        })
+    }
+
+    fn cleanup_workspace(&self, _handle: &WorkspaceHandle) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+pub fn resolve_execution_backend(kind: ExecutionBackendKind) -> Box<dyn ExecutionBackend> {
+    match kind {
+        ExecutionBackendKind::Local => Box::new(LocalBackend),
+        ExecutionBackendKind::Worktree => Box::new(WorktreeBackend),
+        ExecutionBackendKind::Container => Box::new(ContainerBackend::default()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn local_backend_executes_command() {
+        let backend = LocalBackend;
+        assert!(backend.is_available());
+        let out = backend
+            .run_command(&ExecRequest {
+                program: if cfg!(windows) { "cmd" } else { "echo" }.into(),
+                args: if cfg!(windows) {
+                    vec!["/C".into(), "echo".into(), "kova-ok".into()]
+                } else {
+                    vec!["kova-ok".into()]
+                },
+                cwd: std::env::temp_dir(),
+                env: vec![],
+                timeout: Duration::from_secs(5),
+            })
+            .unwrap();
+        assert_eq!(out.exit_code, 0);
+        assert!(out.stdout.contains("kova-ok"));
+        assert_eq!(out.backend, ExecutionBackendKind::Local);
+    }
+
+    #[test]
+    fn container_backend_builds_hardened_args_and_rejects_flag_injection() {
+        let cb = ContainerBackend::default();
+        let req = ExecRequest {
+            program: "ls".into(),
+            args: vec!["-la".into()],
+            cwd: PathBuf::from("/tmp/repo"),
+            env: vec![("FOO".into(), "bar".into())],
+            timeout: Duration::from_secs(10),
+        };
+        let args = cb.build_container_args(&req).unwrap();
+        assert!(args.contains(&"--network".to_string()));
+        assert!(args.contains(&"none".to_string()));
+        assert!(args.contains(&"--read-only".to_string()));
+        assert!(args.contains(&"/tmp/repo:/workspace".to_string()));
+
+        let bad_img = ContainerBackend {
+            image: "--privileged".into(),
+            ..Default::default()
+        };
+        assert!(bad_img.build_container_args(&req).is_err());
+
+        let bad_rt = ContainerBackend {
+            runtime: "sh".into(),
+            ..Default::default()
+        };
+        assert!(bad_rt.build_container_args(&req).is_err());
+    }
+
+    #[test]
+    fn resolve_backend_factory_matches_kind() {
+        assert_eq!(
+            resolve_execution_backend(ExecutionBackendKind::Local).kind(),
+            ExecutionBackendKind::Local
+        );
+        assert_eq!(
+            resolve_execution_backend(ExecutionBackendKind::Worktree).kind(),
+            ExecutionBackendKind::Worktree
+        );
+        assert_eq!(
+            resolve_execution_backend(ExecutionBackendKind::Container).kind(),
+            ExecutionBackendKind::Container
+        );
+    }
+}

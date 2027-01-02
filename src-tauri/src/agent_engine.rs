@@ -9,6 +9,9 @@
 //!   escape checks, allowlisted binaries, redacted outputs)
 //! - Governor circuit breakers, budget checks, and in-process Vault keys.
 
+pub(crate) mod event_bus;
+pub(crate) mod tool_registry;
+
 use crate::agent_exec::{parse_sse_data_line, ApiProtocol};
 use crate::agent_store::{
     append_event, create_session, delete_session, get_session, list_events,
@@ -148,9 +151,9 @@ pub struct PendingApproval {
 }
 
 #[derive(Default)]
-struct ApprovalGate {
-    decision: Mutex<Option<(String, ApprovalDecision)>>,
-    cv: Condvar,
+pub(crate) struct ApprovalGate {
+    pub(crate) decision: Mutex<Option<(String, ApprovalDecision)>>,
+    pub(crate) cv: Condvar,
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
@@ -169,7 +172,7 @@ struct QuestionGate {
 
 type AskUserCallback<'a> = &'a (dyn Fn(&str, &str, &[String]) -> String + Sync);
 
-fn is_read_only_tool(name: &str) -> bool {
+pub(crate) fn is_read_only_tool(name: &str) -> bool {
     matches!(
         name,
         "read_file"
@@ -198,14 +201,14 @@ fn is_read_only_tool(name: &str) -> bool {
     )
 }
 
-fn is_edit_tool(name: &str) -> bool {
+pub(crate) fn is_edit_tool(name: &str) -> bool {
     matches!(
         name,
         "write_file" | "edit_file" | "multi_edit" | "revert_file" | "apply_patch" | "create_dir" | "move_file" | "memory_save"
     )
 }
 
-fn is_untrusted_external_tool(name: &str) -> bool {
+pub(crate) fn is_untrusted_external_tool(name: &str) -> bool {
     matches!(
         name,
         "load_skill"
@@ -717,6 +720,72 @@ impl AgentEngineState {
         drop(runs);
         let _ = stop_all_bg_procs_inner();
         let _ = crate::extensions::evict_all_warm_mcp_sessions();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn insert_mock_run_for_test(
+        &self,
+        run_id: &str,
+        session_id: &str,
+    ) -> (
+        Arc<Mutex<EngineRunSnapshot>>,
+        Arc<AtomicBool>,
+        Arc<ApprovalGate>,
+        Arc<Mutex<Vec<String>>>,
+    ) {
+        let snap = Arc::new(Mutex::new(EngineRunSnapshot {
+            run_id: run_id.to_string(),
+            session_id: session_id.to_string(),
+            status: EngineRunStatus::Running,
+            turns: 0,
+            max_turns: 10,
+            text: String::new(),
+            thinking: String::new(),
+            plan: String::new(),
+            tool_calls: Vec::new(),
+            usage: EngineUsage {
+                input_tokens: 0,
+                output_tokens: 0,
+                total_tokens: 0,
+                context_tokens: 0,
+                cache_read_tokens: 0,
+                cache_creation_tokens: 0,
+            },
+            pending_approval: None,
+            pending_question: None,
+            steered_messages: Vec::new(),
+            permission_mode: PermissionMode::Plan,
+            error: None,
+            done: false,
+            fallback_from: None,
+            max_tokens_budget: 0,
+            last_event_seq: None,
+            compacting: false,
+            auto_compacted: false,
+            compaction_summary: None,
+            retry_notice: None,
+            retry_state: None,
+            active_agent: None,
+        }));
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let gate = Arc::new(ApprovalGate::default());
+        let question_gate = Arc::new(QuestionGate::default());
+        let steer_queue = Arc::new(Mutex::new(Vec::new()));
+        let active_child = Arc::new(Mutex::new(None));
+        let entry = EngineRunEntry {
+            snap: Arc::clone(&snap),
+            deskdive_tools_mounted: Arc::new(Mutex::new(None)),
+            cancelled: Arc::clone(&cancelled),
+            gate: Arc::clone(&gate),
+            question_gate,
+            steer_queue: Arc::clone(&steer_queue),
+            active_child,
+        };
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(run_id.to_string(), entry);
+        (snap, cancelled, gate, steer_queue)
     }
 }
 
@@ -3017,7 +3086,7 @@ pub(crate) fn apply_semantic_compaction_summary(
     true
 }
 
-fn compact_messages_to_budget(protocol: ApiProtocol, messages: &mut [Value], max_bytes: usize) {
+pub(crate) fn compact_messages_to_budget(protocol: ApiProtocol, messages: &mut [Value], max_bytes: usize) {
     let marker = "[compacted earlier tool output]";
     let keep_tail = 2usize;
     if messages.len() <= keep_tail {
@@ -14619,12 +14688,14 @@ fn emit_run_snapshot(
     last_emit_ms: &std::sync::atomic::AtomicU64,
     force: bool,
 ) {
-    let Some(app) = emitter else { return };
-    if !should_emit_run_snapshot(last_emit_ms, force, crate::util::now_epoch_ms()) {
+    let should_emit = force || snap.done || should_emit_run_snapshot(last_emit_ms, force, crate::util::now_epoch_ms());
+    if !should_emit {
         return;
     }
-    use tauri::Emitter;
     let safe = scrub_snapshot_for_ui(snap);
+    event_bus::publish_run_snapshot(&safe);
+    let Some(app) = emitter else { return };
+    use tauri::Emitter;
     let _ = app.emit(ENGINE_RUN_UPDATE_EVENT, &safe);
 }
 

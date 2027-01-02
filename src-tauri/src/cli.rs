@@ -43,6 +43,9 @@ USAGE:
     kova bug-report [--cwd <DIR>] [--session <ID>] [--output <PATH>]
     kova login [openrouter|github] [--no-browser]
     kova stats [--days <N>] [--workspace <WS>] [--json]
+    kova attach <ID> [--run] [--url <URL>] [--token <TOKEN>] [--after-seq <N>] [--json]
+    kova daemon [--port <PORT>] [--print-token]
+    kova replay <SESSION_ID> [--from-file <PATH>] [--export <PATH>] [--permission-mode <MODE>] [--compact-budget <BYTES>] [--json]
 
 RUN OPTIONS:
     --cwd <DIR>                 Working directory / repository root (default: current directory)
@@ -1531,6 +1534,430 @@ pub fn run_bug_report_command(args: &[String]) -> i32 {
     EXIT_OK
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AttachOptions {
+    pub id: String,
+    pub is_run: bool,
+    pub url: String,
+    pub token: Option<String>,
+    pub after_seq: i64,
+    pub json: bool,
+}
+
+fn validate_loopback_attach_url(raw: &str) -> Result<String, CliError> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    let rest = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .ok_or_else(|| {
+            CliError::Usage("attach --url must use http:// or https:// on loopback".into())
+        })?;
+    let host_port = rest.split('/').next().unwrap_or("");
+    let host = if let Some(after_bracket) = host_port.strip_prefix('[') {
+        after_bracket.split(']').next().unwrap_or("")
+    } else {
+        host_port.split(':').next().unwrap_or("")
+    };
+    let h = host.to_ascii_lowercase();
+    if h != "127.0.0.1" && h != "localhost" && h != "::1" {
+        return Err(CliError::Usage(
+            "attach --url must target a loopback host (127.0.0.1, localhost, or [::1])".into(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn parse_attach_args(args: &[String]) -> Result<AttachOptions, CliError> {
+    let mut id: Option<String> = None;
+    let mut is_run = false;
+    let mut url = format!("http://127.0.0.1:{}", crate::daemon::DEFAULT_DAEMON_PORT);
+    let mut token = std::env::var("KOVA_DAEMON_TOKEN")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let mut after_seq = 0i64;
+    let mut json_mode = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--run" => is_run = true,
+            "--json" => json_mode = true,
+            "--url" => {
+                let v = take_option_value(args, &mut i, "--url", None)?;
+                url = validate_loopback_attach_url(&v)?;
+            }
+            "--token" => {
+                let v = take_option_value(args, &mut i, "--token", None)?;
+                token = Some(v);
+            }
+            "--after-seq" => {
+                let v = take_option_value(args, &mut i, "--after-seq", None)?;
+                after_seq = v
+                    .parse::<i64>()
+                    .map_err(|_| CliError::Usage("invalid --after-seq integer".into()))?;
+            }
+            "-h" | "--help" => return Err(CliError::Usage(USAGE.to_string())),
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format!(
+                    "unknown attach option '{other}'"
+                )));
+            }
+            positional => {
+                if id.is_some() {
+                    return Err(CliError::Usage("attach accepts a single session or run id".into()));
+                }
+                id = Some(positional.trim().to_string());
+            }
+        }
+        i += 1;
+    }
+    let id = id
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| CliError::Usage("attach requires a session or run id".into()))?;
+    Ok(AttachOptions {
+        id,
+        is_run,
+        url,
+        token,
+        after_seq,
+        json: json_mode,
+    })
+}
+
+pub fn run_attach_command(args: &[String]) -> i32 {
+    use std::io::BufRead;
+    let opts = match parse_attach_args(args) {
+        Ok(o) => o,
+        Err(e) => {
+            if e.message() == USAGE {
+                println!("{USAGE}");
+                return EXIT_OK;
+            }
+            return report_cli_usage_error(&e);
+        }
+    };
+    let Some(token) = opts.token.as_deref() else {
+        if opts.is_run {
+            eprintln!("error: --run requires --token or KOVA_DAEMON_TOKEN to stream from the live daemon");
+            return EXIT_USAGE;
+        }
+        let store = match AgentStoreState::init() {
+            Ok(s) => s,
+            Err(e) => return emit_runtime_error(&format!("failed to open session store: {e}"), opts.json),
+        };
+        let events = {
+            let Ok(conn) = store.0.lock() else {
+                return emit_runtime_error("session store lock poisoned", opts.json);
+            };
+            if let Err(e) = get_session(&conn, &opts.id) {
+                return emit_runtime_error(&e, opts.json);
+            }
+            list_events(&conn, &opts.id).unwrap_or_default()
+        };
+        for ev in events.into_iter().filter(|e| e.seq > opts.after_seq) {
+            if opts.json {
+                let payload = serde_json::from_str::<Value>(&ev.payload_json).unwrap_or(Value::Null);
+                emit_ndjson(
+                    "history",
+                    json!({ "seq": ev.seq, "eventType": ev.event_type, "payload": payload }),
+                );
+            } else {
+                println!("[{}] {}", ev.seq, ev.event_type);
+            }
+        }
+        if !opts.json {
+            eprintln!("note: pass --token or set KOVA_DAEMON_TOKEN to tail live daemon events");
+        }
+        return EXIT_OK;
+    };
+
+    let endpoint = if opts.is_run {
+        format!("{}/v1/runs/{}/stream", opts.url, opts.id)
+    } else {
+        format!(
+            "{}/v1/sessions/{}/stream?afterSeq={}",
+            opts.url, opts.id, opts.after_seq
+        )
+    };
+    let client = match reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return emit_runtime_error(&format!("http client init failed: {e}"), opts.json),
+    };
+    let resp = match client.get(&endpoint).bearer_auth(token).send() {
+        Ok(r) => r,
+        Err(e) => return emit_runtime_error(&format!("failed to attach to daemon: {e}"), opts.json),
+    };
+    if !resp.status().is_success() {
+        return emit_runtime_error(
+            &format!("daemon returned HTTP {}", resp.status().as_u16()),
+            opts.json,
+        );
+    }
+
+    let reader = std::io::BufReader::new(resp);
+    let mut cur_event = String::new();
+    let mut exit_code = EXIT_OK;
+    for line in reader.lines() {
+        let Ok(line) = line else {
+            break;
+        };
+        if let Some(ev) = line.strip_prefix("event:") {
+            cur_event = ev.trim().to_string();
+        } else if let Some(data_raw) = line.strip_prefix("data:") {
+            let data: Value = serde_json::from_str(data_raw.trim()).unwrap_or(Value::Null);
+            if opts.json {
+                emit_ndjson(
+                    if cur_event.is_empty() { "message" } else { &cur_event },
+                    data.clone(),
+                );
+            } else {
+                match cur_event.as_str() {
+                    "delta" => {
+                        if let Some(delta) = data.get("delta").and_then(Value::as_str) {
+                            print!("{delta}");
+                            let _ = std::io::stdout().flush();
+                        }
+                    }
+                    "tool_call" => {
+                        let tool = data.get("tool").and_then(Value::as_str).unwrap_or("tool");
+                        let summary = data.get("summary").and_then(Value::as_str).unwrap_or("");
+                        println!("\n[{tool}] {summary}");
+                    }
+                    "history" => {
+                        let seq = data.get("seq").and_then(Value::as_i64).unwrap_or(0);
+                        let kind = data.get("eventType").and_then(Value::as_str).unwrap_or("event");
+                        println!("[history {seq}] {kind}");
+                    }
+                    "done" => {
+                        println!();
+                    }
+                    _ => {}
+                }
+            }
+            if cur_event == "done" {
+                match data.get("status").and_then(Value::as_str) {
+                    Some("cancelled") => exit_code = EXIT_CANCELLED,
+                    Some("failed") | Some("incomplete") => exit_code = EXIT_RUNTIME_ERROR,
+                    _ => exit_code = EXIT_OK,
+                }
+            }
+            cur_event.clear();
+        }
+    }
+    exit_code
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DaemonCliOptions {
+    pub port: u16,
+    pub print_token: bool,
+}
+
+pub fn parse_daemon_args(args: &[String]) -> Result<DaemonCliOptions, CliError> {
+    let mut port = crate::daemon::DEFAULT_DAEMON_PORT;
+    let mut print_token = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--print-token" => print_token = true,
+            "--port" => {
+                let v = take_option_value(args, &mut i, "--port", None)?;
+                port = v
+                    .parse::<u16>()
+                    .map_err(|_| CliError::Usage("invalid --port value".into()))?;
+            }
+            "-h" | "--help" => return Err(CliError::Usage(USAGE.to_string())),
+            other => {
+                return Err(CliError::Usage(format!("unknown daemon option '{other}'")));
+            }
+        }
+        i += 1;
+    }
+    Ok(DaemonCliOptions { port, print_token })
+}
+
+pub fn run_daemon_command(args: &[String]) -> i32 {
+    let opts = match parse_daemon_args(args) {
+        Ok(o) => o,
+        Err(e) => {
+            if e.message() == USAGE {
+                println!("{USAGE}");
+                return EXIT_OK;
+            }
+            return report_cli_usage_error(&e);
+        }
+    };
+    let store = match AgentStoreState::init() {
+        Ok(s) => s,
+        Err(e) => return emit_runtime_error(&format!("failed to open session store: {e}"), false),
+    };
+    let engine = AgentEngineState::default();
+    let (port, token, state) = match crate::daemon::start_headless_daemon(opts.port, engine, store) {
+        Ok(v) => v,
+        Err(e) => return emit_runtime_error(&e, false),
+    };
+    println!("KOVA daemon listening on http://127.0.0.1:{port}");
+    if opts.print_token {
+        println!("KOVA_DAEMON_TOKEN={token}");
+    }
+    let _ = std::io::stdout().flush();
+    // Wait until stdin closes (EOF) to shut down cleanly.
+    let mut buf = [0u8; 64];
+    let stdin = std::io::stdin();
+    let mut lock = stdin.lock();
+    while let Ok(n) = lock.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+    }
+    state.stop();
+    EXIT_OK
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplayCliOptions {
+    pub session_id: String,
+    pub from_file: Option<PathBuf>,
+    pub export_path: Option<PathBuf>,
+    pub permission_mode: PermissionMode,
+    pub compact_budget_bytes: Option<usize>,
+    pub json: bool,
+}
+
+pub fn parse_replay_args(args: &[String]) -> Result<ReplayCliOptions, CliError> {
+    let mut session_id: Option<String> = None;
+    let mut from_file: Option<PathBuf> = None;
+    let mut export_path: Option<PathBuf> = None;
+    let mut permission_mode = PermissionMode::Ask;
+    let mut compact_budget_bytes: Option<usize> = None;
+    let mut json_mode = false;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json_mode = true,
+            "--from-file" => {
+                let v = take_option_value(args, &mut i, "--from-file", None)?;
+                from_file = Some(PathBuf::from(v));
+            }
+            "--export" => {
+                let v = take_option_value(args, &mut i, "--export", None)?;
+                export_path = Some(PathBuf::from(v));
+            }
+            "--permission-mode" => {
+                let v = take_option_value(args, &mut i, "--permission-mode", None)?;
+                permission_mode = parse_permission_mode(&v)?;
+            }
+            "--compact-budget" => {
+                let v = take_option_value(args, &mut i, "--compact-budget", None)?;
+                compact_budget_bytes = Some(
+                    v.parse::<usize>()
+                        .map_err(|_| CliError::Usage("invalid --compact-budget integer".into()))?,
+                );
+            }
+            "-h" | "--help" => return Err(CliError::Usage(USAGE.to_string())),
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format!("unknown replay option '{other}'")));
+            }
+            positional => {
+                if session_id.is_some() {
+                    return Err(CliError::Usage("replay accepts a single session id".into()));
+                }
+                session_id = Some(positional.trim().to_string());
+            }
+        }
+        i += 1;
+    }
+    let session_id = session_id.unwrap_or_default();
+    if session_id.is_empty() && from_file.is_none() {
+        return Err(CliError::Usage(
+            "replay requires a <SESSION_ID> or --from-file <PATH>".into(),
+        ));
+    }
+    Ok(ReplayCliOptions {
+        session_id,
+        from_file,
+        export_path,
+        permission_mode,
+        compact_budget_bytes,
+        json: json_mode,
+    })
+}
+
+pub fn run_replay_command(args: &[String]) -> i32 {
+    let opts = match parse_replay_args(args) {
+        Ok(o) => o,
+        Err(e) => {
+            if e.message() == USAGE {
+                println!("{USAGE}");
+                return EXIT_OK;
+            }
+            return report_cli_usage_error(&e);
+        }
+    };
+    let recording = if let Some(path) = opts.from_file.as_ref() {
+        let raw = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => return emit_runtime_error(&format!("failed to read recording: {e}"), opts.json),
+        };
+        match serde_json::from_str::<crate::replay::SessionRecording>(&raw) {
+            Ok(r) => r,
+            Err(e) => return emit_runtime_error(&format!("invalid recording JSON: {e}"), opts.json),
+        }
+    } else {
+        let store = match AgentStoreState::init() {
+            Ok(s) => s,
+            Err(e) => return emit_runtime_error(&format!("failed to open store: {e}"), opts.json),
+        };
+        let Ok(conn) = store.0.lock() else {
+            return emit_runtime_error("store lock poisoned", opts.json);
+        };
+        match crate::replay::export_session_recording(&conn, &opts.session_id) {
+            Ok(r) => r,
+            Err(e) => return emit_runtime_error(&e, opts.json),
+        }
+    };
+    if let Some(out_path) = opts.export_path.as_ref() {
+        let serialized = serde_json::to_string_pretty(&recording).unwrap_or_else(|_| "{}".into());
+        if let Err(e) = crate::util::atomic_write_bytes(out_path, serialized.as_bytes()) {
+            return emit_runtime_error(&format!("failed to export recording: {e}"), opts.json);
+        }
+    }
+    let report = crate::replay::replay_session_offline(
+        &recording,
+        &crate::replay::ReplayConfig {
+            permission_mode: opts.permission_mode,
+            compact_budget_bytes: opts.compact_budget_bytes,
+        },
+    );
+    if opts.json {
+        println!("{}", serde_json::to_string_pretty(&report).unwrap_or_else(|_| "{}".into()));
+    } else {
+        println!(
+            "Session: {} (chain_verified={})",
+            report.session_id, report.chain_verified
+        );
+        println!(
+            "Turns: {} | Tool calls: {} | Approvals required: {}",
+            report.total_turns,
+            report.total_tool_calls,
+            report.approval_required_calls.len()
+        );
+        if report.compaction_bytes_saved > 0 {
+            println!(
+                "Compaction: {} -> {} bytes (saved {} bytes)",
+                report.compaction_before_bytes,
+                report.compaction_after_bytes,
+                report.compaction_bytes_saved
+            );
+        }
+    }
+    EXIT_OK
+}
+
 fn run_from_args(args: &[String]) -> i32 {
     let opts = match parse_run_args(args) {
         Ok(o) => o,
@@ -1560,6 +1987,9 @@ pub fn run_cli_binary() -> i32 {
         Some("bug-report") => run_bug_report_command(&args[2..]),
         Some("login") => run_login_command(&args[2..]),
         Some("stats") => run_stats_command(&args[2..]),
+        Some("attach") => run_attach_command(&args[2..]),
+        Some("daemon") => run_daemon_command(&args[2..]),
+        Some("replay") => run_replay_command(&args[2..]),
         Some("-h") | Some("--help") | Some("help") | None => {
             print!("{USAGE}");
             EXIT_OK
@@ -1957,5 +2387,56 @@ mod tests {
         assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(report["cwdExists"], true);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parse_attach_args_handles_session_run_after_seq_and_json() {
+        let opts = parse_attach_args(&[
+            "esess-123".into(),
+            "--run".into(),
+            "--after-seq".into(),
+            "7".into(),
+            "--json".into(),
+            "--url".into(),
+            "http://127.0.0.1:48129/".into(),
+        ])
+        .unwrap();
+        assert_eq!(opts.id, "esess-123");
+        assert!(opts.is_run);
+        assert_eq!(opts.after_seq, 7);
+        assert!(opts.json);
+        assert_eq!(opts.url, "http://127.0.0.1:48129");
+    }
+
+    #[test]
+    fn attach_rejects_non_loopback_url() {
+        let err = parse_attach_args(&[
+            "esess-123".into(),
+            "--url".into(),
+            "https://evil.example.com:48129".into(),
+        ])
+        .unwrap_err();
+        assert!(err.message().contains("loopback"));
+    }
+
+    #[test]
+    fn parse_daemon_and_replay_args_work() {
+        let d = parse_daemon_args(&["--port".into(), "49000".into(), "--print-token".into()]).unwrap();
+        assert_eq!(d.port, 49000);
+        assert!(d.print_token);
+
+        let r = parse_replay_args(&[
+            "esess-99".into(),
+            "--permission-mode".into(),
+            "accept_edits".into(),
+            "--compact-budget".into(),
+            "2048".into(),
+            "--json".into(),
+        ])
+        .unwrap();
+        assert_eq!(r.session_id, "esess-99");
+        assert_eq!(r.permission_mode, PermissionMode::AcceptEdits);
+        assert_eq!(r.compact_budget_bytes, Some(2048));
+        assert!(r.json);
     }
 }
