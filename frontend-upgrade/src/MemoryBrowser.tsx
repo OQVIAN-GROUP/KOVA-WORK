@@ -18,6 +18,8 @@ function errorText(reason: unknown): string {
   return text || 'Request failed';
 }
 
+type ScoredMemory = { entry: MemoryEntrySummary; ftsRank: number | null; semanticScore: number; fusedScore: number };
+
 type Update = { workspaceId: string; ts: number; entries: {kind: string; title: string; path: string; action: string}[] };
 
 function RecentLearning({ workspaceId }: {workspaceId: string}) {
@@ -62,6 +64,9 @@ export default function MemoryBrowser({
   onClose: () => void;
 }) {
   const [items, setItems] = useState<MemoryEntrySummary[]>([]);
+  const [query, setQuery] = useState('');
+  const [search, setSearch] = useState('');
+  const [scores, setScores] = useState<Record<string, ScoredMemory>>({});
   const [loading, setLoading] = useState(available);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
@@ -93,17 +98,27 @@ export default function MemoryBrowser({
     setLoading(true);
     setError('');
     try {
-      const raw = await listMemories(workspaceId, 500);
-      if (!mountedRef.current || seq !== loadSeqRef.current) return;
-      setItems(parseMemoryEntries(raw));
+      if (search) {
+        const hits = await invoke<ScoredMemory[]>('engine_memory_search_hybrid', { workspaceId, query: search, limit: 50 });
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
+        const entries = parseMemoryEntries(hits.map(hit => hit.entry));
+        setItems(entries);
+        setScores(Object.fromEntries(hits.map(hit => [hit.entry.id, hit])));
+      } else {
+        const raw = await listMemories(workspaceId, 500);
+        if (!mountedRef.current || seq !== loadSeqRef.current) return;
+        setItems(parseMemoryEntries(raw));
+        setScores({});
+      }
     } catch (reason) {
       if (!mountedRef.current || seq !== loadSeqRef.current) return;
       setItems([]);
+      setScores({});
       setError(errorText(reason));
     } finally {
       if (mountedRef.current && seq === loadSeqRef.current) setLoading(false);
     }
-  }, [available, workspaceId]);
+  }, [available, workspaceId, search]);
 
   useEffect(() => {
     void load();
@@ -222,9 +237,9 @@ export default function MemoryBrowser({
         <header className="memory-browser-head">
           <div>
             <span className="memory-browser-eyebrow">Workspace memory</span>
-            <h2 id="memory-browser-title">Memory browser</h2>
+            <h2 id="memory-browser-title">Memory inspector</h2>
             <p>
-              Saved FTS5 memories for <code>{workspaceId}</code> · {items.length} shown
+              Saved memories for <code>{workspaceId}</code> · {items.length} shown
             </p>
           </div>
           <div className="memory-browser-head-actions">
@@ -243,6 +258,12 @@ export default function MemoryBrowser({
           </div>
         </header>
 
+        <form className="memory-browser-item-head" onSubmit={event => { event.preventDefault(); setSearch(query.trim()); }}>
+          <input type="search" aria-label="Search hybrid memory" placeholder="Search by keyword or meaning"
+            value={query} onChange={event => { setQuery(event.target.value); if (!event.target.value) setSearch(''); }} />
+          <button type="submit" disabled={!available}>Search</button>
+          {search && <button type="button" onClick={() => { setQuery(''); setSearch(''); }}>Clear search</button>}
+        </form>
         {available && <RecentLearning key={workspaceId} workspaceId={workspaceId} />}
         {!available && (
           <p className="memory-browser-state" role="status">
@@ -364,6 +385,9 @@ export default function MemoryBrowser({
                 ) : (
                   <p className="memory-browser-content">{item.content}</p>
                 )}
+                {scores[item.id] && <p className="memory-browser-meta">
+                  FTS rank {scores[item.id].ftsRank ?? 'No match'} · Semantic {scores[item.id].semanticScore.toFixed(3)} · Fused {scores[item.id].fusedScore.toFixed(4)}
+                </p>}
                 <p className="memory-browser-meta">
                   Salience {item.salience.toFixed(2)} · {item.accessCount} recall{item.accessCount === 1 ? '' : 's'} · updated{' '}
                   {new Date(item.updatedAtMs).toLocaleString()}
