@@ -59,6 +59,8 @@ RUN OPTIONS:
     --effort <LEVEL>            auto | low | medium | high
     --max-turns <N>             Maximum agent turns for this run (positive integer)
     --output <PATH>             Atomically write final agent output to PATH
+    --daemon <URL>              Submit run to a live loopback daemon instead of local engine
+    --token <TOKEN>             Bearer token for --daemon (or set KOVA_DAEMON_TOKEN)
     --json                      Emit one JSON event per line (NDJSON)
     -h, --help                  Print this help
 
@@ -91,6 +93,8 @@ pub struct CliOptions {
     pub effort: Option<String>,
     pub max_turns: Option<usize>,
     pub output: Option<PathBuf>,
+    pub daemon: Option<String>,
+    pub token: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -231,6 +235,14 @@ pub fn parse_run_args(args: &[String]) -> Result<CliOptions, CliError> {
             "--output" => {
                 let v = take_option_value(args, &mut i, "--output", inline)?;
                 opts.output = Some(PathBuf::from(v));
+            }
+            "--daemon" => {
+                let v = take_option_value(args, &mut i, "--daemon", inline)?;
+                opts.daemon = Some(validate_loopback_attach_url(&v)?);
+            }
+            "--token" => {
+                let v = take_option_value(args, &mut i, "--token", inline)?;
+                opts.token = Some(v);
             }
             other if other.starts_with('-') => {
                 return Err(CliError::Usage(format!(
@@ -819,6 +831,69 @@ fn execute_run(opts: CliOptions) -> i32 {
             return EXIT_USAGE;
         }
     };
+    if let Some(daemon_url) = opts.daemon.clone() {
+        let token = opts
+            .token
+            .clone()
+            .or_else(|| {
+                std::env::var("KOVA_DAEMON_TOKEN")
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            });
+        let Some(token) = token else {
+            eprintln!("error: --daemon requires --token or KOVA_DAEMON_TOKEN");
+            return EXIT_USAGE;
+        };
+        let client = match reqwest::blocking::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+        {
+            Ok(c) => c,
+            Err(e) => return emit_runtime_error(&format!("http client init failed: {e}"), opts.json),
+        };
+        let payload = json!({
+            "workspaceId": "cli",
+            "provider": provider,
+            "model": model,
+            "repoCwd": cwd,
+            "prompt": prompt,
+            "sessionId": session_id,
+            "maxTurns": opts.max_turns,
+            "permissionMode": permission_mode,
+        });
+        let resp = match client
+            .post(format!("{daemon_url}/v1/runs"))
+            .bearer_auth(&token)
+            .header("Content-Type", "application/json")
+            .body(payload.to_string())
+            .send()
+        {
+            Ok(r) => r,
+            Err(e) => return emit_runtime_error(&format!("failed to submit run to daemon: {e}"), opts.json),
+        };
+        if !resp.status().is_success() {
+            return emit_runtime_error(
+                &format!("daemon returned HTTP {}", resp.status().as_u16()),
+                opts.json,
+            );
+        }
+        let body_text = match resp.text() {
+            Ok(t) => t,
+            Err(e) => return emit_runtime_error(&format!("failed reading daemon response: {e}"), opts.json),
+        };
+        let body: Value = match serde_json::from_str(&body_text) {
+            Ok(v) => v,
+            Err(e) => return emit_runtime_error(&format!("invalid daemon response: {e}"), opts.json),
+        };
+        let Some(run_id) = body.get("runId").and_then(Value::as_str) else {
+            return emit_runtime_error("daemon response missing runId", opts.json);
+        };
+        let stream_url = format!("{daemon_url}/v1/runs/{run_id}/stream");
+        return stream_daemon_sse_endpoint(&stream_url, &token, opts.json, opts.output.as_deref());
+    }
+
     let engine = AgentEngineState::default();
     let handle = match start_engine_run_inner(
         &engine,
@@ -1625,7 +1700,6 @@ pub fn parse_attach_args(args: &[String]) -> Result<AttachOptions, CliError> {
 }
 
 pub fn run_attach_command(args: &[String]) -> i32 {
-    use std::io::BufRead;
     let opts = match parse_attach_args(args) {
         Ok(o) => o,
         Err(e) => {
@@ -1679,28 +1753,39 @@ pub fn run_attach_command(args: &[String]) -> i32 {
             opts.url, opts.id, opts.after_seq
         )
     };
+    stream_daemon_sse_endpoint(&endpoint, token, opts.json, None)
+}
+
+fn stream_daemon_sse_endpoint(
+    endpoint: &str,
+    token: &str,
+    json_mode: bool,
+    output_path: Option<&Path>,
+) -> i32 {
+    use std::io::BufRead;
     let client = match reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()
     {
         Ok(c) => c,
-        Err(e) => return emit_runtime_error(&format!("http client init failed: {e}"), opts.json),
+        Err(e) => return emit_runtime_error(&format!("http client init failed: {e}"), json_mode),
     };
-    let resp = match client.get(&endpoint).bearer_auth(token).send() {
+    let resp = match client.get(endpoint).bearer_auth(token).send() {
         Ok(r) => r,
-        Err(e) => return emit_runtime_error(&format!("failed to attach to daemon: {e}"), opts.json),
+        Err(e) => return emit_runtime_error(&format!("failed to attach to daemon: {e}"), json_mode),
     };
     if !resp.status().is_success() {
         return emit_runtime_error(
             &format!("daemon returned HTTP {}", resp.status().as_u16()),
-            opts.json,
+            json_mode,
         );
     }
 
     let reader = std::io::BufReader::new(resp);
     let mut cur_event = String::new();
     let mut exit_code = EXIT_OK;
+    let mut accumulated = String::new();
     for line in reader.lines() {
         let Ok(line) = line else {
             break;
@@ -1709,7 +1794,12 @@ pub fn run_attach_command(args: &[String]) -> i32 {
             cur_event = ev.trim().to_string();
         } else if let Some(data_raw) = line.strip_prefix("data:") {
             let data: Value = serde_json::from_str(data_raw.trim()).unwrap_or(Value::Null);
-            if opts.json {
+            if cur_event == "delta" {
+                if let Some(delta) = data.get("delta").and_then(Value::as_str) {
+                    accumulated.push_str(delta);
+                }
+            }
+            if json_mode {
                 emit_ndjson(
                     if cur_event.is_empty() { "message" } else { &cur_event },
                     data.clone(),
@@ -1746,6 +1836,11 @@ pub fn run_attach_command(args: &[String]) -> i32 {
                 }
             }
             cur_event.clear();
+        }
+    }
+    if let Some(path) = output_path {
+        if let Err(e) = write_output_atomic(path, &accumulated) {
+            return emit_runtime_error(&format!("failed writing --output: {e}"), json_mode);
         }
     }
     exit_code
@@ -2438,5 +2533,28 @@ mod tests {
         assert_eq!(r.permission_mode, PermissionMode::AcceptEdits);
         assert_eq!(r.compact_budget_bytes, Some(2048));
         assert!(r.json);
+    }
+
+    #[test]
+    fn parse_run_args_accepts_loopback_daemon_and_rejects_remote() {
+        let opts = parse_run_args(&[
+            "--daemon".into(),
+            "http://127.0.0.1:48129/".into(),
+            "--token".into(),
+            "tok123".into(),
+            "hello".into(),
+        ])
+        .unwrap();
+        assert_eq!(opts.daemon.as_deref(), Some("http://127.0.0.1:48129"));
+        assert_eq!(opts.token.as_deref(), Some("tok123"));
+        assert_eq!(opts.prompt.as_deref(), Some("hello"));
+
+        let err = parse_run_args(&[
+            "--daemon".into(),
+            "https://remote.example.com".into(),
+            "hello".into(),
+        ])
+        .unwrap_err();
+        assert!(err.message().contains("loopback"));
     }
 }
