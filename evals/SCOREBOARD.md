@@ -59,6 +59,8 @@ Full baseline details: [`baselines/context-baseline.md`](baselines/context-basel
 
 ## Reproducibility verification — 2026-12-25 (Linux, v0.8.13)
 
+> Historical v0.8.13 run — kept as recorded. The current release line is **v0.10.4** (2026-12-31); v0.10 platform CLI/ACP/MCP/skill/bug-report coverage is re-verified by [`platform_cli_smoke.py`](platform_cli_smoke.py) (see [README](README.md#platform-cli-smoke-v010-issue-491)).
+
 The recorded 2026-12-24 runs above were produced on Windows with OpenCode CLI. A Linux reproduction check confirmed the suite/runner contract on the current repo layout without inventing new scores:
 
 - `python3 evals/run_evals.py self-check` → `self-check: 6/6 task(s) valid` (all fixtures fail, all reference solutions pass).

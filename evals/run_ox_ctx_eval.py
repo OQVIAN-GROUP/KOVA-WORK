@@ -45,7 +45,7 @@ NOISY_SAMPLE = (
     "Compiling serde v1.0.0\n" * 60
     + "\x1b[31merror[E0425]: cannot find value `x` in this scope\x1b[0m\n"
     + "warning: unused variable: `y`\n" * 30
-    + "    Checking kova-agent v0.8.13\n"
+    + "    Checking kova-agent v0.10.4\n"
 )
 
 

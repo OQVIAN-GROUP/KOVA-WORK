@@ -1,6 +1,6 @@
 # ox-ctx Regression Baseline
 
-Recorded: **2026-12-25** · OS: Linux (CachyOS) x86_64 · binary: `src-tauri/target/debug/ox-ctx` (v0.8.13, `d309a6cce`) · command: `python3 evals/run_ox_ctx_eval.py --repo . --out evals/ox-ctx/baseline.json` (exit 0, all thresholds met).
+Recorded: **2026-12-25** · **Historical v0.8.13 baseline — current release line v0.10.4 (2026-12-31); links migrated to OQVIAN-GROUP/KOVA-WORK.** · OS: Linux (CachyOS) x86_64 · binary: `src-tauri/target/debug/ox-ctx` (v0.8.13, `d309a6cce`) · command: `python3 evals/run_ox_ctx_eval.py --repo . --out evals/ox-ctx/baseline.json` (exit 0, all thresholds met).
 
 | Case | Result |
 | --- | --- |

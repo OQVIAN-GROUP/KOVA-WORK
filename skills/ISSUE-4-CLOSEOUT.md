@@ -1,7 +1,9 @@
 # Issue #4 — Skills/Evals Lab + Desktop Control & Automations Closeout
 
 Owner: `@hsaif2208-a11y` · Closeout date: **2026-12-25** · Base revision: `d309a6c` (v0.8.13 line)
-Tracking issue: [Issue #4](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/4) · Charter: [Issue #5](https://github.com/Ahnaf-Code55/KOVA-AGENT/issues/5)
+Tracking issue: [Issue #4](https://github.com/OQVIAN-GROUP/KOVA-WORK/issues/4) · Charter: [Issue #5](https://github.com/OQVIAN-GROUP/KOVA-WORK/issues/5)
+
+> **Historical closeout record (2026-12-25, `d309a6c` / v0.8.13 line).** Repository links were migrated from the retired personal fork (`Ahnaf-Code55`) to [`OQVIAN-GROUP/KOVA-WORK`](https://github.com/OQVIAN-GROUP/KOVA-WORK) (issue/PR numbers are unchanged). Current release line: **v0.10.4** (2026-12-31). Current v0.10 platform-command coverage (`kova acp/login/skill/mcp/bug-report/stats`, OAuth + background-subagent loopback tests) is in [`evals/README.md`](../evals/README.md#platform-cli-smoke-v010-issue-491) and [`evals/platform_cli_smoke.py`](../evals/platform_cli_smoke.py).
 
 All **11 checklist items** in Issue #4 are complete and mapped to merged PRs + recorded evidence below. Follow-up work discovered while executing the lane is tracked separately in Issues #66 and #67 (linked at the bottom); none of it leaves an unchecked item in #4.
 
