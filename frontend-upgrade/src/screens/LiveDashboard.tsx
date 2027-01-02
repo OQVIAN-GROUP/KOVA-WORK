@@ -1,3 +1,4 @@
+import RuntimeStatus from '../components/RuntimeStatus';
 import BackgroundSubagents from './BackgroundSubagents';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -359,6 +360,7 @@ export default function LiveDashboard({ workspaceId }: { workspaceId?: string | 
           detail={`${handoffs.length} handoff${handoffs.length === 1 ? '' : 's'} recorded`} /> },
       ]} />
     <div className="live-bento-panels">
+      {available && <RuntimeStatus key={workspaceId ?? ''} workspaceId={workspaceId} />}
       {available && <section className="kova-ops-panel" aria-labelledby="daemon-heading">
         <div className="kova-ops-head"><h2 id="daemon-heading">Daemon runs</h2>
           <button type="button" className="ops-btn ops-btn--sm" onClick={() => void refreshDaemon()}>Refresh</button>

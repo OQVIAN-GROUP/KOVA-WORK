@@ -78,7 +78,7 @@ fn refresh(
             let state = value.as_str().ok_or("Invalid engine status")?;
             if let Some(ref approval) = snap.pending_approval {
                 run.approval = Some(
-                    json!({ "callId": approval.call_id, "summary": approval.summary,
+                    json!({ "callId": approval.call_id, "summary": crate::secrets::scrub_credential_patterns(&approval.summary),
                     "preview": crate::secrets::scrub_credential_patterns(&approval.args_preview) }),
                 );
             }

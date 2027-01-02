@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { taskStatusLabel, type TaskRecord } from '../tasks';
+import { useVisibilityPoll } from '../hooks/useVisibilityPoll';
 import { canStartTeamTask } from '../teamTaskRun';
 
 type TeamRun = {
@@ -20,8 +21,8 @@ export default function TeamTaskRuns({ workspaceId, agentId, tasks }: {
   const [repos, setRepos] = useState<string[]>([]);
   const [repo, setRepo] = useState('');
   const [error, setError] = useState('');
+  const [pollError, setPollError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     let live = true;
@@ -36,21 +37,15 @@ export default function TeamTaskRuns({ workspaceId, agentId, tasks }: {
     return () => { live = false; };
   }, [workspaceId]);
 
-  useEffect(() => {
-    let live = true;
-    let pending = false;
-    const poll = () => {
-      if (pending) return;
-      pending = true;
-      void invoke<TeamRun[]>('ai_team_task_list', { workspaceId }).then(
-        rows => { if (live) setRuns(rows); },
-        reason => { if (live) setError(String(reason)); },
-      ).finally(() => { pending = false; });
-    };
-    poll();
-    const timer = window.setInterval(poll, 3000);
-    return () => { live = false; window.clearInterval(timer); };
-  }, [workspaceId, revision]);
+  useVisibilityPoll(async () => {
+    try {
+      setRuns(await invoke<TeamRun[]>('ai_team_task_list', { workspaceId }));
+      setPollError('');
+    } catch (reason) {
+      setPollError(String(reason));
+      return false;
+    }
+  }, { intervalMs: 3000, maxBackoffMs: 30000, enabled: tasks.length > 0 });
 
   async function action(command: string, args: Record<string, unknown>) {
     if (busy) return;
@@ -58,7 +53,7 @@ export default function TeamTaskRuns({ workspaceId, agentId, tasks }: {
     setError('');
     try {
       await invoke(command, { workspaceId, ...args });
-      setRevision(n => n + 1);
+      setRuns(await invoke<TeamRun[]>('ai_team_task_list', { workspaceId }));
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -75,7 +70,7 @@ export default function TeamTaskRuns({ workspaceId, agentId, tasks }: {
       </select>
       {!repos.length && <small>Add a trusted project in Settings before starting a run.</small>}
     </label>}
-    {error && <p role="alert" className="ox-field-error">{error}</p>}
+    {(error || pollError) && <p role="alert" className="ox-field-error">{error || pollError}</p>}
     <ul className="ox-agent-tasks">
       {tasks.map(task => {
         const run = runs.find(row => row.taskId === task.id);

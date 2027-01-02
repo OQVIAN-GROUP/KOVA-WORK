@@ -1,0 +1,20 @@
+.session-replay {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(420px, 100vw);
+  height: 100dvh;
+  max-height: 100dvh;
+  box-sizing: border-box;
+  overflow: auto;
+  padding: 20px;
+  color: var(--text, #eee);
+  background: var(--surface, #202020);
+  border: 1px solid var(--line-soft, #383838);
+}
+.session-replay::backdrop { background: #0006; }
+.session-replay header, .session-replay dl { display: flex; gap: 12px; }
+.session-replay header { align-items: center; justify-content: space-between; }
+.session-replay dl { display: grid; grid-template-columns: 1fr auto; }
+.session-replay dd { margin: 0; text-align: right; }
+.session-replay p, .session-replay li { overflow-wrap: anywhere; }

@@ -1,3 +1,4 @@
+import SessionReplayDrawer from '../../components/SessionReplayDrawer';
 import { rewindSessionFiles } from '../../engineRuntimeIpc';
 import { useCallback, useEffect, useState } from 'react';
 import { invoke, isTauri } from '@tauri-apps/api/core';
@@ -60,6 +61,7 @@ export function EngineSessionsMemoryPanel({ activeWorkspaceId }: { activeWorkspa
   const available = isTauri();
   const workspaceId = activeWorkspaceId?.trim() || 'company';
 
+  const [replayId, setReplayId] = useState<string | null>(null);
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
   const [sessionsLoading, setSessionsLoading] = useState(available);
   const [sessionsError, setSessionsError] = useState('');
@@ -302,6 +304,7 @@ export function EngineSessionsMemoryPanel({ activeWorkspaceId }: { activeWorkspa
         </div>
       )}
 
+      {replayId && <SessionReplayDrawer key={replayId} sessionId={replayId} onClose={() => setReplayId(null)} />}
       <section className="sp-sheet" aria-labelledby="sp-heading-engine-sessions">
         <div className="sp-sheet-head">
           <div>
@@ -348,6 +351,7 @@ export function EngineSessionsMemoryPanel({ activeWorkspaceId }: { activeWorkspa
                           {verified.ok ? `Valid (${verified.checked})` : `Broken @${verified.brokenAtSeq ?? '?'}`}
                         </span>
                       )}
+                      <button type="button" className="sp-btn" onClick={() => setReplayId(session.id)}>Replay / audit</button>
                       <button type="button" className="sp-btn" onClick={() => void verifySession(session.id)}>Verify</button>
                       <button type="button" className="sp-btn" onClick={() => void openEvents(session.id)}>
                         {isOpen ? 'Hide events' : 'Events'}
