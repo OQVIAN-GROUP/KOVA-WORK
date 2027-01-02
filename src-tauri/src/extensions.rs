@@ -1882,7 +1882,7 @@ fn call_mcp_once(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct MountedMcpTool {
+pub struct MountedMcpTool {
     pub fn_name: String,
     pub server_id: String,
     pub tool_name: String,

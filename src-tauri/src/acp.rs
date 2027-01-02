@@ -1319,8 +1319,11 @@ mod tests {
                            _sess: &AcpSession,
                            sid: &str,
                            _prompt: String| {
-                let (snap, cancelled, _gate, _steer) =
-                    eng.insert_mock_run_for_test("run-cancel-1", sid);
+                let crate::agent_engine::MockRunHandles {
+                    snap,
+                    cancelled,
+                    ..
+                } = eng.insert_mock_run_for_test("run-cancel-1", sid);
                 std::thread::spawn(move || {
                     {
                         let mut s = snap.lock().unwrap();
@@ -1388,8 +1391,12 @@ mod tests {
                            _sess: &AcpSession,
                            sid: &str,
                            _prompt: String| {
-                let (snap, cancelled, gate, _steer) =
-                    eng.insert_mock_run_for_test("run-approval-1", sid);
+                let crate::agent_engine::MockRunHandles {
+                    snap,
+                    cancelled,
+                    gate,
+                    ..
+                } = eng.insert_mock_run_for_test("run-approval-1", sid);
                 std::thread::spawn(move || {
                     {
                         let mut s = snap.lock().unwrap();
@@ -1468,8 +1475,11 @@ mod tests {
                            _sess: &AcpSession,
                            sid: &str,
                            _prompt: String| {
-                let (snap, cancelled, _gate, _steer) =
-                    eng.insert_mock_run_for_test("run-eof-1", sid);
+                let crate::agent_engine::MockRunHandles {
+                    snap,
+                    cancelled,
+                    ..
+                } = eng.insert_mock_run_for_test("run-eof-1", sid);
                 let flag = Arc::clone(&seen_cancel_starter);
                 std::thread::spawn(move || {
                     while !cancelled.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1514,8 +1524,8 @@ mod tests {
         let writer = SharedWriter(Arc::clone(&out.0));
         let engine_for_thread = engine.clone();
         let store_for_thread = store.clone();
-        let captured_steer: Arc<Mutex<Option<Arc<Mutex<Vec<String>>>>>> =
-            Arc::new(Mutex::new(None));
+        type SteerCapture = Arc<Mutex<Option<Arc<Mutex<Vec<String>>>>>>;
+        let captured_steer: SteerCapture = Arc::new(Mutex::new(None));
         let cap_starter = Arc::clone(&captured_steer);
 
         let server = std::thread::spawn(move || {
@@ -1524,8 +1534,12 @@ mod tests {
                            _sess: &AcpSession,
                            sid: &str,
                            _prompt: String| {
-                let (snap, cancelled, _gate, steer_q) =
-                    eng.insert_mock_run_for_test("run-steer-1", sid);
+                let crate::agent_engine::MockRunHandles {
+                    snap,
+                    cancelled,
+                    steer_queue: steer_q,
+                    ..
+                } = eng.insert_mock_run_for_test("run-steer-1", sid);
                 *cap_starter.lock().unwrap() = Some(steer_q);
                 std::thread::spawn(move || {
                     while !cancelled.load(std::sync::atomic::Ordering::Relaxed) {

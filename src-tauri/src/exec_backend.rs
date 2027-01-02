@@ -337,6 +337,24 @@ pub fn resolve_execution_backend(kind: ExecutionBackendKind) -> Box<dyn Executio
     }
 }
 
+#[tauri::command]
+pub fn engine_execution_backends() -> Vec<serde_json::Value> {
+    [
+        ExecutionBackendKind::Local,
+        ExecutionBackendKind::Worktree,
+        ExecutionBackendKind::Container,
+    ]
+    .into_iter()
+    .map(|kind| {
+        let backend = resolve_execution_backend(kind);
+        serde_json::json!({
+            "kind": kind,
+            "available": backend.is_available(),
+        })
+    })
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -10,7 +10,7 @@
 //! - Governor circuit breakers, budget checks, and in-process Vault keys.
 
 pub(crate) mod event_bus;
-pub(crate) mod tool_registry;
+pub mod tool_registry;
 
 use crate::agent_exec::{parse_sse_data_line, ApiProtocol};
 use crate::agent_store::{
@@ -708,6 +708,14 @@ fn kill_active_child(slot: &Arc<Mutex<Option<Child>>>) {
 #[derive(Clone, Default)]
 pub struct AgentEngineState(pub(crate) Arc<Mutex<HashMap<String, EngineRunEntry>>>);
 
+#[cfg(test)]
+pub(crate) struct MockRunHandles {
+    pub(crate) snap: Arc<Mutex<EngineRunSnapshot>>,
+    pub(crate) cancelled: Arc<AtomicBool>,
+    pub(crate) gate: Arc<ApprovalGate>,
+    pub(crate) steer_queue: Arc<Mutex<Vec<String>>>,
+}
+
 impl AgentEngineState {
     pub fn cancel_all(&self) {
         let runs = self.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -727,12 +735,7 @@ impl AgentEngineState {
         &self,
         run_id: &str,
         session_id: &str,
-    ) -> (
-        Arc<Mutex<EngineRunSnapshot>>,
-        Arc<AtomicBool>,
-        Arc<ApprovalGate>,
-        Arc<Mutex<Vec<String>>>,
-    ) {
+    ) -> MockRunHandles {
         let snap = Arc::new(Mutex::new(EngineRunSnapshot {
             run_id: run_id.to_string(),
             session_id: session_id.to_string(),
@@ -785,7 +788,12 @@ impl AgentEngineState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(run_id.to_string(), entry);
-        (snap, cancelled, gate, steer_queue)
+        MockRunHandles {
+            snap,
+            cancelled,
+            gate,
+            steer_queue,
+        }
     }
 }
 
@@ -17620,6 +17628,24 @@ pub fn engine_run_poll(
     run_id: String,
 ) -> Result<EngineRunSnapshot, String> {
     poll_engine_run_inner(engine_state.inner(), &run_id)
+}
+
+#[tauri::command]
+pub fn engine_tool_registry_list() -> Vec<Value> {
+    let reg = tool_registry::build_default_registry(&[]);
+    reg.list_names()
+        .into_iter()
+        .filter_map(|name| {
+            let tool = reg.get(&name)?;
+            Some(json!({
+                "name": tool.name(),
+                "description": tool.description(),
+                "readOnly": tool.is_read_only(),
+                "edit": tool.is_edit(),
+                "untrustedExternal": tool.is_untrusted_external(),
+            }))
+        })
+        .collect()
 }
 
 #[tauri::command]

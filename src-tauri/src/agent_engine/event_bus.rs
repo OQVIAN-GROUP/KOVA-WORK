@@ -13,8 +13,9 @@ use std::sync::{Mutex, OnceLock};
 const SUBSCRIBER_CAP: usize = 256;
 
 #[derive(Clone, Debug)]
+#[allow(dead_code)]
 pub enum RunEvent {
-    Snapshot(EngineRunSnapshot),
+    Snapshot(Box<EngineRunSnapshot>),
     Completed {
         run_id: String,
         status: EngineRunStatus,
@@ -47,7 +48,7 @@ pub(crate) fn publish_run_snapshot(snap: &EngineRunSnapshot) {
     let Some(list) = map.get_mut(&snap.run_id) else {
         return;
     };
-    list.retain(|tx| match tx.try_send(RunEvent::Snapshot(snap.clone())) {
+    list.retain(|tx| match tx.try_send(RunEvent::Snapshot(Box::new(snap.clone()))) {
         Ok(()) | Err(TrySendError::Full(_)) => true,
         Err(TrySendError::Disconnected(_)) => false,
     });

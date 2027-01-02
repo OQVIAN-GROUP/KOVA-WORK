@@ -1269,6 +1269,43 @@ pub fn daemon_status(state: State<'_, DaemonState>) -> Result<DaemonStatus, Stri
 }
 
 #[tauri::command]
+pub async fn daemon_runtime_status(app: tauri::AppHandle) -> Result<Value, String> {
+    use tauri::Manager;
+    let state = app.state::<DaemonState>();
+    let (port, token) = {
+        let guard = state.0.lock().map_err(|_| "daemon lock poisoned")?;
+        let daemon = guard.as_ref().ok_or("Daemon is not running")?;
+        (daemon.port, daemon.token.clone())
+    };
+    crate::util::run_blocking(move || {
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|_| "Could not initialize daemon client")?;
+        let response = client
+            .get(format!("http://127.0.0.1:{port}/v1/runtime/status"))
+            .bearer_auth(&token)
+            .send()
+            .map_err(|_| "Daemon is unavailable")?;
+        if !response.status().is_success() {
+            return Err(format!("Daemon returned HTTP {}", response.status().as_u16()));
+        }
+        let mut body = String::new();
+        response
+            .take(1024 * 1024 + 1)
+            .read_to_string(&mut body)
+            .map_err(|_| "Could not read daemon response")?;
+        if body.len() > 1024 * 1024 {
+            return Err("Daemon response too large".into());
+        }
+        serde_json::from_str(&body).map_err(|_| "Invalid daemon response".into())
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn daemon_dashboard(app: tauri::AppHandle) -> Result<Value, String> {
     use tauri::Manager;
     let state = app.state::<DaemonState>();
@@ -1637,7 +1674,8 @@ mod tests {
             s.id
         };
         let engine = AgentEngineState::default();
-        let (snap, _cancelled, _gate, _steer) = engine.insert_mock_run_for_test("run-sse-1", &sid);
+        let crate::agent_engine::MockRunHandles { snap, .. } =
+            engine.insert_mock_run_for_test("run-sse-1", &sid);
         let (running, token) = spawn_daemon(0, engine, store).unwrap();
         let port = running.port;
         let state = DaemonState(Mutex::new(Some(running)));
@@ -1672,7 +1710,9 @@ mod tests {
     fn daemon_steer_endpoint_requires_auth_and_queues_message() {
         let store = AgentStoreState::open_in_memory().unwrap();
         let engine = AgentEngineState::default();
-        let (_snap, _cancelled, _gate, steer_q) = engine.insert_mock_run_for_test("run-steer-d1", "sess-1");
+        let crate::agent_engine::MockRunHandles {
+            steer_queue: steer_q, ..
+        } = engine.insert_mock_run_for_test("run-steer-d1", "sess-1");
         let (running, token) = spawn_daemon(0, engine, store).unwrap();
         let port = running.port;
         let state = DaemonState(Mutex::new(Some(running)));

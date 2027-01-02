@@ -1023,8 +1023,10 @@ pub fn encode_vector(vec: &[f32]) -> Vec<u8> {
 
 pub fn decode_vector(bytes: &[u8]) -> Vec<f32> {
     bytes
-        .chunks_exact(4)
-        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
         .collect()
 }
 
@@ -2194,6 +2196,17 @@ pub fn engine_usage_analytics(
 ) -> Result<serde_json::Value, String> {
     let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
     compute_usage_analytics(&conn, workspace_id.as_deref(), days.unwrap_or(30))
+}
+
+#[tauri::command]
+pub fn engine_memory_search_hybrid(
+    store: State<'_, AgentStoreState>,
+    workspace_id: String,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<ScoredMemoryEntry>, String> {
+    let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
+    search_memories_hybrid(&conn, &workspace_id, &query, limit.unwrap_or(10))
 }
 
 #[cfg(test)]

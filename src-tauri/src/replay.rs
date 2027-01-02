@@ -220,6 +220,33 @@ pub fn replay_session_offline(recording: &SessionRecording, cfg: &ReplayConfig) 
     }
 }
 
+#[tauri::command]
+pub fn engine_session_export_recording(
+    store: tauri::State<'_, crate::agent_store::AgentStoreState>,
+    session_id: String,
+) -> Result<SessionRecording, String> {
+    let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
+    export_session_recording(&conn, &session_id)
+}
+
+#[tauri::command]
+pub fn engine_session_replay(
+    store: tauri::State<'_, crate::agent_store::AgentStoreState>,
+    session_id: String,
+    permission_mode: Option<PermissionMode>,
+    compact_budget_bytes: Option<usize>,
+) -> Result<ReplayReport, String> {
+    let conn = store.0.lock().map_err(|_| "store lock poisoned")?;
+    let recording = export_session_recording(&conn, &session_id)?;
+    Ok(replay_session_offline(
+        &recording,
+        &ReplayConfig {
+            permission_mode: permission_mode.unwrap_or(PermissionMode::Ask),
+            compact_budget_bytes,
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
