@@ -1,8 +1,8 @@
 {
   "name": "kova-agent",
-  "displayName": "KOVA Agent",
-  "description": "Run KOVA's multi-model autonomous coding agent directly from VS Code.",
-  "version": "0.10.3",
+  "displayName": "KOVA Work",
+  "description": "Thin VS Code chat/approval/diff client connected to KOVA's kova acp stdio server.",
+  "version": "0.10.4",
   "publisher": "oqvian",
   "engines": {
     "vscode": "^1.85.0"
@@ -12,14 +12,61 @@
     "Other"
   ],
   "main": "./extension.js",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
   "activationEvents": [
+    "onView:kova.chatView",
+    "onCommand:kova.openChat",
+    "onCommand:kova.newSession",
+    "onCommand:kova.cancelRun",
+    "onCommand:kova.steerRun",
     "onCommand:kova.runTask",
     "onCommand:kova.askActiveFile",
     "onCommand:kova.reviewSelection",
     "onCommand:kova.doctor"
   ],
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "kova",
+          "title": "KOVA Work",
+          "icon": "$(comment-discussion)"
+        }
+      ]
+    },
+    "views": {
+      "kova": [
+        {
+          "type": "webview",
+          "id": "kova.chatView",
+          "name": "Chat"
+        }
+      ]
+    },
     "commands": [
+      {
+        "command": "kova.openChat",
+        "title": "KOVA: Open Chat Panel",
+        "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "kova.newSession",
+        "title": "KOVA: New ACP Session"
+      },
+      {
+        "command": "kova.cancelRun",
+        "title": "KOVA: Cancel Run"
+      },
+      {
+        "command": "kova.steerRun",
+        "title": "KOVA: Steer Run"
+      },
+      {
+        "command": "kova.previewDiff",
+        "title": "KOVA: Preview Last Diff"
+      },
       {
         "command": "kova.runTask",
         "title": "KOVA: Run Task"
@@ -43,23 +90,35 @@
         "kova.binaryPath": {
           "type": "string",
           "default": "kova",
-          "description": "Path to the headless kova CLI binary."
+          "description": "Path to the kova CLI binary used for `kova acp` and one-shot commands."
+        },
+        "kova.acpArgs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["acp"],
+          "description": "Arguments passed to the KOVA binary to start the ACP stdio server."
         },
         "kova.provider": {
           "type": "string",
           "default": "openai-api",
-          "description": "Default provider id passed to kova run."
+          "description": "Default provider id passed when creating an ACP session."
         },
         "kova.model": {
           "type": "string",
           "default": "",
-          "description": "Optional model id override passed to kova run."
+          "description": "Optional model id override passed to ACP session/new."
         },
         "kova.permissionMode": {
           "type": "string",
-          "enum": ["plan", "ask", "manual", "accept_edits", "bypass"],
+          "enum": ["plan", "ask", "manual", "accept_edits"],
           "default": "plan",
-          "description": "Permission mode for kova run."
+          "description": "Permission mode for ACP sessions (bypass is never allowed over ACP)."
+        },
+        "kova.effort": {
+          "type": "string",
+          "enum": ["auto", "low", "medium", "high"],
+          "default": "auto",
+          "description": "Optional reasoning effort passed to ACP session/new."
         }
       }
     }
