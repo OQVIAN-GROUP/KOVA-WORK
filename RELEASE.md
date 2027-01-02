@@ -1,7 +1,16 @@
-# KOVA AGENT v0.10.4
+# KOVA AGENT v0.10.5
 
-Current release: **`v0.10.4`**
+Current release: **`v0.10.5`**
 Repository: https://github.com/OQVIAN-GROUP/KOVA-WORK
+
+## What Improved in v0.10.5 (Linux, Windows & CLI)
+
+- **Desktop Navigation, Project Browsing & Workbench UX (PR #489, PR #499, PR #512):** Reorganized desktop navigation, legacy workspace project migration, faster project browsing, AI Team task-to-engine wiring, platform security audit fixes, and new Runtime Status, Hybrid Memory Inspection, and Offline Replay Audit screens.
+- **Interactive TUI & VS Code ACP Extension (PR #505, PR #506):** Full-screen `kova tui` with approvals and slash commands (aligned to daemon port `48129` with live SSE approval/question events and session fork/revert/delete/answer routes), plus a thin VS Code ACP chat extension with diff and approval controls.
+- **Pluggable Execution Backends & Hardened Containers (PR #507):** Added `ExecutionBackend` (`local`, `worktree`, `container`) with 6 curated read-only/network-none Docker/Podman profiles, command timeouts, and Docker/Podman CI smoke checks.
+- **Engine Architecture, Middleware & Offline Replay:** Concurrent ACP cancel/steer/approve/EOF, daemon SSE session handoff (`kova run --daemon`, `kova attach`, `kova daemon`, `kova replay`), local 128-dim hybrid memory (FTS5 + RRF), `EventBus`, `ToolRegistry`, composable `TurnMiddleware` pipeline, offline replay evaluation suite (`evals/run_replay_eval.py`), and modular `compaction`/`web_tools` submodules.
+- **Prompt-Cache, Sandbox & Sync Hardening:** Threshold-gated stale tool-output pruning (`>=65%`) to preserve provider prompt caches, model `run_command` env injection blocklist (`LD_PRELOAD`/`DYLD_*`/`NODE_OPTIONS`), pin-protected atomic turn checkpoints (`refs/kova-checkpoints/`) capturing tracked + untracked files with clean `/rewind`, and encrypted cross-device sync bundles (`kova sync export|import`).
+- **Verification & Docs (PR #490, PR #491, PR #494, PR #495):** DeskDive MCP observe/action verification, lab/platform CLI smoke tests, refreshed `docs/ARCHITECTURE.md`, `docs/CLI.md`, `docs/QA-MATRIX.md`, and Source-Available license badge.
 
 ## What Improved in v0.10.4 (Linux, Windows & CLI)
 

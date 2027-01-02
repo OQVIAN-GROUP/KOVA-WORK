@@ -1,7 +1,7 @@
 # KOVA AGENT
 
 > KOVA AGENT is a native Rust multi-model autonomous coding agent and desktop workspace built by OQVIAN.
-> Current version: 0.10.4
+> Current version: 0.10.5
 
 ## Architecture
 
