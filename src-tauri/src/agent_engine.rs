@@ -1231,7 +1231,10 @@ pub(crate) fn is_simple_greeting(prompt: &str) -> bool {
 /// Deterministic tool routing for Settings → Capabilities → Tool access.
 pub(crate) fn select_tool_tier(prompt: &str, tool_access: Option<&str>) -> ToolTier {
     let mode = tool_access.unwrap_or("auto").trim().to_ascii_lowercase();
-    if mode == "always" {
+    if mode == "read_only" {
+        return ToolTier::ReadOnly;
+    }
+    if mode == "always" || mode == "team" {
         return ToolTier::Full;
     }
 
@@ -14760,7 +14763,7 @@ pub(crate) fn start_engine_run_inner(
     } else {
         match requested_tier {
             // A continuation can refer to previously inspected files without naming them again.
-            ToolTier::None if !initial_history.is_empty() => ToolTier::Full,
+            ToolTier::None if !initial_history.is_empty() && tool_access.as_deref() != Some("read_only") => ToolTier::Full,
             tier => tier,
         }
     };
@@ -14939,10 +14942,14 @@ pub(crate) fn start_engine_run_inner(
         .as_ref()
         .map(|p| p.tools.clone())
         .unwrap_or_default();
-    let persona_denied: Vec<String> = active_persona
+    let mut persona_denied: Vec<String> = active_persona
         .as_ref()
         .map(|p| p.disallowed_tools.clone())
         .unwrap_or_default();
+    // Isolated child writers bypass interactive approvals, so team runs cannot delegate.
+    if tool_access.as_deref() == Some("team") {
+        persona_denied.push("spawn_subagent".into());
+    }
     if let Some(info) = active_agent_info.as_ref() {
         if let Ok(conn) = store_state.0.lock() {
             let _ = append_event(
@@ -16813,9 +16820,11 @@ pub async fn engine_subagent_worktree_merge(
     branch: String,
     squash: Option<bool>,
 ) -> Result<Value, String> {
-    let p = PathBuf::from(repo_cwd.trim());
-    crate::util::run_blocking(move || worktree_merge_back_inner(&p, &branch, squash.unwrap_or(false)))
-        .await
+    crate::util::run_blocking(move || {
+        let trusted = read_trusted_repos()?;
+        let repo = resolve_trusted_repo_with_list(Some(repo_cwd), &trusted)?;
+        worktree_merge_back_inner(&repo, &branch, squash.unwrap_or(false))
+    }).await
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -17557,6 +17566,11 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     static BG_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn explicit_read_only_tier_overrides_prompt_keywords() {
+        assert_eq!(select_tool_tier("run git status and edit files", Some("read_only")), ToolTier::ReadOnly);
+    }
 
     #[test]
     fn split_shell_command_keeps_quoted_paths_together() {

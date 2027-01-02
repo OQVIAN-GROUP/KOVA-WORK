@@ -113,6 +113,19 @@ pub(crate) fn active_workspace_hive_dir() -> Option<PathBuf> {
     }
 }
 
+pub(crate) fn workspace_hive_dir(id: &str) -> Result<PathBuf, String> {
+    if !valid_ws_id(id) {
+        return Err("Invalid workspace ID".into());
+    }
+    let store = read_store()?;
+    let ws = store.workspaces.iter().find(|w| w.id == id)
+        .ok_or("Unknown workspace")?;
+    if ws.hive_dir.trim().is_empty() {
+        return Err("Workspace has no hive directory".into());
+    }
+    Ok(PathBuf::from(&ws.hive_dir))
+}
+
 fn write_store(store: &WorkspaceStore) -> Result<(), String> {
     let path = store_path()?;
     if let Some(parent) = path.parent() {

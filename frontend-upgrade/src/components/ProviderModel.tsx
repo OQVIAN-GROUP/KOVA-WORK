@@ -18,7 +18,6 @@ export default function ProviderModel({ models, provider, model, disabled, onCha
     for (const row of models) {
       const id = row.key.split('::')[0];
       if (!id || id.length > AI_AGENT_MAX_PROVIDER || row.key.length > AI_AGENT_MAX_MODEL) continue;
-      if (!row.free && !id.endsWith('-sub')) continue;
       if (!grouped.has(id)) grouped.set(id, []);
       grouped.get(id)!.push(row);
     }
@@ -55,6 +54,6 @@ export default function ProviderModel({ models, provider, model, disabled, onCha
           })),
         ]} />
     </div>
-    {!groups.size && <small>Connect a subscription or free provider in Model router.</small>}
+    {!groups.size && <small>Connect a provider in Model router.</small>}
   </div>;
 }
