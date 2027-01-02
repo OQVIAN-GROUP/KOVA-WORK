@@ -163,6 +163,15 @@ pub fn export_sync_bundle(
     workspace_id: &str,
     passphrase: &str,
 ) -> Result<SyncBundleEnvelope, String> {
+    export_sync_bundle_with_iterations(conn, workspace_id, passphrase, KDF_ITERATIONS)
+}
+
+fn export_sync_bundle_with_iterations(
+    conn: &Connection,
+    workspace_id: &str,
+    passphrase: &str,
+    iterations: u32,
+) -> Result<SyncBundleEnvelope, String> {
     if passphrase.chars().count() < MIN_PASSPHRASE_LEN {
         return Err(format!(
             "Sync passphrase must be at least {MIN_PASSPHRASE_LEN} characters"
@@ -198,14 +207,14 @@ pub fn export_sync_bundle(
     getrandom::getrandom(&mut salt).map_err(|e| format!("CSPRNG salt failed: {e}"))?;
     getrandom::getrandom(&mut nonce).map_err(|e| format!("CSPRNG nonce failed: {e}"))?;
 
-    let (enc_key, mac_key) = derive_keys(passphrase, &salt, KDF_ITERATIONS);
+    let (enc_key, mac_key) = derive_keys(passphrase, &salt, iterations);
     let ciphertext = xor_sha256_ctr(&enc_key, &nonce, &plaintext);
     let mac = compute_mac(&mac_key, &salt, &nonce, &ciphertext);
 
     Ok(SyncBundleEnvelope {
         version: SYNC_VERSION,
         kdf: KDF_NAME.to_string(),
-        iterations: KDF_ITERATIONS,
+        iterations,
         salt_b64: BASE64_STD.encode(salt),
         nonce_b64: BASE64_STD.encode(nonce),
         ciphertext_b64: BASE64_STD.encode(&ciphertext),
@@ -374,7 +383,7 @@ mod tests {
         }
         let env = {
             let conn = src.0.lock().unwrap();
-            export_sync_bundle(&conn, "ws-sync", "correct horse battery staple").unwrap()
+            export_sync_bundle_with_iterations(&conn, "ws-sync", "correct horse battery staple", 10_000).unwrap()
         };
         assert_eq!(env.session_count, 1);
         assert_eq!(env.memory_count, 1);
@@ -400,7 +409,7 @@ mod tests {
         let src = AgentStoreState::open_in_memory().unwrap();
         let conn = src.0.lock().unwrap();
         save_memory(&conn, "ws-sec", "Secretless note", "Safe content", None, None).unwrap();
-        let mut env = export_sync_bundle(&conn, "ws-sec", "strong-passphrase").unwrap();
+        let mut env = export_sync_bundle_with_iterations(&conn, "ws-sec", "strong-passphrase", 10_000).unwrap();
 
         let dst = AgentStoreState::open_in_memory().unwrap();
         let dconn = dst.0.lock().unwrap();

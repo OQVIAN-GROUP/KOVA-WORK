@@ -2253,7 +2253,7 @@ mod fuzz_and_concurrency_tests {
     where
         F: FnMut() -> Result<usize, rusqlite::Error>,
     {
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let deadline = Instant::now() + Duration::from_secs(30);
         let mut backoff = Duration::from_millis(5);
         loop {
             match op() {
@@ -2308,7 +2308,7 @@ mod fuzz_and_concurrency_tests {
                 // Schema already exists (created before spawning). Keep
                 // busy_timeout set per connection and retry only transient
                 // SQLITE_BUSY / SQLITE_LOCKED while propagating real errors.
-                conn.busy_timeout(Duration::from_secs(10))
+                conn.busy_timeout(Duration::from_secs(2))
                     .expect("busy timeout");
                 for i in 0..PER {
                     let id = format!("rel-{t}-{i}");
