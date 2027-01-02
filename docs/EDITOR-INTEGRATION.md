@@ -18,7 +18,7 @@ irm https://raw.githubusercontent.com/OQVIAN-GROUP/KOVA-WORK/main/scripts/instal
 
 ## VS Code
 
-The zero-dependency extension lives in `extensions/vscode/`. It invokes `kova run --json` and streams tool activity and replies into the **KOVA** Output channel.
+The zero-dependency extension lives in `extensions/vscode/`. It adds a **KOVA Work** chat sidebar that speaks to `kova acp` over stdio, with streaming replies, tool status cards, diff previews, approval buttons (`session/approve`), and cancel/steer controls.
 
 - `KOVA: Run Task`
 - `KOVA: Ask About Active File`

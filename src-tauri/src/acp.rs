@@ -696,6 +696,21 @@ fn dispatch_request<'scope, 'env, W: Write + Send>(
                                 let prev = tool_statuses.get(&tc.call_id).copied();
                                 if prev != Some(st_str) {
                                     tool_statuses.insert(tc.call_id.clone(), st_str);
+                                    let mut update = json!({
+                                        "sessionUpdate": "tool_call_update",
+                                        "toolCallId": tc.call_id,
+                                        "title": tc.summary,
+                                        "status": st_str,
+                                    });
+                                    if let Some(change) = &tc.change {
+                                        update["content"] = json!([{
+                                            "type": "diff",
+                                            "path": change.path,
+                                            "diff": change.diff,
+                                            "added": change.added,
+                                            "removed": change.removed,
+                                        }]);
+                                    }
                                     let _ = write_json_line_locked(
                                         writer,
                                         &json!({
@@ -703,12 +718,7 @@ fn dispatch_request<'scope, 'env, W: Write + Send>(
                                             "method": "session/update",
                                             "params": {
                                                 "sessionId": sid,
-                                                "update": {
-                                                    "sessionUpdate": "tool_call_update",
-                                                    "toolCallId": tc.call_id,
-                                                    "title": tc.summary,
-                                                    "status": st_str,
-                                                }
+                                                "update": update
                                             }
                                         }),
                                     );
