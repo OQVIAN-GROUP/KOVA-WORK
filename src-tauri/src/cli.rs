@@ -47,6 +47,8 @@ USAGE:
     kova attach <ID> [--run] [--url <URL>] [--token <TOKEN>] [--after-seq <N>] [--json]
     kova daemon [--port <PORT>] [--print-token]
     kova replay <SESSION_ID> [--from-file <PATH>] [--export <PATH>] [--permission-mode <MODE>] [--compact-budget <BYTES>] [--json]
+    kova sync export --workspace <WS> --output <PATH> [--passphrase <PASS>]
+    kova sync import --input <PATH> [--passphrase <PASS>] [--json]
 
 RUN OPTIONS:
     --cwd <DIR>                 Working directory / repository root (default: current directory)
@@ -2055,6 +2057,167 @@ pub fn run_replay_command(args: &[String]) -> i32 {
     EXIT_OK
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SyncCliCommand {
+    Export {
+        workspace_id: String,
+        output_path: PathBuf,
+        passphrase: Option<String>,
+    },
+    Import {
+        input_path: PathBuf,
+        passphrase: Option<String>,
+        json: bool,
+    },
+}
+
+pub fn parse_sync_args(args: &[String]) -> Result<SyncCliCommand, CliError> {
+    let sub = args.first().map(String::as_str).unwrap_or("");
+    let mut workspace_id: Option<String> = None;
+    let mut output_path: Option<PathBuf> = None;
+    let mut input_path: Option<PathBuf> = None;
+    let mut passphrase = std::env::var("KOVA_SYNC_PASSPHRASE")
+        .ok()
+        .filter(|s| !s.is_empty());
+    let mut json_mode = false;
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--workspace" => {
+                workspace_id = Some(take_option_value(args, &mut i, "--workspace", None)?);
+            }
+            "--output" => {
+                output_path = Some(PathBuf::from(take_option_value(args, &mut i, "--output", None)?));
+            }
+            "--input" => {
+                input_path = Some(PathBuf::from(take_option_value(args, &mut i, "--input", None)?));
+            }
+            "--passphrase" => {
+                passphrase = Some(take_option_value(args, &mut i, "--passphrase", None)?);
+            }
+            "--json" => json_mode = true,
+            "-h" | "--help" => return Err(CliError::Usage(USAGE.to_string())),
+            other => {
+                return Err(CliError::Usage(format!("unknown sync option '{other}'")));
+            }
+        }
+        i += 1;
+    }
+    match sub {
+        "export" => {
+            let ws = workspace_id
+                .ok_or_else(|| CliError::Usage("sync export requires --workspace <WS>".into()))?;
+            let out = output_path
+                .ok_or_else(|| CliError::Usage("sync export requires --output <PATH>".into()))?;
+            Ok(SyncCliCommand::Export {
+                workspace_id: ws,
+                output_path: out,
+                passphrase,
+            })
+        }
+        "import" => {
+            let inp = input_path
+                .ok_or_else(|| CliError::Usage("sync import requires --input <PATH>".into()))?;
+            Ok(SyncCliCommand::Import {
+                input_path: inp,
+                passphrase,
+                json: json_mode,
+            })
+        }
+        _ => Err(CliError::Usage(
+            "sync subcommand must be 'export' or 'import'".into(),
+        )),
+    }
+}
+
+pub fn run_sync_command(args: &[String]) -> i32 {
+    let cmd = match parse_sync_args(args) {
+        Ok(c) => c,
+        Err(e) => {
+            if e.message() == USAGE {
+                println!("{USAGE}");
+                return EXIT_OK;
+            }
+            return report_cli_usage_error(&e);
+        }
+    };
+    let store = match AgentStoreState::init() {
+        Ok(s) => s,
+        Err(e) => return emit_runtime_error(&format!("failed to open store: {e}"), false),
+    };
+    match cmd {
+        SyncCliCommand::Export {
+            workspace_id,
+            output_path,
+            passphrase,
+        } => {
+            let Some(pass) = passphrase else {
+                eprintln!("error: sync export requires --passphrase or KOVA_SYNC_PASSPHRASE");
+                return EXIT_USAGE;
+            };
+            let Ok(conn) = store.0.lock() else {
+                return emit_runtime_error("store lock poisoned", false);
+            };
+            let env = match crate::sync_bundle::export_sync_bundle(&conn, &workspace_id, &pass) {
+                Ok(e) => e,
+                Err(e) => return emit_runtime_error(&e, false),
+            };
+            let bytes = serde_json::to_vec_pretty(&env).unwrap_or_default();
+            if let Err(e) = crate::util::atomic_write_bytes(&output_path, &bytes) {
+                return emit_runtime_error(&format!("failed writing sync bundle: {e}"), false);
+            }
+            println!(
+                "Exported {} sessions and {} memories to {}",
+                env.session_count,
+                env.memory_count,
+                output_path.display()
+            );
+            EXIT_OK
+        }
+        SyncCliCommand::Import {
+            input_path,
+            passphrase,
+            json,
+        } => {
+            let Some(pass) = passphrase else {
+                eprintln!("error: sync import requires --passphrase or KOVA_SYNC_PASSPHRASE");
+                return EXIT_USAGE;
+            };
+            let raw = match fs::read_to_string(&input_path) {
+                Ok(s) => s,
+                Err(e) => return emit_runtime_error(&format!("failed reading bundle: {e}"), json),
+            };
+            let env: crate::sync_bundle::SyncBundleEnvelope = match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(e) => return emit_runtime_error(&format!("invalid bundle JSON: {e}"), json),
+            };
+            let Ok(conn) = store.0.lock() else {
+                return emit_runtime_error("store lock poisoned", json);
+            };
+            match crate::sync_bundle::import_sync_bundle(&conn, &env, &pass) {
+                Ok(summary) => {
+                    if json {
+                        println!(
+                            "{}",
+                            serde_json::to_string_pretty(&summary).unwrap_or_else(|_| "{}".into())
+                        );
+                    } else {
+                        println!(
+                            "Imported {} sessions ({} skipped), {} memories ({} skipped)",
+                            summary.sessions_imported,
+                            summary.sessions_skipped,
+                            summary.memories_imported,
+                            summary.memories_skipped
+                        );
+                    }
+                    EXIT_OK
+                }
+                Err(e) => emit_runtime_error(&e, json),
+            }
+        }
+    }
+}
+
 fn run_from_args(args: &[String]) -> i32 {
     let opts = match parse_run_args(args) {
         Ok(o) => o,
@@ -2088,6 +2251,7 @@ pub fn run_cli_binary() -> i32 {
         Some("attach") => run_attach_command(&args[2..]),
         Some("daemon") => run_daemon_command(&args[2..]),
         Some("replay") => run_replay_command(&args[2..]),
+        Some("sync") => run_sync_command(&args[2..]),
         Some("-h") | Some("--help") | Some("help") | None => {
             print!("{USAGE}");
             EXIT_OK
@@ -2559,5 +2723,45 @@ mod tests {
         ])
         .unwrap_err();
         assert!(err.message().contains("loopback"));
+    }
+
+    #[test]
+    fn parse_sync_args_handles_export_and_import() {
+        let exp = parse_sync_args(&[
+            "export".into(),
+            "--workspace".into(),
+            "ws1".into(),
+            "--output".into(),
+            "/tmp/out.kova-sync".into(),
+            "--passphrase".into(),
+            "secret-pass".into(),
+        ])
+        .unwrap();
+        assert_eq!(
+            exp,
+            SyncCliCommand::Export {
+                workspace_id: "ws1".into(),
+                output_path: PathBuf::from("/tmp/out.kova-sync"),
+                passphrase: Some("secret-pass".into()),
+            }
+        );
+
+        let imp = parse_sync_args(&[
+            "import".into(),
+            "--input".into(),
+            "/tmp/out.kova-sync".into(),
+            "--passphrase".into(),
+            "secret-pass".into(),
+            "--json".into(),
+        ])
+        .unwrap();
+        assert_eq!(
+            imp,
+            SyncCliCommand::Import {
+                input_path: PathBuf::from("/tmp/out.kova-sync"),
+                passphrase: Some("secret-pass".into()),
+                json: true,
+            }
+        );
     }
 }

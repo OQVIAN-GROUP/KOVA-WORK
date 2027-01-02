@@ -12050,6 +12050,8 @@ where
     let mut file_hash_history: HashMap<String, Vec<String>> = HashMap::new();
     let mut read_file_hashes: HashMap<PathBuf, String> = HashMap::new();
     let mut saw_untrusted_data = false;
+    let mut mw_chain = middleware::MiddlewareChain::default_for_run();
+    let mut mw_state = middleware::TurnMiddlewareState::new(PermissionMode::Ask);
     let lifecycle_hooks = if repo_root.as_os_str().is_empty() {
         Vec::new()
     } else {
@@ -13335,10 +13337,14 @@ where
                     last_event_seq = Some(last_event_seq.map_or(s, |prev| prev.max(s)));
                 }
             }
-            if executed && is_untrusted_external_tool(&tc.name) {
-                saw_untrusted_data = true;
-                if let Some(flag) = opts.saw_untrusted_flag {
-                    flag.store(true, Ordering::Relaxed);
+            if executed {
+                mw_state.untrusted_tainted = saw_untrusted_data;
+                let _ = mw_chain.run_after_tool_call(&mut mw_state, &tc.name, outcome.ok);
+                if mw_state.untrusted_tainted && !saw_untrusted_data {
+                    saw_untrusted_data = true;
+                    if let Some(flag) = opts.saw_untrusted_flag {
+                        flag.store(true, Ordering::Relaxed);
+                    }
                 }
             }
 
