@@ -10,11 +10,13 @@
 //!   learning are identical to desktop IPC runs.
 
 use crate::agent_engine::{
-    approve_engine_run_inner, cancel_engine_run_inner, poll_engine_run_inner,
-    start_engine_run_inner, steer_engine_run_inner, AgentEngineState, ApprovalDecision,
+    answer_engine_run_inner, approve_engine_run_inner, cancel_engine_run_inner,
+    poll_engine_run_inner, start_engine_run_inner, steer_engine_run_inner, AgentEngineState,
+    ApprovalDecision,
 };
 use crate::agent_store::{
-    create_session, get_session, list_events, list_sessions, search_memories, AgentStoreState,
+    create_session, delete_session, fork_session, get_session, list_events, list_sessions,
+    revert_session, search_memories, AgentStoreState,
 };
 use serde::Deserialize;
 use serde::Serialize;
@@ -328,6 +330,8 @@ fn stream_run_sse(
     let rx = crate::agent_engine::event_bus::subscribe_run_events(run_id);
     let mut sent_len = initial_text_len;
     let mut tool_statuses: HashMap<String, &'static str> = HashMap::new();
+    let mut last_approval_id: Option<String> = None;
+    let mut last_question_id: Option<String> = None;
     let mut last_activity = Instant::now();
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -373,6 +377,39 @@ fn stream_run_sse(
                     "ok": tc.ok,
                 });
                 if write_sse_event(stream, *next_event_id, "tool_call", &data).is_err() {
+                    return;
+                }
+                emitted = true;
+            }
+        }
+        if let Some(ref pa) = snap.pending_approval {
+            if last_approval_id.as_deref() != Some(pa.call_id.as_str()) {
+                last_approval_id = Some(pa.call_id.clone());
+                *next_event_id += 1;
+                let data = json!({
+                    "runId": snap.run_id,
+                    "callId": pa.call_id,
+                    "toolName": pa.tool_name,
+                    "summary": pa.summary,
+                    "args": pa.args_preview,
+                });
+                if write_sse_event(stream, *next_event_id, "permission_request", &data).is_err() {
+                    return;
+                }
+                emitted = true;
+            }
+        }
+        if let Some(ref pq) = snap.pending_question {
+            if last_question_id.as_deref() != Some(pq.call_id.as_str()) {
+                last_question_id = Some(pq.call_id.clone());
+                *next_event_id += 1;
+                let data = json!({
+                    "runId": snap.run_id,
+                    "callId": pq.call_id,
+                    "question": pq.question,
+                    "options": pq.options,
+                });
+                if write_sse_event(stream, *next_event_id, "question", &data).is_err() {
                     return;
                 }
                 emitted = true;
@@ -1088,6 +1125,116 @@ fn handle_request(
             }
             let mut next_id = 0u64;
             stream_run_sse(stream, engine_state, run_id, after_text_len, &mut next_id, stop);
+        }
+        ("DELETE", p) if p.starts_with("/v1/sessions/") => {
+            let session_id = p.strip_prefix("/v1/sessions/").unwrap_or("");
+            if session_id.is_empty() || session_id.contains('/') {
+                send_json(stream, "404 Not Found", &json!({ "error": "invalid session id" }).to_string());
+                return;
+            }
+            let res = store_state
+                .0
+                .lock()
+                .map_err(|_| "store lock poisoned".to_string())
+                .and_then(|conn| {
+                    let _ = get_session(&conn, session_id)?;
+                    delete_session(&conn, session_id)
+                });
+            match res {
+                Ok(removed) => send_json(stream, "200 OK", &json!({ "removed": removed }).to_string()),
+                Err(e) => send_json(stream, "404 Not Found", &json!({ "error": e }).to_string()),
+            }
+        }
+        ("POST", p) if p.starts_with("/v1/sessions/") && p.ends_with("/fork") => {
+            let session_id = p
+                .strip_prefix("/v1/sessions/")
+                .and_then(|s| s.strip_suffix("/fork"))
+                .unwrap_or("");
+            if session_id.is_empty() || session_id.contains('/') {
+                send_json(stream, "404 Not Found", &json!({ "error": "invalid session id" }).to_string());
+                return;
+            }
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct ForkPayload {
+                at_seq: i64,
+                #[serde(default)]
+                title: Option<String>,
+            }
+            let payload: ForkPayload = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    send_json(stream, "400 Bad Request", &json!({ "error": format!("invalid JSON: {e}") }).to_string());
+                    return;
+                }
+            };
+            let res = store_state
+                .0
+                .lock()
+                .map_err(|_| "store lock poisoned".to_string())
+                .and_then(|conn| fork_session(&conn, session_id, payload.at_seq, payload.title.as_deref()));
+            match res {
+                Ok(sess) => send_json(stream, "201 Created", &json!({ "session": sess }).to_string()),
+                Err(e) => send_json(stream, "400 Bad Request", &json!({ "error": e }).to_string()),
+            }
+        }
+        ("POST", p) if p.starts_with("/v1/sessions/") && p.ends_with("/revert") => {
+            let session_id = p
+                .strip_prefix("/v1/sessions/")
+                .and_then(|s| s.strip_suffix("/revert"))
+                .unwrap_or("");
+            if session_id.is_empty() || session_id.contains('/') {
+                send_json(stream, "404 Not Found", &json!({ "error": "invalid session id" }).to_string());
+                return;
+            }
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct RevertPayload {
+                to_seq: i64,
+            }
+            let payload: RevertPayload = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    send_json(stream, "400 Bad Request", &json!({ "error": format!("invalid JSON: {e}") }).to_string());
+                    return;
+                }
+            };
+            let res = store_state
+                .0
+                .lock()
+                .map_err(|_| "store lock poisoned".to_string())
+                .and_then(|conn| revert_session(&conn, session_id, payload.to_seq));
+            match res {
+                Ok(sess) => send_json(stream, "200 OK", &json!({ "session": sess }).to_string()),
+                Err(e) => send_json(stream, "400 Bad Request", &json!({ "error": e }).to_string()),
+            }
+        }
+        ("POST", p) if p.starts_with("/v1/runs/") && p.ends_with("/answer") => {
+            let run_id = p
+                .strip_prefix("/v1/runs/")
+                .and_then(|s| s.strip_suffix("/answer"))
+                .unwrap_or("");
+            if run_id.is_empty() || run_id.contains('/') {
+                send_json(stream, "404 Not Found", &json!({ "error": "invalid run id" }).to_string());
+                return;
+            }
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct AnswerPayload {
+                call_id: String,
+                answer: String,
+            }
+            let payload: AnswerPayload = match serde_json::from_str(&body) {
+                Ok(v) => v,
+                Err(e) => {
+                    send_json(stream, "400 Bad Request", &json!({ "error": format!("invalid JSON: {e}") }).to_string());
+                    return;
+                }
+            };
+            match answer_engine_run_inner(engine_state, run_id, &payload.call_id, &payload.answer) {
+                Ok(val) => send_json(stream, "200 OK", &val.to_string()),
+                Err(e) => send_json(stream, "404 Not Found", &json!({ "error": e }).to_string()),
+            }
         }
         ("POST", p) if p.starts_with("/v1/runs/") && p.ends_with("/steer") => {
             let run_id = p

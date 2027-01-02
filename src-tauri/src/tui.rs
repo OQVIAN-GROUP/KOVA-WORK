@@ -49,7 +49,7 @@ SLASH COMMANDS:
     /help  /new  /clear  /cancel  /steer <text>  /model <id>  /mode <mode>  /quit
 "#;
 
-const DEFAULT_DAEMON_URL: &str = "http://127.0.0.1:48120";
+const DEFAULT_DAEMON_URL: &str = "http://127.0.0.1:48129";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TuiOptions {
