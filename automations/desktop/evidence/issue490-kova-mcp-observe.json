@@ -1,0 +1,258 @@
+{
+  "issue": 490,
+  "startedAt": "2027-01-01T19:33:00.681Z",
+  "deskdiveExe": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+  "errors": [],
+  "checks": {
+    "desktopControlBefore": {
+      "deskdive": {
+        "ok": true,
+        "value": {
+          "id": "deskdive",
+          "installed": true,
+          "path": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+          "doctorOk": true,
+          "doctorStatus": "ok",
+          "doctorIssues": [],
+          "doctorSummary": "{\"checks\":[{\"detail\":\"active\",\"fix\":null,\"name\":\"Physical input monitoring\",\"ok\":true},{\"detail\":\"available\",\"fix\":null,\"name\":\"Input injection\",\"ok\":true},{\"detail\":\"1920x1080 at (0, 0) · 120.0 DPI (1.25x) primary\",\"fix\":null,\"name\":\"Monitor \\\\\\\\.\\\\DISPLAY1\",\"ok\":true},{\"detail\":\"1.25x\",\"fix\":null,\"name\":\"HUD scale\",\"ok\":true},{\"detail\":\"Native capture cycle check\",\"fix\":null,\"name\":\"Capture excl",
+          "mcpDiscovered": false,
+          "usable": false,
+          "installHint": "irm https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.ps1 | iex"
+        },
+        "ms": 414
+      },
+      "missingId": {
+        "ok": false,
+        "error": "invalid args `id` for command `desktop_control_status`: command desktop_control_status missing required key id",
+        "ms": 2
+      }
+    },
+    "mcpRegistration": {
+      "before": [],
+      "add": {
+        "ok": true,
+        "value": {
+          "id": "deskdive",
+          "name": "DeskDive QA490",
+          "transport": "stdio",
+          "command": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+          "args": [
+            "mcp"
+          ],
+          "url": null,
+          "secretName": null,
+          "enabled": true,
+          "env": {},
+          "headers": {}
+        },
+        "ms": 3
+      },
+      "after": [
+        {
+          "id": "deskdive",
+          "name": "DeskDive QA490",
+          "transport": "stdio",
+          "command": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+          "args": [
+            "mcp"
+          ],
+          "url": null,
+          "secretName": null,
+          "enabled": true,
+          "env": {},
+          "headers": {}
+        }
+      ]
+    },
+    "mountedToolDefinitions": {
+      "count": 6,
+      "names": [
+        "desktop_act",
+        "desktop_observe",
+        "overlay_annotate",
+        "session_resume",
+        "session_status",
+        "session_stop"
+      ],
+      "definitions": [
+        {
+          "name": "desktop_act",
+          "description": "Submit one action or update with the observed envelope. Guide blocks desktop input. DryRun returns a plan. StepConfirm and destructive actions require local confirmation.",
+          "inputSchemaKeys": [
+            "action",
+            "envelope",
+            "post_action",
+            "return_observation",
+            "update"
+          ]
+        },
+        {
+          "name": "desktop_observe",
+          "description": "Capture a HUD-free JPEG. Optional roi crops virtual desktop pixels before max_size scaling. Keep using full source bounds for normalized desktop_act points.",
+          "inputSchemaKeys": [
+            "max_size",
+            "monitor_id",
+            "roi",
+            "since_observation_id"
+          ]
+        },
+        {
+          "name": "overlay_annotate",
+          "description": "Append shapes on the captured desktop, including in Guide. An empty list clears the canvas. Unavailable during review.",
+          "inputSchemaKeys": [
+            "base_revision",
+            "envelope",
+            "shapes"
+          ]
+        },
+        {
+          "name": "session_resume",
+          "description": "Check whether local control has resumed. This read-only check cannot clear a pause, stop, edit or pending review.",
+          "inputSchemaKeys": []
+        },
+        {
+          "name": "session_status",
+          "description": "Read the current session state and revision counters.",
+          "inputSchemaKeys": []
+        },
+        {
+          "name": "session_stop",
+          "description": "Stop automation, release held input and flush audio.",
+          "inputSchemaKeys": []
+        }
+      ],
+      "lastError": null,
+      "desktopControlStatus": {
+        "id": "deskdive",
+        "installed": true,
+        "path": "C:\\Users\\User\\AppData\\Local\\DeskDive\\bin\\deskdive.exe",
+        "doctorOk": true,
+        "doctorStatus": "ok",
+        "doctorIssues": [],
+        "doctorSummary": "{\"checks\":[{\"detail\":\"active\",\"fix\":null,\"name\":\"Physical input monitoring\",\"ok\":true},{\"detail\":\"available\",\"fix\":null,\"name\":\"Input injection\",\"ok\":true},{\"detail\":\"1920x1080 at (0, 0) · 120.0 DPI (1.25x) primary\",\"fix\":null,\"name\":\"Monitor \\\\\\\\.\\\\DISPLAY1\",\"ok\":true},{\"detail\":\"1.25x\",\"fix\":null,\"name\":\"HUD scale\",\"ok\":true},{\"detail\":\"Native capture cycle check\",\"fix\":null,\"name\":\"Capture excl",
+        "mcpDiscovered": true,
+        "usable": true,
+        "installHint": "irm https://raw.githubusercontent.com/lymvista/DeskDive/main/scripts/install.ps1 | iex"
+      }
+    },
+    "observeThroughKova": {
+      "runId": "erun-1",
+      "sessionId": "esess-1798831983064-1",
+      "status": "completed",
+      "turns": 2,
+      "done": true,
+      "error": null,
+      "elapsedMs": 1233,
+      "toolCall": {
+        "name": "mcp__deskdive__desktop_observe",
+        "ok": true,
+        "durationMs": null,
+        "outputLength": 844
+      },
+      "observe": {
+        "active_window": {
+          "app": "WindowsForms10.Window.8.app.0.378dc88_r14_ad1",
+          "bounds": {
+            "height": 538,
+            "width": 950,
+            "x": 485,
+            "y": 271
+          },
+          "editable": false,
+          "id": "0x1307b0",
+          "title": "KOVA DeskDive Fixture"
+        },
+        "bounds": {
+          "height": 1080,
+          "width": 1920,
+          "x": 0,
+          "y": 0
+        },
+        "envelope": {
+          "command_id": "mcp-1",
+          "generation_id": 1,
+          "observation_id": 1,
+          "scene_revision": 0,
+          "seq": 1,
+          "session_id": "fa4a6c67-b381-446a-89ea-93bd76fe817a"
+        },
+        "height": 360,
+        "max_size": [
+          640,
+          360
+        ],
+        "monitor_id": null,
+        "monitors": [
+          {
+            "bounds": {
+              "height": 1080,
+              "width": 1920,
+              "x": 0,
+              "y": 0
+            },
+            "id": "\\\\.\\DISPLAY1",
+            "primary": true,
+            "scale_factor": 1.25,
+            "work_area": {
+              "height": 1080,
+              "width": 1920,
+              "x": 0,
+              "y": 0
+            }
+          }
+        ],
+        "observation_id": 1,
+        "pointer": {
+          "left": false,
+          "point": {
+            "x": 0.9327774882751433,
+            "y": 0
+          },
+          "right": false,
+          "scroll": 0
+        },
+        "roi": null,
+        "width": 640
+      },
+      "finalText": "QA490-DONE-observe",
+      "setup": {
+        "upsert": true,
+        "key": true,
+        "trusted": true,
+        "repo": "C:\\Users\\User\\AppData\\Local\\Temp\\opencode\\issue490\\scratch-490"
+      }
+    },
+    "cleanup": {
+      "removeMcp": {
+        "ok": true,
+        "value": {
+          "removed": true
+        },
+        "ms": 388
+      },
+      "removeProvider": {
+        "ok": true,
+        "value": true,
+        "ms": 6
+      },
+      "deleteSecret": {
+        "ok": true,
+        "value": false,
+        "ms": 2
+      },
+      "removeTrusted": {
+        "ok": true,
+        "value": [],
+        "ms": 6
+      },
+      "cancelAll": {
+        "ok": true,
+        "value": {
+          "ok": true
+        },
+        "ms": 1
+      }
+    }
+  },
+  "finishedAt": "2027-01-01T19:33:04.882Z"
+}

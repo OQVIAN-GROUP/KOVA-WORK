@@ -317,6 +317,51 @@ $ powershell -File run-app-395.ps1   # backs up + restores app data; mock :48062
 
 ---
 
+## Issue #490 live verification (2026-01-02, Windows 11): DeskDive observe + approved fixture action through KOVA's MCP store
+
+Evidence: consolidated [`automations/evidence/issue490-desktop-verification.json`](../automations/evidence/issue490-desktop-verification.json); raw `automations/desktop/evidence/issue490-{recipe-test,kova-mcp-observe,takeover-probe,fs-checks}.json`. Issue: [#490](https://github.com/OQVIAN-GROUP/KOVA-WORK/issues/490).
+
+**Setup**
+- Host: Windows 11 Home 10.0.26300 x64, single 1920×1080 @ 125% display; no Linux/Wayland/X11 or macOS host — those rows stay **BLOCKED**.
+- DeskDive v0.4.2 at `%LOCALAPPDATA%\DeskDive\bin\deskdive.exe`; `deskdive doctor --json` → `status:"ok"`, 6/6 checks ok (**Physical input monitoring: active**, Input injection available, monitor, HUD scale, capture exclusion, Media Foundation H.264).
+- KOVA target: installed `%LOCALAPPDATA%\KOVA AGENT\kova-agent.exe` **v0.10.2** driven over WebView2 CDP (:9374); model turns went to a loopback OpenAI-compatible mock (`qa490-mock`, 127.0.0.1:48073) — no cloud credentials. The DeskDive MCP server itself is the real v0.4.2 binary.
+- Safe fixture: the committed WinForms **"KOVA DeskDive Fixture"** (`automations/desktop/desktop-fixture.ps1`, TextBox mirrored to a state file every 200 ms). The fixture script now force-raises its window with `AttachThreadInput` + `SetForegroundWindow` (the Windows foreground lock initially left another app focused; the recipe's exact-title guard still aborts before any action unless the fixture is the active window).
+- App data (`%LOCALAPPDATA%\com.oqvian.kova-agent`, `%LOCALAPPDATA%\kova-agent`, `%APPDATA%\kova-agent`, `%USERPROFILE%\.kova-agent`, `%USERPROFILE%\.kova`) backed up before the run and restored byte-for-byte afterwards (`restoreOK=true`, 0 diffs; no leftover `kova-agent` processes).
+
+**Verified live**
+
+| Check | Result | Evidence |
+| --- | --- | --- |
+| Fixture recipe (`deskdive-recipe-test.py`) | **PASS** (6.8 s) | Fixture focused (`WindowsForms10.Window…` / `KOVA DeskDive Fixture`); `desktop_observe` returned the active fixture window; `desktop_act` Ctrl+A → `executed`; marker text injection → `executed` and `stateContainsMarker:true`; newline text → fail-closed `isError:true` ("Action requires local confirmation, which is unavailable on the active overlay."); `overlay_annotate` → `executed`; `session_status` ready → `session_stop` → `terminated` (and status after stop `terminated`). |
+| KOVA MCP store registration | **PASS** | `mcp_server_add({id:"deskdive", transport:"stdio", command:"<…>\deskdive.exe", args:["mcp"]})` → ok; `mcp_server_list` contains the server. |
+| Mounted tool definitions | **PASS** (6 tools) | `mcp_server_tools("deskdive")` → `desktop_act`, `desktop_observe`, `overlay_annotate`, `session_resume`, `session_status`, `session_stop` with descriptions/input schemas. `desktop_control_status("deskdive")` → `installed:true`, `doctorOk:true`, `doctorStatus:"ok"`, `mcpDiscovered:true`, `usable:true`. |
+| Read-only `desktop_observe` **through KOVA** | **PASS** | Engine turn (mock model) called the mounted `mcp__deskdive__desktop_observe`; run `completed`, tool `ok:true` (844-byte result); parsed `active_window.title = "KOVA DeskDive Fixture"` (bounds 950×538 @ 485,271), with `observation_id`/`envelope`/`monitors` metadata. Image/base64 keys are stripped by the QA driver and no desktop screenshots are committed — fixture text/metadata only. |
+| Approved low-risk action | **PASS** | The recipe's explicitly approved action: Ctrl+A then the marker string typed **into the focused fixture only**; the fixture state file contained the marker. No other window received input (strict title guard). |
+| Stop / physical takeover | **STOP PASS; synthetic takeover NOT TRIGGERED** | `session_stop` → `terminated` in both the recipe and the separate `deskdive-takeover-probe.py`. The probe's synthetic mouse jitter did **not** flip the session to `paused` (DeskDive may filter injected input or require a larger/real movement); doctor reports physical-input monitoring **active**, and a real-operator takeover pause (`-32001 session is currently paused`) was recorded in the Issue #67 run above. Marked honestly rather than claiming a re-verified physical pause. |
+| Linux/Wayland/X11, macOS | **BLOCKED** | No such host on this QA box. |
+
+**Command log (Windows, 2026-01-02)**
+
+```text
+$ deskdive doctor --json                         -> status ok, 6/6 checks ok (Physical input monitoring active)
+$ python automations/desktop/deskdive-recipe-test.py --deskdive %LOCALAPPDATA%\DeskDive\bin\deskdive.exe
+                                                 -> result PASS (key/text executed, marker in state file,
+                                                    newline fail-closed, annotate executed, stop terminated)
+$ powershell -File run-live-490.ps1              -> backup app data; fixture + mock :48073 + installed app CDP :9374
+  mcp_server_add deskdive (stdio, <abs path> mcp) -> ok
+  mcp_server_tools deskdive                       -> 6 tools
+  desktop_control_status deskdive                 -> installed/doctorOk/mcpDiscovered/usable = true
+  engine_run_start (qa490-mock) -> mcp__deskdive__desktop_observe -> completed, ok, active = KOVA DeskDive Fixture
+  deskdive-takeover-probe.py                      -> stop terminated; synthetic-input pause not triggered (recorded)
+  restore                                         -> restoreOK=true, 0 diffs, leftover kova-agent = 0
+```
+
+**Harness additions (this PR)**
+- `automations/desktop/desktop-fixture.ps1`: force-foreground via `AttachThreadInput`/`SetForegroundWindow` so the controlled fixture can own focus under the Windows foreground lock.
+- `automations/desktop/deskdive-takeover-probe.py`: best-effort synthetic-input pause probe + `session_stop` verification (writes `issue490-takeover-probe.json`).
+
+---
+
 ## Recipe verification log
 
 Record each real test run here (do not mark a recipe tested until it was actually run on that OS):
@@ -332,5 +377,6 @@ Record each real test run here (do not mark a recipe tested until it was actuall
 | pending | Full 15/15 KOVA walkthrough + live annotation (recipe 1), live bug repro (recipe 2), live FreeFall action (recipe 3), macOS + Linux runs | - | - | **Not run** | Needs idle desktop for DeskDive, packaged/live target, live FreeFall support/model keys, and macOS/Linux hosts | - |
 | 2026-12-29 | `desktop_control_status` + DeskDive MCP registration/discovery + Computer tab (Issue #395) | Windows 11 Home 10.0.26300 x64 | DeskDive v0.4.2 (`deskdive doctor --json` 6/6 ok) | **PASS** (after F2 fix) | `installed:true`, `doctorStatus:"ok"`, `doctorOk:true`, `doctorIssues:[]`; `mcp_server_add(stdio, deskdive mcp)` → `mcpDiscovered:true`, `usable:true`; Computer tab DeskDive **Discovered**, Freefall **Not installed**; remove → `mcpDiscovered:false`, `usable:false`. Before F2 fix: `doctorOk:false`, `doctorIssues:["deskdive run --text-only"]`, **Issues** badge. Evidence `issue395-desktop-control-smoke.json`, `issue395-computer-tab.png` | `@hsaif2208-a11y` |
 | 2026-12-29 | Built-in browser pane/tools + headless `web_fetch` (Issue #395) | Windows 11 | WebView2 159.0.4402.78 / Edge headless / DeskDive n/a | **PASS** (after F1 fix; F3/F4/F5 findings) | Headless `web_fetch renderJs:true` rendered JS quotes, example.com, 404; curl mode got shell only (no JS); 13/13 SSRF/scheme/port probes matched; `open_tab` public page in native child webview (tabs/snapshot/fill ok); toolbar opened local fixture 127.0.0.1:48095; scroll/fill/click confirmed by fixture events (password fill skipped, F4); `browser_embed_open` deadlock fixed (F1: pre-fix all IPC timed out, post-fix 170 ms open / 6–16 ms IPC) | `@hsaif2208-a11y` |
+| 2026-01-02 | Fixture recipe re-run + KOVA MCP-store observe + approved action (Issue #490) | Windows 11 Home 10.0.26300 x64 | DeskDive v0.4.2 (doctor 6/6 ok) | **PASS** | `deskdive-recipe-test.py` → PASS: observe fixture, Ctrl+A + marker text executed (state file marker), newline fail-closed, annotate executed, stop→terminated. Through installed KOVA v0.10.2: MCP add ok, 6 mounted tools, `desktop_control_status` mcpDiscovered/usable=true, engine `mcp__deskdive__desktop_observe` ok with active window = KOVA DeskDive Fixture. Synthetic mouse-jitter takeover probe did not pause (injected events); real-operator pause covered by #67; stop re-verified. Evidence `issue490-desktop-verification.json` + `automations/desktop/evidence/issue490-*.json` | `@hsaif2208-a11y` |
 | 2026-12-29 | Routine scheduler IPC + Governor UI + restart/corrupt persistence (Issue #395) | Windows 11 | n/a (KOVA built-in) | **PASS** (F6–F8 findings) | 12 valid / 10 rejected expressions; validation errors; UTC math; due boundary + `advance:true` + overdue single fire; pause/resume; 64 cap; Governor preview/save/pause/resume/delete; restart persistence; corrupt `schedules.json` refused unchanged. Storage/UI only — no mission execution runner (F6); unchecked target breaks Governor parser (F7); re-upsert resets paused (F8). Evidence `issue395-live-{main,restart,corrupt}.json`, `issue395-governor-*.png` | `@hsaif2208-a11y` |
-| pending | `desktop_control_status` / headless browser / scheduler on Linux, and live DeskDive MCP tool actions | - | - | **BLOCKED / Not run** | Needs a Linux host (no Linux/WSL/Docker on this QA box) for the Linux rows; live DeskDive actions remain covered by the fixture/partial #67 walkthrough | - |
+| pending | `desktop_control_status` / headless browser / scheduler on Linux, and live DeskDive MCP tool actions on Linux/macOS | - | - | **BLOCKED (Linux/macOS host); Windows live actions DONE (#490)** | Windows live DeskDive observe + approved fixture action + stop verified in #490 (2026-01-02); Linux/Wayland/X11 and macOS rows still need their hosts | - |
