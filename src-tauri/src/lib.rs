@@ -8,6 +8,7 @@ pub mod browser;
 mod bundle;
 mod checkpoint;
 pub mod cli;
+pub mod tui;
 mod comms;
 mod config;
 pub mod context;

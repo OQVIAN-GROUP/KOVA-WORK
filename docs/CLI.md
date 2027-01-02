@@ -40,6 +40,7 @@ kova sessions list [--cwd <DIR>] [--json]
 kova sessions show <id> [--json]
 kova doctor [--cwd <DIR>] [--json]
 kova acp
+kova tui [--cwd <DIR>] [--model <MODEL>] [--provider <PROVIDER>] [--permission-mode <MODE>] [--session <ID>] [--daemon [--url <URL>] [--token <TOKEN>]]
 kova skill list [--cwd <DIR>] [--json]
 kova skill add <SOURCE> [--name <SLUG>] [--repo] [--cwd <DIR>]
 kova mcp list [--cwd <DIR>] [--json]
@@ -90,6 +91,26 @@ context (up to 1 MiB). Piped input is never read from an interactive terminal.
 Headless runs cannot answer interactive approval or question gates. Pending
 approval requests are automatically denied, and pending questions cancel the
 run, so scripts never hang waiting for a desktop dialog.
+
+## Interactive TUI (`kova tui`)
+
+`kova tui` opens a full-screen terminal UI backed by the local engine by default, or attached to a shared `kova daemon` with `--daemon` / `--url` + `--token` (or `KOVA_DAEMON_TOKEN`).
+
+- **Streaming markdown & diffs**: assistant output streams live with markdown headings, code blocks and inline code styling; completed tool file changes render colorized unified diffs inline.
+- **Tool approvals**: `permission_request` blocks show an approval card; press `y` (allow once), `a` (allow edits when available), `n` (deny), or use `←`/`→` + `Enter`.
+- **Cancel & steer**: `Esc` or `/cancel` cancels the active run; `Tab` toggles prompt/steer focus and `Enter` sends `session/steer` guidance mid-turn.
+- **Keyboard navigation**: `Up`/`Down` recall prompt history, `PgUp`/`PgDn` scroll the transcript, `Ctrl+C` quits and restores the terminal.
+- **Slash commands**: `/help`, `/new`, `/clear`, `/cancel`, `/steer <text>`, `/model <id>`, `/mode <mode>`, `/quit`.
+- **Non-interactive smoke**: `--once <PROMPT>` runs one prompt without full-screen raw mode.
+
+```bash
+# Local engine
+kova tui --cwd .
+
+# Attach to a running daemon
+kova daemon --print-token          # copy token
+kova tui --daemon --token "$KOVA_DAEMON_TOKEN"
+```
 
 ## Examples
 

@@ -36,6 +36,7 @@ USAGE:
     kova sessions show <id> [--json]
     kova doctor [--cwd <DIR>] [--json]
     kova acp
+    kova tui [OPTIONS]
     kova skill list [--cwd <DIR>] [--json]
     kova skill add <SOURCE> [--name <SLUG>] [--repo] [--cwd <DIR>]
     kova mcp list [--cwd <DIR>] [--json]
@@ -1019,6 +1020,7 @@ pub fn run_if_requested() -> Option<i32> {
         Some("sessions") => Some(run_sessions_command(&args[2..])),
         Some("doctor") => Some(run_doctor_command(&args[2..])),
         Some("acp") => Some(crate::acp::run_acp_stdio()),
+        Some("tui") => Some(crate::tui::run_tui_command(&args[2..])),
         Some("skill") => Some(run_skill_command(&args[2..])),
         Some("mcp") => Some(run_mcp_command(&args[2..])),
         Some("bug-report") => Some(run_bug_report_command(&args[2..])),
@@ -2077,6 +2079,7 @@ pub fn run_cli_binary() -> i32 {
         Some("sessions") => run_sessions_command(&args[2..]),
         Some("doctor") => run_doctor_command(&args[2..]),
         Some("acp") => crate::acp::run_acp_stdio(),
+        Some("tui") => crate::tui::run_tui_command(&args[2..]),
         Some("skill") => run_skill_command(&args[2..]),
         Some("mcp") => run_mcp_command(&args[2..]),
         Some("bug-report") => run_bug_report_command(&args[2..]),
