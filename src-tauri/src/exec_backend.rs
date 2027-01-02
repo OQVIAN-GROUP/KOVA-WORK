@@ -120,10 +120,21 @@ fn run_command_with_timeout(
             Ok(Some(st)) => break st,
             Ok(None) => {
                 if !timeout.is_zero() && start.elapsed() >= timeout {
+                    #[cfg(windows)]
+                    {
+                        let pid = child.id();
+                        let _ = no_window(Command::new("taskkill"))
+                            .args(["/F", "/T", "/PID", &pid.to_string()])
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status();
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
+                    // Detach reader threads instead of joining so orphaned grandchildren
+                    // holding inherited pipe handles can never stall timeout return.
+                    drop(stdout_handle);
+                    drop(stderr_handle);
                     return Err(format!(
                         "command '{program}' timed out after {}ms",
                         timeout.as_millis()
@@ -609,9 +620,9 @@ mod tests {
         let start = std::time::Instant::now();
         let err = LocalBackend
             .run_command(&ExecRequest {
-                program: if cfg!(windows) { "cmd" } else { "sleep" }.into(),
+                program: if cfg!(windows) { "ping" } else { "sleep" }.into(),
                 args: if cfg!(windows) {
-                    vec!["/C".into(), "ping".into(), "-n".into(), "6".into(), "127.0.0.1".into()]
+                    vec!["-n".into(), "6".into(), "127.0.0.1".into()]
                 } else {
                     vec!["5".into()]
                 },
