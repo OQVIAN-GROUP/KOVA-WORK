@@ -41,6 +41,7 @@ pub mod router;
 mod runner;
 pub mod scheduler;
 pub mod subagent_exec;
+pub mod sync_bundle;
 mod secrets;
 pub mod skills_auto;
 mod usage;
@@ -335,6 +336,8 @@ pub fn run() {
             replay::engine_session_replay,
             replay::engine_session_export_recording,
             agent_store::engine_memory_search_hybrid,
+            sync_bundle::engine_sync_export_bundle,
+            sync_bundle::engine_sync_import_bundle,
             agent_store::engine_session_list,
             agent_store::engine_session_events,
             agent_store::engine_session_verify,

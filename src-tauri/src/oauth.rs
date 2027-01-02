@@ -411,6 +411,15 @@ pub fn oauth_github_device_poll_blocking(
     device_code: String,
     base_url: &str,
 ) -> Result<Value, String> {
+    oauth_github_device_poll_inner(client_id, device_code, base_url, true)
+}
+
+fn oauth_github_device_poll_inner(
+    client_id: Option<String>,
+    device_code: String,
+    base_url: &str,
+    persist_secret: bool,
+) -> Result<Value, String> {
     let cid = resolve_github_client_id(client_id)?;
     let base = if base_url.is_empty() { GITHUB_BASE_URL } else { base_url };
     let client = reqwest::blocking::Client::builder()
@@ -437,7 +446,9 @@ pub fn oauth_github_device_poll_blocking(
         .and_then(Value::as_str)
         .filter(|s| !s.trim().is_empty())
     {
-        crate::secrets::write_secret_internal(GITHUB_TOKEN_SECRET, token)?;
+        if persist_secret {
+            crate::secrets::write_secret_internal(GITHUB_TOKEN_SECRET, token)?;
+        }
         return Ok(json!({
             "state": "completed",
             "secretName": GITHUB_TOKEN_SECRET,
@@ -575,7 +586,8 @@ mod tests {
         let device_code = start["deviceCode"].as_str().unwrap().to_string();
         assert!(!device_code.is_empty());
         let res =
-            oauth_github_device_poll_blocking(Some("test-client-id".to_string()), device_code, &base).unwrap();
+            oauth_github_device_poll_inner(Some("test-client-id".to_string()), device_code, &base, false)
+                .unwrap();
         assert_eq!(res["state"].as_str(), Some("completed"));
         assert_eq!(res["secretName"].as_str(), Some("GITHUB_TOKEN"));
         drop(_server);
