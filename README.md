@@ -12,7 +12,7 @@
     <img alt="Rust" src="https://img.shields.io/badge/BACKEND-RUST%20%2F%20TAURI%20v2-ea8a00?style=for-the-badge&logo=rust&logoColor=white&labelColor=0f1115" />
     <img alt="MCP" src="https://img.shields.io/badge/MCP-ox--ctx%20STDIO-3b82f6?style=for-the-badge&labelColor=0f1115" />
     <img alt="Tests" src="https://img.shields.io/badge/TESTS-252%20RUST%20%7C%20321%20UI-16a34a?style=for-the-badge&labelColor=0f1115" />
-    <img alt="License" src="https://img.shields.io/badge/LICENSE-MIT-64748b?style=for-the-badge&labelColor=0f1115" />
+    <a href="LICENSE"><img alt="License: Source-Available (Pre-Launch)" src="https://img.shields.io/badge/LICENSE-Source--Available%20%28Pre--Launch%29-64748b?style=for-the-badge&labelColor=0f1115" /></a>
   </p>
 
   <p>
