@@ -212,6 +212,18 @@ fn default_command_timeout_secs_val() -> u64 {
     DEFAULT_COMMAND_TIMEOUT_SECS
 }
 
+fn default_container_runtime_val() -> String {
+    "docker".to_string()
+}
+
+fn default_container_profile_val() -> String {
+    "alpine".to_string()
+}
+
+fn default_true_val() -> bool {
+    true
+}
+
 fn default_inline_output_cap_bytes_val() -> usize {
     DEFAULT_INLINE_OUTPUT_CAP_BYTES
 }
@@ -266,6 +278,16 @@ pub struct AppSettings {
     pub command_timeout_secs: u64,
     #[serde(default = "default_inline_output_cap_bytes_val")]
     pub inline_output_cap_bytes: usize,
+    #[serde(default = "default_container_runtime_val")]
+    pub container_runtime: String,
+    #[serde(default = "default_container_profile_val")]
+    pub container_profile: String,
+    #[serde(default)]
+    pub container_image: String,
+    #[serde(default = "default_true_val")]
+    pub container_network_none: bool,
+    #[serde(default = "default_true_val")]
+    pub container_read_only_root: bool,
     #[serde(default)]
     pub auxiliary_model: Option<String>,
     #[serde(default)]
@@ -297,6 +319,11 @@ impl Default for AppSettings {
             env: BTreeMap::new(),
             command_timeout_secs: default_command_timeout_secs_val(),
             inline_output_cap_bytes: default_inline_output_cap_bytes_val(),
+            container_runtime: default_container_runtime_val(),
+            container_profile: default_container_profile_val(),
+            container_image: String::new(),
+            container_network_none: true,
+            container_read_only_root: true,
             auxiliary_model: None,
             fallback_providers: Vec::new(),
             custom_providers: Vec::new(),
@@ -723,6 +750,34 @@ fn validate_settings(settings: &mut AppSettings) -> Result<(), String> {
     settings.inline_output_cap_bytes = settings
         .inline_output_cap_bytes
         .clamp(MIN_INLINE_OUTPUT_CAP_BYTES, MAX_INLINE_OUTPUT_CAP_BYTES);
+    let runtime = settings.container_runtime.trim().to_ascii_lowercase();
+    if !matches!(runtime.as_str(), "docker" | "podman") {
+        return Err("containerRuntime must be 'docker' or 'podman'".to_string());
+    }
+    settings.container_runtime = runtime;
+    let profile_id = if settings.container_profile.trim().is_empty() {
+        "alpine".to_string()
+    } else {
+        settings.container_profile.trim().to_ascii_lowercase().replace('_', "-")
+    };
+    if crate::exec_backend::container_image_profile(&profile_id).is_none() {
+        return Err(format!(
+            "containerProfile '{}' is not a curated container image profile",
+            settings.container_profile
+        ));
+    }
+    settings.container_profile = profile_id;
+    let custom_image = settings.container_image.trim().to_string();
+    if !custom_image.is_empty()
+        && (custom_image.len() > 128
+            || custom_image.starts_with('-')
+            || !custom_image
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | ':' | '/' | '_' | '-')))
+    {
+        return Err("containerImage must be a valid image reference (or empty to use the profile)".to_string());
+    }
+    settings.container_image = custom_image;
 
     if let Some(ref model) = settings.auxiliary_model {
         let trimmed = model.trim();
@@ -881,6 +936,33 @@ fn apply_settings_patch(current: &mut AppSettings, patch: &Value) -> Result<(), 
                     .ok_or_else(|| "inlineOutputCapBytes must be an integer".to_string())?;
                 current.inline_output_cap_bytes = (n as usize)
                     .clamp(MIN_INLINE_OUTPUT_CAP_BYTES, MAX_INLINE_OUTPUT_CAP_BYTES);
+            }
+            "containerRuntime" => {
+                current.container_runtime = value
+                    .as_str()
+                    .ok_or_else(|| "containerRuntime must be 'docker' or 'podman'".to_string())?
+                    .trim()
+                    .to_ascii_lowercase();
+            }
+            "containerProfile" => {
+                current.container_profile = value
+                    .as_str()
+                    .ok_or_else(|| "containerProfile must be a string".to_string())?
+                    .trim()
+                    .to_ascii_lowercase();
+            }
+            "containerImage" => {
+                current.container_image = value
+                    .as_str()
+                    .ok_or_else(|| "containerImage must be a string".to_string())?
+                    .trim()
+                    .to_string();
+            }
+            "containerNetworkNone" => {
+                current.container_network_none = expect_bool("containerNetworkNone", value)?;
+            }
+            "containerReadOnlyRoot" => {
+                current.container_read_only_root = expect_bool("containerReadOnlyRoot", value)?;
             }
             "auxiliaryModel" => match value {
                 Value::Null => current.auxiliary_model = None,
@@ -1066,6 +1148,17 @@ fn reset_settings_at(path: &Path, section: Option<&str>) -> Result<AppSettings, 
                     dst.insert("env".to_string(), def["env"].clone());
                     dst.insert("customProviders".to_string(), def["customProviders"].clone());
                     dst.insert("postTaskDistillation".to_string(), def["postTaskDistillation"].clone());
+                    dst.insert("containerRuntime".to_string(), def["containerRuntime"].clone());
+                    dst.insert("containerProfile".to_string(), def["containerProfile"].clone());
+                    dst.insert("containerImage".to_string(), def["containerImage"].clone());
+                    dst.insert(
+                        "containerNetworkNone".to_string(),
+                        def["containerNetworkNone"].clone(),
+                    );
+                    dst.insert(
+                        "containerReadOnlyRoot".to_string(),
+                        def["containerReadOnlyRoot"].clone(),
+                    );
                 }
                 "notifications" => {
                     dst.insert("notifications".to_string(), def["notifications"].clone());

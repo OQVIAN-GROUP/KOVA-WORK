@@ -1742,6 +1742,108 @@ export default function Settings({
                     </li>
                     <li className="sp-row">
                       <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-container-runtime">Container runtime</label>
+                        <p className="sp-row-desc">Docker or Podman used by the hardened container execution backend</p>
+                      </div>
+                      <div className="sp-row-control">
+                        <select
+                          id="sp-container-runtime"
+                          className="sp-input"
+                          value={draft.containerRuntime}
+                          disabled={saving}
+                          aria-invalid={Boolean(errors.containerRuntime)}
+                          onChange={(event) => updateDraft((prev) => ({
+                            ...prev,
+                            containerRuntime: event.target.value === 'podman' ? 'podman' : 'docker',
+                          }))}
+                        >
+                          <option value="docker">Docker</option>
+                          <option value="podman">Podman</option>
+                        </select>
+                        {errors.containerRuntime && <p className="sp-field-error" role="alert">{errors.containerRuntime}</p>}
+                      </div>
+                    </li>
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-container-profile">Container image profile</label>
+                        <p className="sp-row-desc">Curated hardened image for container backend commands</p>
+                      </div>
+                      <div className="sp-row-control">
+                        <select
+                          id="sp-container-profile"
+                          className="sp-input"
+                          value={draft.containerProfile}
+                          disabled={saving}
+                          aria-invalid={Boolean(errors.containerProfile)}
+                          onChange={(event) => updateDraft((prev) => ({
+                            ...prev,
+                            containerProfile: event.target.value,
+                          }))}
+                        >
+                          <option value="alpine">Alpine (minimal)</option>
+                          <option value="debian">Debian Bookworm</option>
+                          <option value="ubuntu">Ubuntu 24.04</option>
+                          <option value="node">Node.js 22</option>
+                          <option value="rust">Rust stable</option>
+                          <option value="python">Python 3.12</option>
+                        </select>
+                        {errors.containerProfile && <p className="sp-field-error" role="alert">{errors.containerProfile}</p>}
+                      </div>
+                    </li>
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-container-image">Container image override</label>
+                        <p className="sp-row-desc">Optional custom image reference (leave empty to use the selected profile)</p>
+                      </div>
+                      <div className="sp-row-control">
+                        <input
+                          id="sp-container-image"
+                          className="sp-input"
+                          type="text"
+                          value={draft.containerImage}
+                          placeholder="e.g. ghcr.io/org/tool:1.2"
+                          disabled={saving}
+                          aria-invalid={Boolean(errors.containerImage)}
+                          onChange={(event) => updateDraft((prev) => ({
+                            ...prev,
+                            containerImage: event.target.value,
+                          }))}
+                        />
+                        {errors.containerImage && <p className="sp-field-error" role="alert">{errors.containerImage}</p>}
+                      </div>
+                    </li>
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-container-network">Disable container network</label>
+                        <p className="sp-row-desc">Run container commands with <code>--network none</code></p>
+                      </div>
+                      <div className="sp-row-control">
+                        <SwitchControl
+                          id="sp-container-network"
+                          checked={draft.containerNetworkNone}
+                          label="Disable container network"
+                          disabled={saving}
+                          onChange={(next) => updateDraft((prev) => ({ ...prev, containerNetworkNone: next }))}
+                        />
+                      </div>
+                    </li>
+                    <li className="sp-row">
+                      <div className="sp-row-label">
+                        <label className="sp-row-title" htmlFor="sp-container-readonly">Read-only container root</label>
+                        <p className="sp-row-desc">Run container commands with a read-only root filesystem</p>
+                      </div>
+                      <div className="sp-row-control">
+                        <SwitchControl
+                          id="sp-container-readonly"
+                          checked={draft.containerReadOnlyRoot}
+                          label="Read-only container root"
+                          disabled={saving}
+                          onChange={(next) => updateDraft((prev) => ({ ...prev, containerReadOnlyRoot: next }))}
+                        />
+                      </div>
+                    </li>
+                    <li className="sp-row">
+                      <div className="sp-row-label">
                         <label className="sp-row-title" htmlFor="sp-env-vars">Command environment variables</label>
                         <p className="sp-row-desc">One <code>KEY=VALUE</code> per line. Blocked loader keys and raw secrets are rejected.</p>
                       </div>
